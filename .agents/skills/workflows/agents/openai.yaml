@@ -1,4 +1,4 @@
 interface:
   display_name: "Workflows"
   short_description: "Workflow modes with native subagent delegation, validation, and independent review."
-  default_prompt: "$workflows mode=PLAN.AUTO"
+  default_prompt: "$workflows mode=PLAN"

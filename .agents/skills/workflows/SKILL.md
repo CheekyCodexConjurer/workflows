@@ -1,6 +1,6 @@
 ---
 name: workflows
-description: Canonical `$workflows` mode contract. Use when a prompt invokes `$workflows mode=<MODE>` or asks for a workflow mode. Defines ALINHAMENTO (default no-write state), explicit modes with capabilities, change permission and done gates, free native-subagent use, validation, independent review, commit discipline, and the progress checklist.
+description: Canonical `$workflows` mode contract. Use when a prompt invokes `$workflows mode=<MODE>` or asks for a workflow mode. Defines ALINHAMENTO (default no-write state), the nine modes with their permissions and done gates, free native-subagent use, validation, independent review, commit discipline, and the progress checklist.
 license: MIT
 ---
 
@@ -106,45 +106,36 @@ present unverified work as done.
 
 ## Modes
 
-Each row is `capabilities | change permission | done gate`. Capabilities are
-`read`, `research`, `write`, `test`, `review`, `verify`, `index`, and `commit`.
-No mode with `no-write` or `git-only` permission grants write, and `commit` is
-granted only to `write` and `git-only` permissions. Per-mode operating notes are
-in `references/modes.md`.
+The user chooses the intention; the agent chooses depth and strategy. `PLAN`
+decides how deep to analyze, `DELIVER` decides how to implement, and no other
+mode exists for a deeper, safer, or phased variant of the same intention.
+Permissions are `no-write`, `write`, or `git-only`; the mode defines the
+permission and no strategy, delegation, or phase changes it. Per-mode operating
+notes are in `references/modes.md`.
 
-| Mode | Capabilities | Change permission | Done gate |
-|---|---|---|---|
-| `PLAN.AUTO` | read | no-write | route and next steps proven |
-| `PLAN` | read | no-write | plan backed by evidence |
-| `P.DEEP` | read, research | no-write | phase graph and claim-map joined |
-| `RESEARCH.DEEP` | research | no-write | research fronts joined |
-| `IMPL.AUTO` | read, write, test, review, commit | write | change implemented and validated without an extra approval gate; local commit series; never push |
-| `IMPL` | read, write, test, review, commit | write | scoped behavior validated; local commit series; never push |
-| `IMPL.PHASE` | read, write, test, review, commit | write | each phase validated before the next; final local commit series; never push |
-| `DELIVER.AUTO` | read, write, test, review, commit | write | integrated freeze reviewed; local commit series; never push |
-| `REVIEW` | review | no-write | proven findings |
-| `COMMIT` | read, verify, index, commit | git-only | commit evidence complete; never push |
-| `BUG.INV` | read, test | no-write | evidence-backed hypotheses |
-| `BUG.FIX` | read, write, test, review, commit | write | regression check passes; local commit series; never push |
-| `DEBUG` | read, test, write, review, commit | write | functional gate, then clean gate; local commit series; never push |
-| `REWORK` | read, research | no-write | rework roadmap backed by evidence |
-| `R.A.F.V` | review, write, test, commit | write | repair batch revalidated; local commit series; no push |
-| `TN.SKILL` | read, review | no-write | quality roadmap backed by evidence |
-| `CONSULT` | read | no-write | external consultation prompt delivered |
+| Mode | Permission | Done gate |
+|---|---|---|
+| `PLAN` | no-write | plan or route backed by evidence, with depth proportional to the task |
+| `RESEARCH.DEEP` | no-write | research fronts joined with sourced evidence |
+| `DELIVER` | write | change implemented, tested, reviewed, and committed locally; never push |
+| `REVIEW` | no-write | proven findings |
+| `COMMIT` | git-only | commit evidence complete; never push |
+| `BUG.INV` | no-write | evidence-backed cause or hypotheses and the next action |
+| `BUG.FIX` | write | regression check passes; local commit series; never push |
+| `DEBUG` | write | functional gate, then clean gate; local commit series; never push |
+| `R.A.F.V` | write | repair batch revalidated; local commit series; never push |
 
 No-edit rows never change files. `COMMIT` touches only the Git index, never
-pushes, and is reserved for pre-existing or exceptional dirty worktrees. Write
-delivery modes close with a validated, reviewed, scoped local commit series and
-never push; `DELIVER.AUTO` and `IMPL.AUTO` operate as identical aliases,
-freezing the integrated diff and committing it locally. No reset, pull, merge,
-push, publication, or destructive action without an explicit request.
+pushes, and is reserved for pre-existing or exceptional dirty worktrees.
+`DELIVER` is the only general implementation mode and closes with a validated,
+reviewed, scoped local commit series; never push. No reset, pull, merge, push,
+publication, or destructive action without an explicit request.
 
 ## Delivery gate (write modes)
 
-Write modes (`IMPL.AUTO`, `IMPL`, `IMPL.PHASE`, `DELIVER.AUTO`, `BUG.FIX`,
-`DEBUG`) and manual `R.A.F.V` end with a validated, reviewed, scoped local
-commit series; never push. `references/review.md` and `references/commit.md`
-own the gate details:
+Write modes (`DELIVER`, `BUG.FIX`, `DEBUG`) and manual `R.A.F.V` end with a
+validated, reviewed, scoped local commit series; never push.
+`references/review.md` and `references/commit.md` own the gate details:
 
 - Record the baseline and path ownership before work; commit only the changes
   this task owns, never pre-existing, staged, or other-front changes.
@@ -166,9 +157,9 @@ own the gate details:
 
 ## No-write closure and final audit
 
-In no-write modes (`PLAN.AUTO`, `PLAN`, `P.DEEP`, `RESEARCH.DEEP`, `REVIEW`,
-`BUG.INV`, `REWORK`, `TN.SKILL`, `CONSULT`), the done gate is strictly the mode
-deliverable; delivery review and commit series do not apply.
+In no-write modes (`PLAN`, `RESEARCH.DEEP`, `REVIEW`, `BUG.INV`), the done gate
+is strictly the mode deliverable; delivery review and commit series do not
+apply.
 
 Before the final response in write delivery modes, report: delegated work
 integrated, deterministic validation run, approved review with zero blockers

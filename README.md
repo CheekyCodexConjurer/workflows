@@ -24,6 +24,9 @@ para delegar.
 ├── AGENTS.md                     regras curtas do projeto (lidas pelos dois apps)
 ├── README.md
 ├── LICENSE
+├── ahk/
+│   ├── workflows_prompt_pad.ahk  atalhos do numpad (AutoHotkey v2)
+│   └── reload-prompt-pad.ps1     recarrega a instância deste script
 └── .agents/skills/
     ├── workflows/
     │   ├── SKILL.md              política única dos modos $workflows
@@ -109,31 +112,66 @@ repositório.
 
 ## Como usar
 
-Digite o prefixo e o modo; o texto seguinte é o contexto da tarefa. Sem
-prefixo, vigora `ALINHAMENTO` (somente leitura).
+Você escolhe a intenção; o agente escolhe a profundidade e a estratégia. Digite
+o prefixo e o modo; o texto seguinte é o contexto da tarefa. Sem prefixo,
+vigora `ALINHAMENTO` (somente leitura).
 
 ```text
-$workflows mode=PLAN.AUTO          planejar a próxima rota
-$workflows mode=PLAN               plano com evidência
-$workflows mode=P.DEEP             grafo de fases + mapa de alegações
-$workflows mode=RESEARCH.DEEP topic: ...
-$workflows mode=IMPL.AUTO          entrega ponta a ponta com commit local
-$workflows mode=IMPL               implementação escopada
-$workflows mode=IMPL.PHASE         implementação por fases
-$workflows mode=DELIVER.AUTO       alias de IMPL.AUTO
-$workflows mode=REVIEW             revisão sem escrita
-$workflows mode=COMMIT             organização git-only
-$workflows mode=BUG.INV            investigação sem edição
-$workflows mode=BUG.FIX            correção com regressão validada
-$workflows mode=DEBUG              gate funcional + gate limpo
-$workflows mode=REWORK             roteiro de reengenharia
-$workflows mode=R.A.F.V            lote de reparo revalidado (manual)
-$workflows mode=TN.SKILL           auditoria de qualidade
-$workflows mode=CONSULT            prompt para consultoria externa
+$workflows mode=PLAN              planejamento automático
+$workflows mode=RESEARCH.DEEP     pesquisa profunda
+$workflows mode=DELIVER           entrega completa ponta a ponta
+$workflows mode=REVIEW            revisão sem escrita
+$workflows mode=COMMIT            organização Git e commit
+$workflows mode=BUG.INV           investigação de bug sem edição
+$workflows mode=BUG.FIX           correção de bug + regressão
+$workflows mode=DEBUG             investigação + correção
+$workflows mode=R.A.F.V           reparo manual + revalidação
 ```
 
-A matriz completa (capacidades, permissão de mudança e gate de conclusão de
-cada modo) está em `.agents/skills/workflows/SKILL.md`.
+- `PLAN` decide sozinho a profundidade: pode ser uma inspeção curta e a próxima
+  rota, ou uma análise profunda com frentes paralelas, comparação de
+  alternativas, riscos, fases e roadmap de reengenharia. Não existe um modo
+  separado para "pensar mais".
+- `DELIVER` decide sozinho a estratégia: implementação direta ou dividida em
+  fases internas, um ou muitos subagentes, paralelismo, testes durante o
+  desenvolvimento e correções — sem aprovação intermediária por ter dividido em
+  fases. Termina em commit local, nunca em push.
+- `REVIEW` cobre revisão de código e auditoria de qualidade (dívida e
+  estrutura), sempre sem editar.
+- `ALINHAMENTO` é o estado implícito quando nenhum modo está ativo.
+
+A matriz completa (permissão e gate de conclusão de cada modo) está em
+`.agents/skills/workflows/SKILL.md`.
+
+## Prompt Pad (AutoHotkey)
+
+Script: `ahk/workflows_prompt_pad.ahk` (AutoHotkey v2). Com o pad ativado
+(`ScrollLock` ligado), o teclado numérico injeta o comando do modo no prompt
+ativo. `ScrollLock` alterna o pad; o script inicia desligado.
+
+| Tecla | Comando |
+|---|---|
+| `Numpad0` | `$workflows mode=PLAN` |
+| `Numpad1` | `$workflows mode=DELIVER` |
+| `Numpad2` | `$workflows mode=REVIEW` |
+| `Numpad3` | `$workflows mode=COMMIT` |
+| `Numpad4` | `$workflows mode=BUG.INV` |
+| `Numpad5` | `$workflows mode=BUG.FIX` |
+| `Numpad6` | `$workflows mode=DEBUG` |
+| `Numpad7` | `$workflows mode=R.A.F.V` |
+| `Numpad9` | `$workflows mode=RESEARCH.DEEP` |
+
+Atualização/recarga, depois de editar o script (ou quando os modos mudarem):
+
+```powershell
+powershell -NoProfile -File ahk\reload-prompt-pad.ps1
+```
+
+A rotina confere que o AHK reflete a tabela de modos do `SKILL.md`, descobre o
+AutoHotkey v2, encerra somente a instância deste script (identificada pela
+linha de comando, sem PID fixo), reaponta o atalho de Startup existente para o
+script do repositório, inicia a versão atualizada e confirma que ela está
+rodando. Outros scripts do AutoHotkey não são tocados.
 
 ## Diferenças reais entre Codex App e OpenCode
 
@@ -164,12 +202,14 @@ real, use as configurações de cada app:
 
 ## Validação
 
-Checagens executadas: metadados das skills, existência das referências
-citadas, ausência de MCP ou provedor específico, permissões read/write
-limitadas pelo modo, paralelismo de escrita permitido sem conflito, ausência
-de número fixo de agentes e de autorização extra para delegar, revisão
-independente final preservada e links entre arquivos. Descoberta offline
-confirmada nos dois apps (OpenCode `opencode debug skill`; Codex CLI
+Checagens executadas: nove modos oficiais sem aliases antigos em nenhum
+arquivo; `ALINHAMENTO` implícito; permissões no-write/write/git-only; `PLAN`
+absorvendo profundidade e rework; `DELIVER` absorvendo toda a implementação;
+subagentes simples; gates de revisão e commit coerentes; referências internas
+íntegras; sincronia entre o `SKILL.md` e o script AHK conferida pela rotina de
+recarga. Prompt Pad recarregado e testado de ponta a ponta (Numpad0 -> PLAN e
+Numpad9 -> RESEARCH.DEEP injetados numa janela de teste); descoberta de skills
+confirmada offline nos dois apps (OpenCode `opencode debug skill`; Codex CLI
 `codex debug prompt-input`); nenhuma sessão real com modelo foi executada.
 
 ## Limitações

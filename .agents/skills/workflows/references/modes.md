@@ -1,73 +1,71 @@
 # Mode Notes
 
-The matrix (capabilities, change permission, done gate) lives in `SKILL.md`.
-This reference adds only the operating notes a mode needs beyond its row. Load
-the section for the active mode.
+The mode contract and permission matrix live in `SKILL.md`. This reference adds
+only the operating notes each mode needs beyond its row.
 
-## Planning, research, and quality
+## PLAN
 
-- `PLAN.AUTO` — read-only. Prove the route and the next steps with the smallest
-  sufficient inspection. Under structural uncertainty, recommend `P.DEEP` or
-  `RESEARCH.DEEP` instead of guessing.
-- `PLAN` — read-only. Deliver a plan backed by evidence: scope, steps, risks,
-  validation, and open questions. No implementation.
-- `P.DEEP` — read-only plus research. Produce a phase graph and a claim map,
-  joining evidence for each material claim before proposing phases.
-- `RESEARCH.DEEP` — no-edit. Follow `references/research.md`. Never implement,
-  publish, or change configuration inside the mode.
-- `REWORK` — no-edit. Deliver a rework roadmap backed by evidence: what to
-  redesign, why incremental fixes degrade the architecture, and the bounded
-  sequence. Never implement inside the mode.
-- `TN.SKILL` — no-edit. Quality audit and roadmap. Profiles: observe (inspect
-  and report proven obligations), verify (inspect a diff and block structural
-  regression), audit (full no-edit review), enforce (at most one bounded
-  opportunistic paydown unit when the paydown gate passes: touched or owned
-  file, causal complexity rather than size alone, full file read before a
-  split, behavior and public contracts preserved, one reversible unit, and
-  targeted validation before and after). Classify findings as new debt,
-  task-coupled debt, opportunistic debt, or strategic debt. Route structural
-  work to `P.DEEP` or `IMPL.PHASE` instead of improvising inside the audit.
-- `CONSULT` — strictly read-only. Collect the repository identity (remote,
-  branch, short commit), the local unpushed state, the core dilemma, and the
-  constraints; then deliver a single copy-pasteable markdown prompt for an
-  external assistant, including the options in analysis and the requested
-  response format. Do not execute the consultation itself.
+No-write. Absorbs all planning depth: a simple task may get a short inspection
+and the next route; a complex one may explore architecture, investigate several
+areas in parallel, compare alternatives, research documentation, identify
+risks, decompose phases, and produce a deep structural analysis or a rework
+roadmap. Depth is proportional to the task. Never implement inside the mode,
+and never require a separate mode to think deeper.
 
-## Write delivery modes
+## RESEARCH.DEEP
 
-`IMPL.AUTO` and `DELIVER.AUTO` are identical aliases: automated end-to-end
-delivery without intermediate approval prompts. `IMPL` validates the scoped
-behavior. `IMPL.PHASE` validates each phase before the next and is the only
-mode with explicit per-phase user gates. All of them run the delivery gate in
-`references/review.md` and `references/commit.md`.
+No-write. The deliverable is deep research, not a plan or implementation.
+Follow `references/research.md`; never edit the project.
 
-Autonomy inside write modes: local tests use disposable fixtures without
-production access. Run them, fix failures caused by the change, and rerun the
-affected tests without stopping to ask for approval at each step. Do not stop
-after a partial draft or first pass; persist until the implementation is
-running, tested, reviewed, and committed locally.
+## DELIVER
 
-## Bug and repair modes
+Write. The only general implementation mode; it absorbs every implementation
+strategy (simple, automatic, deep, phased). Decide internally how to execute:
+investigate before editing, plan internally, use one or many subagents, split
+into phases, parallelize independent parts, test while developing, fix
+failures, run final validation, request independent review, and produce a local
+commit. A task split into internal phases does not need intermediate approval;
+persist until done. Flow: understand -> implement -> test -> review -> local
+commit. Never push.
 
-- `BUG.INV` — read-only, including read-only test execution and diagnostics.
-  Prove the root cause with evidence-backed hypotheses before any production
-  code change; never modify a code file.
-- `BUG.FIX` — fix a proven defect, then prove the regression check passes
-  before closing.
-- `DEBUG` — functional gate first, then a clean gate. Prove the root cause
-  before editing; refactor as part of the fix only when the structure is
-  causal.
-- `R.A.F.V` — repair batch revalidation. Strictly a separate manual mode
-  triggered explicitly by the user, never run automatically after delivery and
-  never expanded beyond the requested repair batch.
+## REVIEW
 
-## Review and commit
+No-write. Review an implementation, architecture, diff, or delivery and produce
+proven findings. Absorbs quality audits: report structural or debt findings as
+findings, never edit code, and recommend `PLAN` or `DELIVER` when structural
+work is needed.
 
-- `REVIEW` — no-write. Deliver proven findings from a non-author, clean
-  read-only context. Close immediately upon delivering the findings.
-- `COMMIT` — git-only. Classify staged, unstaged, and untracked candidates;
-  block without changing the index on secrets, generated, cache, or local
-  candidates, reporting path, category, and suggested rule. Preserve existing
-  staged content as an explicit first unit; never repartition it. Never alter
-  `.gitignore`, never push, and never touch anything outside the Git index.
-  See `references/commit.md`.
+## COMMIT
+
+Git-only. Classify staged, unstaged, and untracked candidates; organize safe
+commits; preserve existing changes; block secrets, cache, or local files
+without changing the index; never alter `.gitignore`; never push. See
+`references/commit.md`.
+
+## BUG.INV
+
+No-write. Investigate without changing code; read-only diagnostics and tests
+are allowed. Produce the proven cause when possible, evidence-backed
+hypotheses, the collected evidence, and the recommended next action. A fix
+later goes through `BUG.FIX` or `DEBUG`.
+
+## BUG.FIX
+
+Write. For an identified or sufficiently bounded defect: confirm the cause,
+fix it, run the regression, review, and commit locally. Subagents are free
+under the mode permission; no extra ceremony beyond `DELIVER`.
+
+## DEBUG
+
+Write. Diagnosis and correction in the same execution: investigate, form
+hypotheses, run discriminating observations, modify code, test, keep
+investigating as needed, and reach a validated fix. Functional gate first
+(prove the problem is fixed), then clean gate (integrated, no relevant
+regressions). `BUG.INV` first is never required.
+
+## R.A.F.V
+
+Write, manual only. For a known repair batch from review, audit, or external
+feedback: apply the bounded repairs, revalidate, review, and commit locally.
+Never triggered automatically after `REVIEW` or `DELIVER`; only on explicit
+user request.
