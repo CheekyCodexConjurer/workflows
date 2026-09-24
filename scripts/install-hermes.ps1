@@ -1,34 +1,45 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Integra somente o Hermes Agent ao sistema workflows deste repositorio.
+  Integra somente o Hermes Agent ao sistema workflows deste repositorio, consumindo a
+  distribuicao validada de skills (default %USERPROFILE%\.agents\skills) em vez do
+  diretorio do repositorio.
 .DESCRIPTION
   Helper pequeno e idempotente, desacoplado do instalador global (scripts\install.ps1):
-  nao toca Codex nem OpenCode. O config.yaml do Hermes e sempre escrito pelo mecanismo
+  nao toca o Codex. O config.yaml do Hermes e sempre escrito pelo mecanismo
   oficial (`hermes config set`, round-trip ruamel: comentarios, ordem e estilo flow
-  preservados); nenhum parser caseiro de YAML. Backup verificado por origem `hermes`
-  antes de qualquer edicao e validacao offline ao final.
+  preservados); nenhum parser caseiro de YAML. A leitura usa a saida estruturada oficial
+  `hermes config get <chave> --json` com ConvertFrom-Json, e a saida do CLI e decodificada
+  como UTF-8 -- sem isso o PowerShell 5.1 usa o codepage OEM e um caminho com acento seria
+  corrompido ao regravar uma lista existente. Backup verificado por origem `hermes` antes
+  de qualquer edicao e validacao offline ao final.
 
   Ajustes aplicados:
-    - skills.external_dirs       += <RepoRoot>\.agents\skills (merge, preserva entradas)
-    - hermes skills trust         <RepoRoot> (skills do projeto, confianca restrita ao repo)
-    - skills.write_approval       = true (toda escrita de skill passa a ser staged)
-    - mcp_servers.codegraph       (command/args/timeout/connect_timeout/enabled)
-    - platform_toolsets.cli      += mcp-codegraph (snippet oficial do CodeGraph, aplicado
+    - skills.external_dirs       entradas existentes preservadas; a raiz da distribuicao
+      e a unica origem do kit (a entrada do repositorio e removida se existir)
+    - hermes skills untrust      <RepoRoot> (o repositorio deixa de carregar skills)
+    - skills.write_approval      = true (toda escrita de skill passa a ser staged)
+    - mcp_servers.codegraph      (command/args/timeout/connect_timeout/enabled)
+    - platform_toolsets.cli     += mcp-codegraph (snippet oficial do CodeGraph, aplicado
       sem usar `codegraph install`, que insere um `cli:` duplicado no nosso flow style)
 
-  As raizes sao parametrizaveis (-HermesHome, -RepoRoot, -BackupRoot, -HermesExe) para
-  execucao isolada em diretorios temporarios sem tocar o HOME real.
+  As raizes sao parametrizaveis (-HermesHome, -RepoRoot, -BackupRoot, -DistributionRoot,
+  -HermesExe) para execucao isolada em diretorios temporarios sem tocar o HOME real.
 .PARAMETER HermesHome
   Home do Hermes (default: $env:HERMES_HOME quando definido, senao %LOCALAPPDATA%\hermes).
 .PARAMETER HermesExe
   Executavel do Hermes (default: `hermes` resolvido no PATH). Usado somente como CLI.
 .PARAMETER RepoRoot
-  Raiz deste repositorio (default: diretorio pai de scripts\).
+  Raiz deste repositorio (default: diretorio pai de scripts\). Entradas de skills dentro
+  dela sao removidas de skills.external_dirs/trusted_project_dirs.
 .PARAMETER BackupRoot
   Raiz dos backups (default: $HOME\.workflows-backups), layout <timestamp>\hermes\...
+.PARAMETER DistributionRoot
+  Raiz da distribuicao validada de skills que o Hermes consome
+  (default: %USERPROFILE%\.agents\skills).
 .PARAMETER SkipTrust
-  Nao confia nas skills do projeto (`hermes skills trust`).
+  Nao harmoniza o trust do repositorio: a confianca do repo em
+  skills.trusted_project_dirs nao e removida.
 .PARAMETER SkipMcp
   Nao configura o servidor MCP do CodeGraph nem o toolset mcp-codegraph.
 .PARAMETER SkipWriteApproval
@@ -40,6 +51,7 @@ param(
     [string]$HermesExe,
     [string]$RepoRoot,
     [string]$BackupRoot,
+    [string]$DistributionRoot,
     [switch]$SkipTrust,
     [switch]$SkipMcp,
     [switch]$SkipWriteApproval
@@ -54,6 +66,11 @@ $script:usedBackup = $false
 $script:backupDir = $null
 $script:envHomeBefore = $env:HERMES_HOME
 $script:homeFromEnv = $false
+$script:planExternalDirs = $null
+$script:planWriteApproval = $false
+$script:planMcp = $null
+$script:planCliToolsets = $null
+$script:planUntrust = @()
 
 if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 if (-not $HermesHome) {
@@ -61,14 +78,16 @@ if (-not $HermesHome) {
     else { $HermesHome = Join-Path $env:LOCALAPPDATA 'hermes' }
 }
 if (-not $BackupRoot) { $BackupRoot = Join-Path $HOME '.workflows-backups' }
+if (-not $DistributionRoot) {
+    if ($env:USERPROFILE) { $DistributionRoot = Join-Path $env:USERPROFILE '.agents\skills' }
+    else { $DistributionRoot = Join-Path $HOME '.agents\skills' }
+}
 if (-not $HermesExe) {
     $command = Get-Command hermes -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($command) {
         if ($command.Path) { $HermesExe = $command.Path } else { $HermesExe = $command.Source }
     }
 }
-
-$repoSkillsRel = '.agents\skills'
 
 function Add-Change { param([string]$Message) $script:changes.Add($Message) }
 function Add-Note { param([string]$Message) $script:notes.Add($Message) }
@@ -98,17 +117,13 @@ function Test-PathInside {
     return $p.StartsWith($r + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
 }
 
-# O CLI imprime valores no formato do dump YAML: itens que precisam de quoting
-# saem com aspas externas. Remover o par antes de comparar evita reescrever a
-# chave a toa (o path pode conter ': ' ou ' #' e vir citado).
-function Remove-YamlQuotes {
-    param([string]$Value)
-    if ($null -eq $Value -or $Value.Length -lt 2) { return $Value }
-    $first = $Value[0]
-    $last = $Value[$Value.Length - 1]
-    if ($first -eq "'" -and $last -eq "'") { return ($Value.Substring(1, $Value.Length - 2) -replace "''", "'") }
-    if ($first -eq '"' -and $last -eq '"') { return $Value.Substring(1, $Value.Length - 2) }
-    return $Value
+# Verdadeiro quando a entrada de lista aponta para dentro do repositorio (a origem que
+# esta entrega remove). Entrada vazia/invalida nao derruba o helper.
+function Test-RepoEntry {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    if (-not $script:repoRootFull) { return $false }
+    try { return (Test-PathInside -Path $Path -Root $script:repoRootFull) } catch { return $false }
 }
 
 function Get-SafeBackupLeaf {
@@ -173,47 +188,68 @@ function Invoke-HermesCli {
     $env:HERMES_HOME = Get-NormalizedPath $HermesHome
     # stderr de comando nativo com 2>&1 vira ErrorRecord no pipeline; com Stop isso
     # aborta a execucao. Reduzir para Continue durante a chamada mantem o texto e o
-    # exit code observaveis sem transformar mensagem esperada em excecao.
+    # exit code observaveis sem transformar mensagem esperada em excecao. A saida do
+    # CLI e UTF-8: com o codepage OEM do console o PowerShell 5.1 decodifica errado e
+    # corrompe acentos; stdout e stderr sao separados por tipo para que a leitura JSON
+    # nunca receba texto de diagnostico junto.
     $previousErrorAction = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
+    $previousOutputEncoding = $null
+    $stdoutLines = @()
+    $stderrLines = @()
+    $code = $null
     try {
-        $output = & $HermesExe @Arguments 2>&1 | Out-String
+        try {
+            $previousOutputEncoding = [Console]::OutputEncoding
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        } catch {
+            $previousOutputEncoding = $null
+        }
+        $merged = & $HermesExe @Arguments 2>&1
         $code = $LASTEXITCODE
+        foreach ($item in @($merged)) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) { $stderrLines += $item.ToString() }
+            else { $stdoutLines += [string]$item }
+        }
     } finally {
+        if ($null -ne $previousOutputEncoding) {
+            try { [Console]::OutputEncoding = $previousOutputEncoding } catch { }
+        }
         $ErrorActionPreference = $previousErrorAction
         if ($null -ne $script:envHomeBefore) { $env:HERMES_HOME = $script:envHomeBefore }
         else { Remove-Item Env:HERMES_HOME -ErrorAction SilentlyContinue }
     }
-    return [pscustomobject]@{ Output = $output; ExitCode = $code }
+    $stdout = ($stdoutLines | Out-String)
+    $stderr = ($stderrLines -join "`n")
+    return [pscustomobject]@{
+        Output   = ($stdout + $stderr)
+        StdOut   = $stdout
+        StdErr   = $stderr
+        ExitCode = $code
+    }
 }
 
+# Leitura estruturada oficial: `hermes config get <chave> --json` + ConvertFrom-Json.
+# Nunca reinterpreta o dump YAML por linhas -- um caminho citado/escapado nao passa por
+# heuristica nenhuma antes de ser comparado ou regravado. Chave ausente devolve $null
+# (o CLI sai != 0 com "Config key not set" no stderr).
 function Get-HermesSetting {
     param([string]$Key)
-    $run = Invoke-HermesCli -Arguments @('config', 'get', $Key)
-    $text = ($run.Output -replace "`r`n", "`n").Trim()
-    if ($text -match 'Config key not set' -or ($run.ExitCode -ne 0 -and $text -eq '')) { return $null }
-    if ($run.ExitCode -ne 0) { throw "hermes config get $Key falhou: $text" }
-    if ($text -eq '') { return $null }
-    $lines = @($text -split "`n" | Where-Object { $_.Trim() -ne '' })
-    if ($lines.Count -eq 1 -and $lines[0].Trim() -eq '[]') { return @() }
-    $items = @()
-    $isList = $true
-    foreach ($line in $lines) {
-        if ($line -match '^\s*-\s*(.*)$') { $items += $Matches[1].Trim() }
-        else { $isList = $false; break }
+    $run = Invoke-HermesCli -Arguments @('config', 'get', $Key, '--json')
+    $stdout = (($run.StdOut -replace "`r`n", "`n").Trim()).TrimStart([char]0xFEFF)
+    $stderrText = (($run.StdErr -replace "`r`n", "`n").Trim())
+    if ($run.ExitCode -ne 0) {
+        if ($stdout -ne '') { throw "hermes config get $Key --json saiu com codigo $($run.ExitCode) e saida inesperada: $stdout" }
+        if ($stderrText -match 'Config key not set') { return $null }
+        if ($stderrText -eq '') { return $null }
+        throw "hermes config get $Key --json falhou: $stderrText"
     }
-    if ($isList -and $items.Count -gt 0) {
-        $normalized = @()
-        foreach ($item in $items) { $normalized += (Remove-YamlQuotes $item) }
-        return @($normalized)
+    if ($stdout -eq '' -or $stdout -ieq 'null') { return $null }
+    try {
+        return ($stdout | ConvertFrom-Json)
+    } catch {
+        throw "hermes config get $Key --json devolveu JSON invalido: $stdout"
     }
-    $single = Remove-YamlQuotes $lines[0].Trim()
-    if ($lines.Count -eq 1) {
-        if ($single -ieq 'true') { return $true }
-        if ($single -ieq 'false') { return $false }
-        return $single
-    }
-    return $text
 }
 
 function Get-SettingComparable {
@@ -263,6 +299,7 @@ function Assert-Preflight {
     }
     if (-not [IO.Path]::IsPathRooted($HermesHome)) { throw "HermesHome nao absoluto: $HermesHome" }
     if (-not [IO.Path]::IsPathRooted($BackupRoot)) { throw "BackupRoot nao absoluto: $BackupRoot" }
+    if (-not [IO.Path]::IsPathRooted($DistributionRoot)) { throw "DistributionRoot nao absoluto: $DistributionRoot" }
     $script:hermesHomeFull = Get-NormalizedPath $HermesHome
     # Sobreposicao perigosa: o repo nao pode conter (nem ser) o HOME do Hermes,
     # e o backup nao pode cair dentro do RepoRoot. Backup dentro do HOME e apenas
@@ -285,11 +322,19 @@ function Assert-Preflight {
     if (-not (Test-Path -LiteralPath $agentsPath -PathType Leaf)) {
         throw "AGENTS.md ausente no repositorio: $agentsPath"
     }
-    $skillsRoot = Join-Path $script:repoRootFull $repoSkillsRel
+    # A distribuicao de skills e a origem que o Hermes consome: precisa existir, com as
+    # tres skills do kit, e nao pode ser o proprio repositorio (seria contraditorio).
+    $script:distributionRootFull = Get-NormalizedPath $DistributionRoot
+    if (Test-PathInside -Path $script:distributionRootFull -Root $script:repoRootFull) {
+        throw "DistributionRoot nao pode ser igual a nem estar dentro de RepoRoot: $DistributionRoot / $RepoRoot"
+    }
+    if (-not (Test-Path -LiteralPath $script:distributionRootFull -PathType Container)) {
+        throw "Distribuicao de skills ausente: $DistributionRoot (use -DistributionRoot)"
+    }
     foreach ($name in @('workflows', 'codegraph', 'evidence-first')) {
-        $skillMd = Join-Path (Join-Path $skillsRoot $name) 'SKILL.md'
+        $skillMd = Join-Path (Join-Path $script:distributionRootFull $name) 'SKILL.md'
         if (-not (Test-Path -LiteralPath $skillMd -PathType Leaf)) {
-            throw "Skill ausente no repositorio: $skillMd"
+            throw "Skill ausente na distribuicao: $skillMd"
         }
     }
     if (-not $HermesExe -or -not (Test-Path -LiteralPath $HermesExe -PathType Leaf)) {
@@ -297,7 +342,7 @@ function Assert-Preflight {
     }
     $pathProbe = Invoke-HermesCli -Arguments @('config', 'path')
     if ($pathProbe.ExitCode -ne 0) { throw "hermes config path falhou: $($pathProbe.Output.Trim())" }
-    $reported = ($pathProbe.Output -replace "`r`n", "`n").Trim()
+    $reported = ($pathProbe.StdOut -replace "`r`n", "`n").Trim()
     if (-not (Test-SamePath -PathA $reported -PathB $configPath)) {
         throw "O Hermes nao esta apontando para o config.yaml esperado. Esperado: $configPath; reportado: $reported"
     }
@@ -306,20 +351,50 @@ function Assert-Preflight {
 function Invoke-InstallHermes {
     Write-Host "== hermes install =="
     Write-Host ("Repo:       {0}" -f $script:repoRootFull)
+    Write-Host ("Distrib.:   {0}" -f $script:distributionRootFull)
     Write-Host ("Hermes:     {0}" -f $script:hermesHomeFull)
     Write-Host ("Backup:     {0}" -f (Get-NormalizedPath $BackupRoot))
     Write-Host ("Executavel: {0}" -f $HermesExe)
 
     $configPath = Join-Path $script:hermesHomeFull 'config.yaml'
-    $skillsTarget = Join-Path $script:repoRootFull $repoSkillsRel
 
-    $externalDirs = ConvertTo-SettingList (Get-HermesSetting 'skills.external_dirs')
-    if (-not (Test-ListContainsPath -Items $externalDirs -Path $skillsTarget)) {
-        $desiredExternal = @($externalDirs) + $skillsTarget
-        Add-Change ("skills.external_dirs += {0} (YAML oficial)" -f $skillsTarget)
-        $script:planExternalDirs = ConvertTo-YamlStringList $desiredExternal
-    } else {
+    # Origem das skills: entradas existentes sao preservadas; qualquer entrada dentro do
+    # repositorio sai e a raiz da distribuicao entra (comparacao por caminho normalizado,
+    # entao a segunda execucao nao reescreve nada). @() forca contexto de array: um
+    # retorno de funcao com UM item vira escalar no PowerShell e a comparacao indexada
+    # passaria a indexar caracteres.
+    $externalDirs = @(ConvertTo-SettingList (Get-HermesSetting 'skills.external_dirs'))
+    $desiredExternal = [System.Collections.Generic.List[string]]::new()
+    $removedRepoEntries = [System.Collections.Generic.List[string]]::new()
+    $distPresent = $false
+    foreach ($entry in $externalDirs) {
+        if (Test-RepoEntry -Path $entry) { $removedRepoEntries.Add($entry); continue }
+        if (Test-SamePath -PathA $entry -PathB $script:distributionRootFull) {
+            if ($distPresent) { continue }
+            $distPresent = $true
+        }
+        $desiredExternal.Add($entry)
+    }
+    if (-not $distPresent) { $desiredExternal.Add($script:distributionRootFull) }
+    $externalUnchanged = ($externalDirs.Count -eq $desiredExternal.Count)
+    if ($externalUnchanged) {
+        for ($i = 0; $i -lt $externalDirs.Count; $i++) {
+            if (-not (Test-SamePath -PathA $externalDirs[$i] -PathB $desiredExternal[$i])) { $externalUnchanged = $false; break }
+        }
+    }
+    if ($externalUnchanged) {
         $script:planExternalDirs = $null
+    } else {
+        foreach ($entry in $removedRepoEntries) {
+            Add-Change ("skills.external_dirs -= {0} (origem do repositorio)" -f $entry)
+        }
+        if (-not $distPresent) {
+            Add-Change ("skills.external_dirs += {0} (distribuicao validada)" -f $script:distributionRootFull)
+        }
+        if ($removedRepoEntries.Count -eq 0 -and $distPresent) {
+            Add-Change 'skills.external_dirs normalizado (entradas duplicadas)'
+        }
+        $script:planExternalDirs = ConvertTo-YamlStringList @($desiredExternal)
     }
 
     if (-not $SkipWriteApproval) {
@@ -332,13 +407,13 @@ function Invoke-InstallHermes {
         }
     }
 
+    # O repositorio nao carrega mais skills: revoga a confianca se ela existir, pelo
+    # comando oficial (`hermes skills untrust`).
     if (-not $SkipTrust) {
-        $trusted = ConvertTo-SettingList (Get-HermesSetting 'skills.trusted_project_dirs')
-        if (-not (Test-ListContainsPath -Items $trusted -Path $script:repoRootFull)) {
-            $script:planTrust = $true
-            Add-Change ("hermes skills trust {0} (skills do projeto, prioridade maxima)" -f $script:repoRootFull)
-        } else {
-            $script:planTrust = $false
+        $trusted = @(ConvertTo-SettingList (Get-HermesSetting 'skills.trusted_project_dirs'))
+        $script:planUntrust = @($trusted | Where-Object { Test-RepoEntry -Path $_ })
+        foreach ($entry in $script:planUntrust) {
+            Add-Change ("hermes skills untrust {0} (o repositorio deixa de carregar skills)" -f $entry)
         }
     }
 
@@ -364,7 +439,7 @@ function Invoke-InstallHermes {
             Add-Change ("mcp_servers.codegraph ({0} ajuste(s): {1})" -f $script:planMcp.Count, (($script:planMcp | ForEach-Object { $_.Key }) -join ', '))
         }
 
-        $cliToolsets = ConvertTo-SettingList (Get-HermesSetting 'platform_toolsets.cli')
+        $cliToolsets = @(ConvertTo-SettingList (Get-HermesSetting 'platform_toolsets.cli'))
         if ($cliToolsets.Count -eq 0) {
             $script:planCliToolsets = '["hermes-cli","mcp-codegraph"]'
             Add-Change 'platform_toolsets.cli = [hermes-cli, mcp-codegraph] (snippet oficial)'
@@ -377,7 +452,7 @@ function Invoke-InstallHermes {
     }
 
     if ($script:changes.Count -eq 0) {
-        Write-Host 'Nada a fazer; Hermes ja configurado para este repositorio.'
+        Write-Host 'Nada a fazer; Hermes ja configurado para esta distribuicao de skills.'
     } else {
         Backup-Path $configPath
         Write-Host 'Mudancas:'
@@ -397,9 +472,9 @@ function Invoke-InstallHermes {
         if ($script:planCliToolsets) {
             Set-HermesSetting -Key 'platform_toolsets.cli' -Literal $script:planCliToolsets
         }
-        if ($script:planTrust) {
-            $trustRun = Invoke-HermesCli -Arguments @('skills', 'trust', $script:repoRootFull)
-            if ($trustRun.ExitCode -ne 0) { throw "hermes skills trust falhou: $($trustRun.Output.Trim())" }
+        foreach ($entry in $script:planUntrust) {
+            $untrustRun = Invoke-HermesCli -Arguments @('skills', 'untrust', $entry)
+            if ($untrustRun.ExitCode -ne 0) { throw "hermes skills untrust falhou para <$entry>: $($untrustRun.Output.Trim())" }
         }
         if ($script:usedBackup) { Write-Host ("Backup: {0}" -f $script:backupDir) }
     }
@@ -414,14 +489,18 @@ function Invoke-InstallHermes {
         foreach ($problem in $script:problems) { Write-Host ("  ! {0}" -f $problem) }
         exit 1
     }
-    Write-Host 'Validacao OK (somente Hermes; Codex/OpenCode intocados; sem push; sem reinstall).'
+    Write-Host 'Validacao OK (somente Hermes; Codex intocado; sem push; sem reinstall).'
     Write-Host 'Nota: skills exigem sessao nova do Hermes; MCP exige reinicio do backend (nunca matar processos com trabalho em andamento).'
 }
 
 function Write-Validation {
-    $externalDirs = ConvertTo-SettingList (Get-HermesSetting 'skills.external_dirs')
-    if (-not (Test-ListContainsPath -Items $externalDirs -Path $skillsTarget)) {
-        Add-Problem "skills.external_dirs nao contem $skillsTarget"
+    $externalDirs = @(ConvertTo-SettingList (Get-HermesSetting 'skills.external_dirs'))
+    if (-not (Test-ListContainsPath -Items $externalDirs -Path $script:distributionRootFull)) {
+        Add-Problem "skills.external_dirs nao contem a distribuicao de skills $($script:distributionRootFull)"
+    }
+    $repoInExternal = @($externalDirs | Where-Object { Test-RepoEntry -Path $_ })
+    if ($repoInExternal.Count -gt 0) {
+        Add-Problem ("skills.external_dirs ainda aponta para o repositorio: {0}" -f ($repoInExternal -join ', '))
     }
     if (-not $SkipWriteApproval) {
         if ((Get-HermesSetting 'skills.write_approval') -ne $true) { Add-Problem 'skills.write_approval nao esta true' }
@@ -429,12 +508,13 @@ function Write-Validation {
         Add-Note 'skills.write_approval nao verificada (-SkipWriteApproval)'
     }
     if (-not $SkipTrust) {
-        $trusted = ConvertTo-SettingList (Get-HermesSetting 'skills.trusted_project_dirs')
-        if (-not (Test-ListContainsPath -Items $trusted -Path $script:repoRootFull)) {
-            Add-Problem "skills.trusted_project_dirs nao contem $script:repoRootFull"
+        $trusted = @(ConvertTo-SettingList (Get-HermesSetting 'skills.trusted_project_dirs'))
+        $repoTrusted = @($trusted | Where-Object { Test-RepoEntry -Path $_ })
+        if ($repoTrusted.Count -gt 0) {
+            Add-Problem ("skills.trusted_project_dirs ainda contem o repositorio: {0}" -f ($repoTrusted -join ', '))
         }
     } else {
-        Add-Note 'skills.trusted_project_dirs nao verificada (-SkipTrust)'
+        Add-Note 'trust do repositorio nao harmonizado (-SkipTrust)'
     }
     if (-not $SkipMcp) {
         $mcpChecks = @{
@@ -449,7 +529,7 @@ function Write-Validation {
             $currentText = Get-SettingComparable $current
             if ($currentText -cne $mcpChecks[$key]) { Add-Problem "$key esperado <$($mcpChecks[$key])> obtido <$currentText>" }
         }
-        $cliToolsets = ConvertTo-SettingList (Get-HermesSetting 'platform_toolsets.cli')
+        $cliToolsets = @(ConvertTo-SettingList (Get-HermesSetting 'platform_toolsets.cli'))
         if (@($cliToolsets | Where-Object { $_ -ceq 'mcp-codegraph' }).Count -eq 0 -and $cliToolsets.Count -gt 0) {
             Add-Problem 'platform_toolsets.cli nao contem mcp-codegraph'
         }
@@ -464,5 +544,10 @@ function Write-Validation {
     }
 }
 
-Assert-Preflight
-Invoke-InstallHermes
+# Sem guarda de dot-source o bloco acima rodaria em qualquer inclusao do arquivo;
+# os irmaos (install.ps1, sync-delivery.ps1, install-git-hooks.ps1) so executam
+# como script, e este helper segue a mesma convencao.
+if ($MyInvocation.InvocationName -ne '.') {
+    Assert-Preflight
+    Invoke-InstallHermes
+}

@@ -1,0 +1,13 @@
+# Fixture do caso acentuado: caminho com ACENTO e ESPACO em skills.external_dirs.
+# O helper precisa reler a lista pela saida oficial em JSON (o dump YAML do CLI cita
+# esse caminho com escapes hexadecimais) e regrava-la sem corromper bytes: a segunda
+# execucao nao pode reescrever nem um byte.
+model:
+  default: "deepseek/deepseek-v4.1-flash"
+  provider: commandcode
+
+skills:
+  external_dirs: ['D:\skills com acento ção', 'D:\shared\skills']
+
+platform_toolsets:
+  cli: [hermes-cli]
