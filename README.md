@@ -28,7 +28,9 @@ aplicável, com contexto fresco não-autor.
 ├── README.md
 ├── LICENSE
 ├── ahk/
-│   ├── workflows_prompt_pad.ahk  atalhos do numpad (AutoHotkey v2)
+│   ├── workflows_prompt_pad.ahk  atalhos do numpad e do prompt attachment
+│   ├── lib/
+│   │   └── prompt_attachment.ahk .md local + FileDrop no clipboard
 │   └── reload-prompt-pad.ps1     recarrega a instância deste script
 ├── scripts/
 │   ├── install.ps1               migração/sincronização global (idempotente)
@@ -39,6 +41,8 @@ aplicável, com contexto fresco não-autor.
 │   ├── Common.ps1                helpers de asserção
 │   ├── install.tests.ps1         suíte do instalador (raízes temporárias)
 │   ├── ahk-reload.tests.ps1      suíte da recarga do Prompt Pad
+│   ├── prompt-attachment.tests.ps1  suíte do atalho Ctrl+CapsLock+V
+│   ├── ahk/                      harness determinístico e driver do atalho
 │   ├── contract.tests.ps1        regressão da regra de permissão no-write
 │   └── evaluation/               casos de avaliação dos dez modos
 └── .agents/skills/
@@ -267,6 +271,20 @@ reaponta o atalho de Startup que já aponta para este script, inicia a versão
 atualizada e confirma o processo pelo caminho exato. Outros scripts do AutoHotkey
 e atalhos de outras automações não são tocados.
 
+### Prompt attachment shortcut
+
+`Ctrl + CapsLock + V` salva o texto atual do clipboard em
+`.local/prompts/<timestamp>.md`, coloca esse arquivo no clipboard como FileDrop
+(equivalente a copiar um arquivo no Explorer), cola o arquivo como attachment na
+janela ativa e restaura o clipboard original. O `Ctrl+C` permanece normal e o
+atalho também funciona com texto copiado por botões "Copy" de qualquer
+interface; sem texto utilizável, nenhum arquivo é criado. Os prompts ficam
+somente no disco local, em `.local/`, que não é versionado; consulte-os quando
+pedir algo como "confere o último prompt" — nada é lido automaticamente. O
+Codex App aceita o `.md` colado como attachment; o OpenCode desktop testado não
+aceita paste de arquivo (o `.md` é salvo, mas o anexo precisa do botão de
+anexar/drag-and-drop).
+
 ## Diferenças reais entre Codex App e OpenCode
 
 | Tema | Codex App | OpenCode |
@@ -306,6 +324,7 @@ PowerShell 5.1 e restritas a raízes temporárias (nunca o HOME real):
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\install.tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\ahk-reload.tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\prompt-attachment.tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\contract.tests.ps1
 ```
 
@@ -320,6 +339,13 @@ preservação do comando CodeGraph personalizado, backup verificável por origem
 homônimos e similares, e o diagnóstico `-ListOnly`. `contract.tests.ps1`
 regride a regra única de permissão no-write, a exceção do `BUG.INV`, o contrato
 consultivo do BRAIN e o mapeamento dos dez atalhos do numpad.
+`prompt-attachment.tests.ps1` cobre o atalho `Ctrl+CapsLock+V`: fontes
+(caminho derivado do script, sem hardcode), `.local/` ignorado pelo Git, os
+dez atalhos do numpad intactos, o harness determinístico da lib (45 checks:
+arquivo/bytes UTF-8 sem BOM, CRLF e LF verbatim, Unicode, nomes únicos,
+diretório criado, clipboard rico restaurado, FileDrop apontando para o arquivo
+novo, falha sem destruir o clipboard, reentrada) e o driver real em dois
+processos com ScrollLock off/on.
 `tests/evaluation/modes-evaluation.md` reúne os casos de avaliação dos dez
 modos e fronteiras.
 
@@ -341,10 +367,25 @@ Evidência real desta revisão (não documental):
 - `tests/ahk-reload.tests.ps1`: 38 asserções, 0 falhas; o `-ListOnly` seleciona
   apenas a instância cujo argumento é exatamente o script deste repositório e
   ignora processos homônimos ou similares em outros diretórios.
-- Recarga real do Prompt Pad: PID 38860 → 34048, com o caminho exato
+- `tests/prompt-attachment.tests.ps1`: 149 asserções, 0 falhas: fontes e
+  `.gitignore` (`git check-ignore`), dez atalhos do numpad intactos, harness
+  determinístico com 45 checks (o `.md` criado é lido byte a byte — sem BOM,
+  CRLF e LF preservados, Unicode, nomes únicos, `.local/prompts/` criado,
+  clipboard rico restaurado, CF_HDROP lido de volta com `DragQueryFileW`,
+  falha de criação sem tocar no clipboard, reentrada sem corrupção) e driver
+  real do atalho em dois processos com `SendLevel 1`: 15 checks com ScrollLock
+  off e on, CapsLock inalterado pelo combo, CapsLock sozinho ainda alternando e
+  caminho canônico no FileDrop.
+- Recarga real do Prompt Pad: PID 27352 → 35404, com o caminho exato
   `E:\Repositories\workflows\ahk\workflows_prompt_pad.ahk` e o atalho de Startup
   reapontado; nenhum outro script do AutoHotkey nem atalho de outra automação
   foi tocado.
+- Codex App (teste físico do usuário): `Ctrl+CapsLock+V` salvou o `.md` em
+  `.local/prompts/` e colou o arquivo como attachment. OpenCode desktop
+  (teste real): o paste de texto chega ao composer (controle confirmado), mas
+  o paste de FileDrop não vira attachment — nem com o `CF_HDROP` deste atalho
+  nem com um clipboard OLE equivalente ao do Explorer — então o anexo por
+  colagem não está disponível nesse app; o arquivo continua salvo localmente.
 - Sincronia `SKILL.md` ↔ AHK: 10 modos (o `-ListOnly` reporta "Modos em
   sincronia (10)"); referências internas resolvem (incluindo `brain.md`); o
   bloco `AGENTS.md` do README é idêntico ao arquivo; nenhum modo removido.
