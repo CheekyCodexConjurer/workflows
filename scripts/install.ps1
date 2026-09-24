@@ -13,11 +13,14 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
-    [string]$BackupRoot = (Join-Path $HOME '.workflows-backups')
+    [string]$RepoRoot,
+    [string]$BackupRoot
 )
 
 $ErrorActionPreference = 'Stop'
+
+if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
+if (-not $BackupRoot) { $BackupRoot = Join-Path $HOME '.workflows-backups' }
 
 $newSkills      = @('workflows', 'codegraph', 'evidence-first')
 $legacyShared   = @('mcp-foundation', 'context7-mcp', 'codebase-memory-mcp')
