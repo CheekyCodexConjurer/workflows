@@ -1,7 +1,9 @@
 # Mode Notes
 
 The mode contract and permission matrix live in `SKILL.md`. This reference adds
-only the operating notes each mode needs beyond its row.
+only the operating notes each mode needs beyond its row. Subagent use follows
+the active mode's permission and is free in every mode, not reserved for final
+review.
 
 ## PLAN
 

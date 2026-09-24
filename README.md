@@ -2,9 +2,8 @@
 
 Pacote enxuto de workflows, skills e permissões de comportamento para usar no
 **Codex App** e no **OpenCode**, exclusivamente com os subagentes nativos de
-cada aplicativo. Sem MCP próprio, sem daemon, sem bridge, sem instalador;
-suporte opcional a um índice CodeGraph já existente
-([veja abaixo](#codegraph-opcional)).
+cada aplicativo. Sem MCP próprio, sem daemon, sem bridge; suporte opcional a um
+índice CodeGraph já existente ([veja abaixo](#codegraph-opcional)).
 
 Adaptado do repositório `codex-workflows-prompt-pad` (MIT): o que era útil foi
 extraído e reescrito; o acoplamento com a origem foi removido. Este repositório
@@ -17,7 +16,9 @@ rápido, dividir contexto ou melhorar a qualidade. Use quantos forem úteis, par
 leitura ou escrita, respeitando as permissões do modo ativo. Paralelize
 trabalho independente, evite edições conflitantes e mantenha a comunicação de
 delegação compacta. Não é necessária autorização nem justificativa especial
-para delegar.
+para delegar. Subagentes não ficam reservados à revisão final: use-os em
+qualquer etapa, e a revisão independente final continua obrigatória quando
+aplicável, com contexto fresco não-autor.
 
 ## O que tem dentro
 
@@ -29,6 +30,8 @@ para delegar.
 ├── ahk/
 │   ├── workflows_prompt_pad.ahk  atalhos do numpad (AutoHotkey v2)
 │   └── reload-prompt-pad.ps1     recarrega a instância deste script
+├── scripts/
+│   └── install.ps1               migração/sincronização global (idempotente)
 └── .agents/skills/
     ├── workflows/
     │   ├── SKILL.md              política única dos modos $workflows
@@ -52,8 +55,8 @@ política essencial e aponta para a skill, sem duplicar o contrato.
 
 ## Instalação
 
-Não há instalador nem script. Os dois aplicativos leem skills de
-`.agents/skills/<nome>/SKILL.md` e regras de `AGENTS.md`.
+Os dois aplicativos leem skills de `.agents/skills/<nome>/SKILL.md` e regras de
+`AGENTS.md`.
 
 ### Neste repositório (já funciona)
 
@@ -61,7 +64,24 @@ Trabalhando em `E:\Repositories\workflows` ou em subpastas, o Codex App e o
 OpenCode descobrem `.agents/skills/` e o `AGENTS.md` da raiz automaticamente.
 Não é preciso instalar nada.
 
-### Global (opcional, não executado aqui)
+### Global (migração/sincronização)
+
+```powershell
+powershell -NoProfile -File scripts\install.ps1
+```
+
+O script é pequeno e idempotente: detecta Codex e OpenCode, faz backup
+timestamped em `~\.workflows-backups\<timestamp>\` de tudo que modifica,
+sincroniza `workflows`, `codegraph` e `evidence-first` em `~\.agents\skills`,
+atualiza os `AGENTS.md` globais (bloco gerenciado entre
+`<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->`, preservando o restante)
+e remove apenas o legado conhecido do `codex-workflows-kit`
+(`mcp-foundation`, `context7-mcp`, `codebase-memory-mcp`, `deepseek-subagent`,
+Serena, Context7, CBM, marcadores antigos e estado do kit). CodeGraph e os
+subagentes nativos são preservados; o script nunca roda init/index/upgrade de
+MCP nem push.
+
+### Manual (alternativa)
 
 Skills para todos os projetos — os dois apps leem o mesmo diretório global
 `~/.agents/skills` (Codex: `$HOME/.agents/skills`; OpenCode: `~/.agents/skills`
@@ -104,11 +124,11 @@ repositório.
   substituição explícita; nunca troque de modo automaticamente.
 - Preserve mudanças existentes; sem reset, pull, merge, push, publicação ou ação
   destrutiva sem pedido explícito.
-- Use subagentes nativos livremente quando ajudarem a terminar mais rápido e com
-  qualidade — ler, pesquisar, implementar, testar e revisar. Decida sozinho se,
-  quantos e o quê; sem autorização ou justificativa especial. As permissões vêm
-  do modo ativo (no-write = somente leitura) e dois agentes nunca devem editar
-  os mesmos arquivos sem coordenação.
+- Use subagentes nativos livremente em qualquer etapa quando ajudarem a
+  terminar mais rápido e com qualidade — ler, pesquisar, implementar, testar e
+  revisar. Decida sozinho se, quantos e o quê; sem autorização ou justificativa
+  especial. As permissões vêm do modo ativo (no-write = somente leitura) e dois
+  agentes nunca devem editar os mesmos arquivos sem coordenação.
 - Entrega de código exige validação determinística e revisão independente por um
   revisor não-autor; a checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.

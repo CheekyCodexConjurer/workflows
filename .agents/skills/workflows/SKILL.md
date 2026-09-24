@@ -58,6 +58,12 @@ many subagents to use, what each one does, and what runs in parallel; the only
 limit is what the host application really exposes. Delegating needs no user
 authorization and no formal justification.
 
+Subagents are not limited to final review. Use them freely during
+investigation, planning, implementation, testing, validation, documentation,
+debugging, and review. When independent final review is required, always ensure
+at least one fresh non-author subagent or equivalent clean context remains
+available to perform it.
+
 - Permissions come from the active mode, never from an agent type. In
   `no-write` modes every subagent stays strictly read-only; in `write` modes
   subagents may edit; `git-only` keeps its own restrictions. A subagent
