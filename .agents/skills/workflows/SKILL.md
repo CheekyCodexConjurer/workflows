@@ -67,10 +67,11 @@ one does, and what runs in parallel; the only limit is what the host
 application really exposes. Delegating needs no user authorization and no
 formal justification.
 
-- Permissions come from the active mode, never from an agent type. In
-  `no-write` modes every subagent stays strictly read-only; in `write` modes
-  subagents may edit; `git-only` keeps its own restrictions. A subagent
-  strategy never widens the mode's permissions.
+- Permissions come from the active mode and its explicit exceptions (Modes),
+  never from an agent type. In `no-write` modes every subagent stays read-only
+  within those exceptions; in `write` modes subagents may edit; `git-only`
+  keeps its own restrictions. A subagent strategy never widens the mode's
+  permissions.
 - Parallelize independent work aggressively. Separate investigations,
   documentation research, independent components, and independent checks can
   all start immediately; do not work serially when the parts can advance
@@ -135,8 +136,13 @@ strategy, delegation, or phase changes it. Operating notes per mode are in
 | `DEBUG` | write | functional gate, then clean gate; local commit series; never push |
 | `AUDIT.FIX` | write | close classified as complete within stated coverage, partial, or blocked; proven P0-P2 defects fixed and validated; local commit series; never push |
 
-No-write rows never change product files; only the pre-authorized CodeGraph
-preparation exception applies (Contract). `COMMIT` organizes the worktree into
+No-write rows never change product files, the Git state, real user data, or
+persistent project state. The mode permission binds the main agent and every
+subagent; two explicit exceptions exist: the pre-authorized CodeGraph
+preparation (Contract) and, only in `BUG.INV`, disposable temporary
+environments for diagnostic execution. An exception never authorizes editing
+product code, staging, committing, or destructive use of real data. `COMMIT`
+organizes the worktree into
 logical local commits — a prior task's scope when one exists, the whole
 worktree when called isolated — and never pushes. `DELIVER` is the only general
 implementation mode; `AUDIT.FIX` is an explicitly requested audit-repair mode

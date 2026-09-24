@@ -66,12 +66,12 @@ push. See `references/commit.md`.
 
 ## BUG.INV
 
-No-write. Investigate without changing code. Diagnostics and tests in
-disposable temporary environments are explicitly allowed as a restricted
-exception — no product edits, no staging, no destructive use of real data, and
-no general write permission. Produce the demonstrated cause when possible, the
-remaining hypotheses, the collected evidence, and the next useful observation.
-A fix later goes through `BUG.FIX` or `DEBUG`.
+No-write. Investigate without changing code. Per the permission rule in
+`SKILL.md`, the `BUG.INV` exception allows disposable temporary environments
+for diagnostic execution — temporary state only, never product files, Git
+state, real user data, or persistent project state. Produce the demonstrated
+cause when possible, the remaining hypotheses, the collected evidence, and the
+next useful observation. A fix later goes through `BUG.FIX` or `DEBUG`.
 
 ## BUG.FIX
 
