@@ -2,8 +2,8 @@
 
 Pacote enxuto de workflows, skills e permissões de comportamento para usar no
 **Codex App** e no **OpenCode**, exclusivamente com os subagentes nativos de
-cada aplicativo. Sem MCP próprio, sem daemon, sem bridge; suporte opcional a um
-índice CodeGraph já existente ([veja abaixo](#codegraph-opcional)).
+cada aplicativo. Sem MCP próprio, sem daemon, sem bridge; CodeGraph-first para
+exploração estrutural ([veja abaixo](#codegraph-first)).
 
 Adaptado do repositório `codex-workflows-prompt-pad` (MIT): o que era útil foi
 extraído e reescrito; o acoplamento com a origem foi removido. Este repositório
@@ -44,7 +44,7 @@ aplicável, com contexto fresco não-autor.
     │       ├── commit.md         gate de commit e organização do COMMIT
     │       └── research.md       RESEARCH.DEEP
     ├── codegraph/
-    │   └── SKILL.md              exploração estrutural via CodeGraph (opcional)
+    │   └── SKILL.md              exploração estrutural CodeGraph-first
     └── evidence-first/
         └── SKILL.md              verificação de fatos antes de afirmar ou agir
 ```
@@ -118,8 +118,9 @@ repositório.
   (no Codex, `$workflows` seleciona a skill; no OpenCode, carregue-a pela
   ferramenta nativa de skills) e siga o contrato do modo.
 - Sem modo ativo, vigora `ALINHAMENTO`: somente leitura, sem criar/editar/apagar
-  arquivos, sem testes/builds, sem Git, sem metadados ou estado local; inspeção
-  do repositório só quando a resposta depender materialmente dele.
+  arquivos, sem testes/builds, sem Git, sem metadados ou estado local (exceto a
+  preparação do CodeGraph, já autorizada); inspeção do repositório só quando a
+  resposta depender materialmente dele.
 - Um modo explícito permanece ativo até seu gate de conclusão, cancelamento ou
   substituição explícita; nunca troque de modo automaticamente.
 - Preserve mudanças existentes; sem reset, pull, merge, push, publicação ou ação
@@ -132,8 +133,8 @@ repositório.
 - Entrega de código exige validação determinística e revisão independente por um
   revisor não-autor; a checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
-- Quando houver um índice CodeGraph existente (`.codegraph/`), use a skill
-  `codegraph` para exploração estrutural; sem índice, siga sem ela.
+- Use CodeGraph-first para exploração estrutural; se o repositório ainda não
+  estiver preparado, a preparação automática do CodeGraph está autorizada.
 - Saída compacta em pt-BR; quando ação for o próximo passo, recomende o modo
   explícito exato.
 ```
@@ -182,15 +183,18 @@ decisão de dividir continua semântica. Ela vale para a área tocada pela taref
 não para o repositório inteiro. Regra canônica:
 `.agents/skills/workflows/references/size.md`.
 
-## CodeGraph (opcional)
+## CodeGraph-first
 
-Se o projeto já tem um índice CodeGraph (`.codegraph/`), a skill `codegraph`
-usa o grafo para perguntas estruturais — arquitetura, dependências, call paths,
-impacto de mudanças — antes de leituras amplas. O Workflow não instala nem
-inicializa CodeGraph: sem índice, o trabalho segue normalmente com as
-ferramentas nativas, e nada bloqueia. O auto-sync da versão atual é respeitado;
-manutenção manual (`codegraph status` / `codegraph sync`) só com suspeita
-concreta.
+O Workflow usa CodeGraph automaticamente para exploração estrutural —
+arquitetura, dependências, call paths, localização de implementação e impacto —
+antes de leituras amplas, para economizar contexto, tokens e ciclos de
+grep/read. Se a ferramenta estiver ausente, o agente instala/configura pelo
+mecanismo oficial; se o projeto não tiver índice, inicializa automaticamente
+(`codegraph init`, já autorizado, sem confirmação adicional). `.codegraph/` fica
+sempre ignorado no `.gitignore` e nunca polui a worktree; se o CodeGraph falhar,
+o trabalho segue com as ferramentas normais, sem bloquear. O auto-sync da versão
+atual é respeitado; manutenção manual (`codegraph status` / `codegraph sync`) só
+com suspeita concreta.
 
 ## Prompt Pad (AutoHotkey)
 

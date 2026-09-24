@@ -4,8 +4,9 @@
   (no Codex, `$workflows` seleciona a skill; no OpenCode, carregue-a pela
   ferramenta nativa de skills) e siga o contrato do modo.
 - Sem modo ativo, vigora `ALINHAMENTO`: somente leitura, sem criar/editar/apagar
-  arquivos, sem testes/builds, sem Git, sem metadados ou estado local; inspeção
-  do repositório só quando a resposta depender materialmente dele.
+  arquivos, sem testes/builds, sem Git, sem metadados ou estado local (exceto a
+  preparação do CodeGraph, já autorizada); inspeção do repositório só quando a
+  resposta depender materialmente dele.
 - Um modo explícito permanece ativo até seu gate de conclusão, cancelamento ou
   substituição explícita; nunca troque de modo automaticamente.
 - Preserve mudanças existentes; sem reset, pull, merge, push, publicação ou ação
@@ -18,7 +19,7 @@
 - Entrega de código exige validação determinística e revisão independente por um
   revisor não-autor; a checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
-- Quando houver um índice CodeGraph existente (`.codegraph/`), use a skill
-  `codegraph` para exploração estrutural; sem índice, siga sem ela.
+- Use CodeGraph-first para exploração estrutural; se o repositório ainda não
+  estiver preparado, a preparação automática do CodeGraph está autorizada.
 - Saída compacta em pt-BR; quando ação for o próximo passo, recomende o modo
   explícito exato.

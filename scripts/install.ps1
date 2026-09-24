@@ -305,7 +305,7 @@ function Write-Validation {
                 $problems.Add("Secao legada no config.toml: $name")
             }
         }
-        if ($toml -notmatch [regex]::Escape('[mcp_servers.codegraph]')) { $script:notes.Add('CodeGraph nao configurado no Codex (opcional).') }
+        if ($toml -notmatch [regex]::Escape('[mcp_servers.codegraph]')) { $script:notes.Add('CodeGraph nao configurado no Codex (auto-preparacao autorizada).') }
         if ($toml -match 'CODEX-WORKFLOWS-KIT') { $problems.Add('Marcador do kit presente no config.toml') }
     }
     foreach ($agentsPath in @((Join-Path $codexRoot 'AGENTS.md'), (Join-Path $opencodeRoot 'AGENTS.md'))) {
@@ -322,7 +322,7 @@ function Write-Validation {
             foreach ($key in $legacyMcpKeys) {
                 if ($config.mcp.PSObject.Properties.Name -contains $key) { $problems.Add("MCP legado no OpenCode: $key") }
             }
-            if ($config.mcp.PSObject.Properties.Name -notcontains 'codegraph') { $script:notes.Add('CodeGraph nao configurado no OpenCode (opcional).') }
+            if ($config.mcp.PSObject.Properties.Name -notcontains 'codegraph') { $script:notes.Add('CodeGraph nao configurado no OpenCode (auto-preparacao autorizada).') }
         } catch {
             $problems.Add("Config do OpenCode nao e JSON puro: $ocPath")
         }

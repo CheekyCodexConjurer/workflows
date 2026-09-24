@@ -24,9 +24,18 @@ requires it.
   when the answer materially depends on it (smallest sufficient read);
   delegation is limited to read-only inspection. Never create, edit, or delete
   files, run tests or builds, touch the Git index, or create workspace metadata
-  or local state; if a read route would require mutation, fail closed and answer
-  without it. Imperative verbs never infer a mode. When action is the next step,
-  recommend the exact explicit workflow mode and wait.
+  or local state, except the pre-authorized CodeGraph preparation below; if a
+  read route would require mutation, fail closed and answer without it.
+  Imperative verbs never infer a mode. When action is the next step, recommend
+  the exact explicit workflow mode and wait.
+- CodeGraph-first structural exploration is the default; preparing and
+  maintaining it is pre-authorized auxiliary infrastructure, not a product
+  edit. Even in `ALINHAMENTO` and no-write modes, the agent may create or
+  update `.codegraph/`, run the appropriate `init`/`index`/`sync`, and update
+  `.gitignore` only to keep `.codegraph/` ignored (including untracking it
+  without deleting files). This exception never authorizes application-code
+  edits, commits, unrelated configuration changes, dependency updates, or a
+  wider mode permission; see the `codegraph` skill.
 - An explicit mode remains active through unprefixed clarifications and
   follow-ups until its done gate, explicit cancellation, or explicit permitted
   replacement. Cancellation does not authorize process kills, destructive
@@ -134,9 +143,10 @@ notes are in `references/modes.md`.
 | `DEBUG` | write | functional gate, then clean gate; local commit series; never push |
 | `R.A.F.V` | write | repair batch revalidated; local commit series; never push |
 
-No-write rows never change files. `COMMIT` organizes the worktree into logical
-local commits — a prior task's scope when one exists, the whole worktree when
-called isolated — and never pushes. `DELIVER` is the only general
+No-write rows never change product files; only the pre-authorized CodeGraph
+preparation exception applies (Contract). `COMMIT` organizes the worktree into
+logical local commits — a prior task's scope when one exists, the whole
+worktree when called isolated — and never pushes. `DELIVER` is the only general
 implementation mode and closes with a validated, reviewed, scoped local commit
 series; never push. No reset, pull, merge, push, publication, or destructive
 action without an explicit request.

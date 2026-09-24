@@ -1,136 +1,165 @@
 ---
 name: codegraph
-description: Use when a CodeGraph index exists (`.codegraph/` in the repository root or an explicit projectPath to an existing index) to answer structural questions — architecture, modules, symbols, call paths, dependencies, and change impact — with `codegraph_explore`, and to keep the index healthy when it looks stale. Optional: without an index, work normally with built-in tools.
+description: Use CodeGraph-first for structural work — architecture, modules, symbols, call paths, dependencies, file discovery, and change impact — with `codegraph_explore`, and prepare it automatically (pre-authorized) when the tool or the project index is missing. Falls back cleanly to built-in tools when unavailable.
 license: MIT
 ---
 
 # CodeGraph
 
-Optional structural map for repositories indexed by CodeGraph, an external MCP
-server backed by a local `.codegraph/` SQLite graph. This skill is guidance,
-never a dependency: nothing here installs, initializes, or blocks work.
+CodeGraph-first structural map for code work: a local `.codegraph/` SQLite graph
+served by an external MCP server. Use it as the first option to obtain
+structural context and save tokens, context, broad reads, and grep/read cycles.
 
-## Activation
+Preparing and maintaining CodeGraph is pre-authorized auxiliary infrastructure,
+not a product edit. It is allowed even in `ALINHAMENTO` and no-write modes and
+never widens a mode's permission.
 
-Use CodeGraph only when:
+## Use it first
 
-- `.codegraph/` exists in the repository root; or
-- the user provides an explicit `projectPath` pointing to an existing index
-  (CodeGraph resolves the nearest `.codegraph/` at or above that path).
+When CodeGraph is healthy and applicable, consult it before broad structural
+exploration, prefer `codegraph_explore` as the general first option, and use the
+returned context instead of immediately repeating the same discovery with `rg`,
+globs, or manual reads out of habit.
 
-Otherwise skip CodeGraph entirely: do not create `.codegraph/`, do not run
-`codegraph init`, and continue the task normally with built-in tools. A missing
-index never blocks any mode.
+Use it for: architecture, modules, symbols, callers and callees, call paths,
+component flows, dependencies, locating an implementation, change impact, blast
+radius, related-file discovery, context before editing, and context for
+subagents.
 
-## Use
+Direct reading stays valid when the graph did not return enough detail, the
+decision depends on the exact implementation, the file is not indexed, the
+index is suspect, there is a contradiction, the change is high-risk, or tests,
+diff, and source are the needed authority. CodeGraph is a structural map, not a
+substitute for tests, diff, or source when those are really needed.
 
-Structure and relations go to CodeGraph; literal text goes to direct search.
+## Literal searches
 
-- Prefer `codegraph_explore` (the default MCP tool) before broad manual reads
-  for architecture, module relationships, dependencies, symbols, callers and
-  callees, call paths, component flows, change impact, and blast radius.
-- Literal searches — exact error messages, strings, configuration keys, JSON
-  keys, specific text — use direct textual search such as `rg`.
-- Trust the graph: do not re-verify every answer immediately with `rg` or
-  manual reads. Validate at the source only when the decision depends on an
-  exact detail, the index looks stale, there is a contradiction, the change is
-  high-risk, or a concrete implementation must be confirmed.
-- CodeGraph is a structural map, not a substitute for source, diff, or tests
-  when those are what the decision needs.
-- The other tools (`codegraph_node`, `codegraph_search`, `codegraph_callers`,
-  `codegraph_callees`, `codegraph_impact`, `codegraph_files`,
-  `codegraph_status`) stay available but unlisted by default; prefer explore,
-  and use a targeted tool or its CLI equivalent (`codegraph node`, `query`,
-  `callers`, ...) only for a specific follow-up.
+```text
+Structure, relations, flow, impact -> CodeGraph
+Exact literal text and strings -> rg / textual search
+```
 
-## Maintenance
+Error messages, configuration keys, literals, exact names, JSON keys, and
+documentation text go to textual search.
 
-Current CodeGraph auto-syncs: a native file watcher updates the index after
-every change (debounced), and the MCP server reconciles the working tree at
-connect time. A healthy index needs no action.
+## Preparation (pre-authorized)
 
-- Do not run `codegraph sync` after every edit, and do not run a heavy preflight
-  before every action.
-- Trust the default auto-sync while the index is healthy.
-- When a response carries a staleness banner, `Read` the files it names; the
-  rest of the response is fresh. A banner saying auto-sync is disabled means
-  live watching stopped: read files directly until it is resolved.
-- Manual maintenance only on a concrete motive: clearly old results, an
-  apparently stale index, a branch change not reflected, missing important
-  files, a watcher or sync error, a graph/source inconsistency, or an explicit
-  user request. Then: `codegraph status` -> interpret -> `codegraph sync` if
-  needed -> recheck -> continue. No maintenance loops.
+No additional confirmation is needed for CodeGraph preparation.
+
+- Tool or integration missing: install and configure it through the official
+  mechanism only. On Windows use the official PowerShell installer
+  (`irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex`)
+  or `npm i -g @colbymchenry/codegraph`; then wire the agents with the official
+  `codegraph install --yes` (or `--target`). Do not invent installers or paths.
+- Project without an index: initialize it automatically with `codegraph init`
+  (one step: creates `.codegraph/` and builds the full graph) when the
+  repository contains relevant code. Skip when it clearly does not make sense:
+  a directory without code, a pure dataset, binaries only, a temporary folder,
+  or a directory that is not a real project root. Use judgment for the right
+  root and never initialize the same project twice.
+- `.codegraph/` must stay out of the worktree: ensure it is ignored (see below).
+
+If preparation fails, report it briefly and continue the task with normal tools
+when possible. Never block the workflow because CodeGraph failed.
+
+## `.gitignore`
+
+- Ensure `.codegraph/` is ignored; if an equivalent rule already exists, do not
+  duplicate it.
+- Never add broad patterns such as `*.sqlite` or `*.db`; ignore the CodeGraph
+  artifacts specifically.
+- If `.codegraph/` is already tracked by Git, stop versioning it without
+  deleting the local files (`git rm -r --cached .codegraph`).
+- The `.gitignore` change and the untrack can enter the next authorized commit
+  normally.
 
 ## Init and index
 
-- `codegraph init` never runs automatically; initializing a project requires an
-  explicit user request.
-- Full reindex (`codegraph index`) is not routine. Use it only when really
-  needed: index configuration changed, include/exclude/extensions changed, a
-  corrupted index, an explicit request, or upstream documentation requiring a
-  reindex for that change. Never use a full reindex as a generic fix.
+- The first initialization builds the full graph in one step (`codegraph init`).
+- Full reindex (`codegraph index`, `--force` when needed) is not routine. Use it
+  only for the first initialization, a structural index configuration change, a
+  corrupted index, an upstream requirement, or real maintenance.
+- After the index exists, prefer the normal incremental/auto-sync mechanism.
+
+## Maintenance
+
+```text
+Healthy index -> use it normally.
+Suspected stale -> codegraph status.
+Needed -> codegraph sync.
+Structural problem -> reindex only when really necessary.
+```
+
+- Do not run `status -> sync -> status` before every action as a ritual.
+- Use maintenance on evidence or real need: clearly old results, a branch change
+  not reflected, missing important files, a watcher or sync error, a
+  graph/source inconsistency, or an explicit user request.
+- Current CodeGraph auto-syncs: a native file watcher updates the index after
+  every change (debounced) and the MCP server reconciles at connect time. Trust
+  that while the index is healthy; do not sync after each edit.
+- When a response carries a staleness banner, `Read` the files it names; the
+  rest is fresh. A banner saying auto-sync is disabled means live watching
+  stopped: read files directly until it is resolved.
+
+## Context economy
+
+Use CodeGraph to get the smallest sufficient structural context. Keep queries
+focused; do not request a giant map of the whole project when the task depends
+on one module. Using CodeGraph is not the same as filling the context window
+with graph output.
 
 ## Configuration
 
 `codegraph.json` at the project root is optional and zero-config by default.
 Respect it; never change it out of preference. Change configuration only when
-the task requires it, and when upstream says the change requires a reindex, do
-it only if the active mode permits and the task authorizes it. Do not invent
-include/exclude patterns.
+the task requires it, and reindex when upstream says the change requires it.
 
 ## Upgrade
 
-Check for an update only when the task is maintenance, the user asks, there is
-a clear incompatibility, or a needed feature exists only in a newer version —
-`codegraph upgrade --check`. Never upgrade automatically because a newer
-version exists; run `codegraph upgrade` only on explicit user request or when
-the task itself is the CodeGraph upgrade. Never change the global version
-silently during an ordinary code task.
+Installing when absent is preparation; upgrading a healthy installation is not.
+Never upgrade globally just because a newer version exists. Use
+`codegraph upgrade --check` when relevant, and run a real upgrade only when the
+task is maintenance/upgrade, there is a concrete incompatibility, the installed
+version lacks a needed capability, or the user asks.
 
 ## Processes
 
 Never restart processes, MCP servers, or services because a query failed. No
 generic `taskkill`, wildcard kills, global restarts, or ending other user
-processes. If the failure is clearly process-level and the official
-documentation defines a safe, specific recovery, report it first or proceed
-only when the task already authorizes it. Prefer failing cleanly and continuing
-without CodeGraph.
+processes. Prefer failing cleanly and continuing without CodeGraph.
 
 ## Modes
 
-An auxiliary skill for the existing modes; there is no CodeGraph workflow mode.
+Auxiliary skill for the existing modes; there is no CodeGraph workflow mode.
 
-- `PLAN`: architecture, modules, dependencies, blast radius, natural
-  boundaries, and phase planning.
-- `DELIVER`: locate the right change points, avoid editing the wrong module,
-  understand dependencies, coordinate subagents, and anticipate impact; no sync
-  ritual after edits while auto-sync is healthy.
-- `BUG.INV`: follow call paths, find the origin of behavior, relate components,
-  and reduce hypotheses.
-- `BUG.FIX` / `DEBUG`: understand cause and impact before changing connected
-  areas.
-- `REVIEW`: blast radius, affected modules, unconsidered dependencies, and the
-  structural impact of the diff; it does not replace diff, tests, or source.
-- `COMMIT`: never required; Git and diffs stay the primary source. Use it only
-  for a real structural question about how changes relate.
-- `RESEARCH.DEEP`: internal-code research when relevant; it never replaces
-  external sources for external research.
+- `PLAN`: use early for architecture, dependencies, boundaries, and blast
+  radius before planning.
+- `RESEARCH.DEEP`: internal-code research when relevant.
+- `DELIVER`: before and during implementation, to locate the right change
+  points, understand dependencies, split work, and coordinate subagents.
+- `BUG.INV`: follow call paths, relate components, and reduce hypotheses.
+- `BUG.FIX` / `DEBUG`: understand cause and impact before fixing.
+- `REVIEW`: blast radius, affected dependencies, and structural impact.
+- `COMMIT`: Git and diff stay the authority; use it only for a real structural
+  question about how changes relate.
+- `R.A.F.V`: when it helps understand the impact of the repairs.
 
 ## Subagents
 
-Share curated CodeGraph context (files, symbols, modules, call paths,
-dependencies) with subagents instead of making each one rediscover the root.
-Subagents may use CodeGraph themselves when investigating a different
-structural front, deepening their own area, or when the shared context is not
-enough. No special protocol between agents.
+Share curated CodeGraph context (files, symbols, relations, modules, call
+paths, blast radius) with subagents instead of making each one rediscover the
+project. Subagents remain free to query CodeGraph when they investigate a
+different front, deepen their own area, or when the shared context is
+incomplete. No special protocol.
 
 ## Principle
 
 ```text
-Structure, relations, impact -> CodeGraph.
-Literal search -> textual tools.
+Structure, relations, impact -> CodeGraph first.
+Literal text -> rg / textual search.
+Missing tool or index -> prepare automatically (pre-authorized).
 Healthy index -> do not touch it.
-Suspected delay -> status, sync if needed, recheck.
-Missing index -> never create automatically.
-Upgrade or init -> only when explicitly needed or authorized.
+Suspected stale -> status, sync if needed, recheck.
+Unavailable -> fail cleanly and continue without CodeGraph.
+Upgrade -> only when needed or requested.
 ```
