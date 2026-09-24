@@ -65,7 +65,6 @@ function New-TestEnvironment {
         Backup   = Join-Path $root 'backups'
         Skills   = Join-Path $root 'skills'
         Codex    = Join-Path $root 'codex'
-        OpenCode = Join-Path $root 'opencode'
     }
     return $testEnv
 }
@@ -73,22 +72,16 @@ function New-TestEnvironment {
 function Invoke-Install {
     param(
         [Parameter(Mandatory)][hashtable]$TestEnv,
-        [string]$OpenCodeConfig,
-        [string]$OpenCodeConfigPath,
         [hashtable]$RootOverrides
     )
-    $previous = $env:OPENCODE_CONFIG
     $previousErrorAction = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        if ($PSBoundParameters.ContainsKey('OpenCodeConfig')) { $env:OPENCODE_CONFIG = $OpenCodeConfig }
-        else { $env:OPENCODE_CONFIG = '' }
         $roots = @{
-            RepoRoot     = $TestEnv.Repo
-            BackupRoot   = $TestEnv.Backup
-            SkillsRoot   = $TestEnv.Skills
-            CodexRoot    = $TestEnv.Codex
-            OpenCodeRoot = $TestEnv.OpenCode
+            RepoRoot   = $TestEnv.Repo
+            BackupRoot = $TestEnv.Backup
+            SkillsRoot = $TestEnv.Skills
+            CodexRoot  = $TestEnv.Codex
         }
         if ($PSBoundParameters.ContainsKey('RootOverrides')) {
             foreach ($rootKey in @($RootOverrides.Keys)) { $roots[$rootKey] = $RootOverrides[$rootKey] }
@@ -98,15 +91,10 @@ function Invoke-Install {
             '-RepoRoot', $roots['RepoRoot'],
             '-BackupRoot', $roots['BackupRoot'],
             '-SkillsRoot', $roots['SkillsRoot'],
-            '-CodexRoot', $roots['CodexRoot'],
-            '-OpenCodeRoot', $roots['OpenCodeRoot']
+            '-CodexRoot', $roots['CodexRoot']
         )
-        if ($PSBoundParameters.ContainsKey('OpenCodeConfigPath')) {
-            $arguments += @('-OpenCodeConfigPath', $OpenCodeConfigPath)
-        }
         return Get-ChildOutput -Command 'powershell' -Arguments $arguments
     } finally {
-        $env:OPENCODE_CONFIG = $previous
         $ErrorActionPreference = $previousErrorAction
     }
 }
@@ -194,13 +182,10 @@ if ($null -eq $legacySource) {
     $redResult3 = Remove-TomlSections -Text $redText3 -Names @('mcp_servers.serena')
     Assert-True (-not $redResult3.Contains('keep = "x"')) 'RED: Remove-TomlSections antigo perde texto dentro de string multilinha'
 
-    $jsoncRejected = $false
-    try { $null = ('{"a": 1, // comentario' + "`n" + '}' | ConvertFrom-Json) } catch { $jsoncRejected = $true }
-    Assert-True $jsoncRejected 'RED: ConvertFrom-Json rejeita JSONC com comentario'
 }
 
 $functionRoot = New-TestRoot -Name 'install-funcs'
-. $installer -RepoRoot $functionRoot -BackupRoot (Join-Path $functionRoot 'backups') -SkillsRoot (Join-Path $functionRoot 'skills') -CodexRoot (Join-Path $functionRoot 'codex') -OpenCodeRoot (Join-Path $functionRoot 'opencode')
+. $installer -RepoRoot $functionRoot -BackupRoot (Join-Path $functionRoot 'backups') -SkillsRoot (Join-Path $functionRoot 'skills') -CodexRoot (Join-Path $functionRoot 'codex')
 
 Write-Host '== Read-Text: decoder UTF-8 estrito ==' -ForegroundColor Cyan
 $fffdPath = Join-Path $functionRoot 'valid-fffd.txt'
@@ -213,13 +198,12 @@ $invalidUtf8Threw = $false
 try { $null = Read-Text $invalidUtf8Path } catch { $invalidUtf8Threw = $true }
 Assert-True $invalidUtf8Threw 'Read-Text rejeita bytes UTF-8 invalidos'
 
-Write-Host '== instalacao limpa: AGENTS.md ausente no Codex e no OpenCode ==' -ForegroundColor Cyan
+Write-Host '== instalacao limpa: AGENTS.md ausente no Codex ==' -ForegroundColor Cyan
 $freshEnv = New-TestEnvironment
 $freshRun = Invoke-Install -TestEnv $freshEnv
 Assert-Equal 0 $freshRun.ExitCode 'instalacao limpa: exit code 0'
 Assert-TextContains $freshRun.Output 'Validacao OK' 'instalacao limpa: validacao sem problemas'
 Assert-FileExists (Join-Path $freshEnv.Codex 'AGENTS.md') 'Codex AGENTS.md criado'
-Assert-FileExists (Join-Path $freshEnv.OpenCode 'AGENTS.md') 'OpenCode AGENTS.md criado'
 foreach ($skill in @('workflows', 'codegraph', 'evidence-first')) {
     Assert-FileExists (Join-Path $freshEnv.Skills "$skill\SKILL.md") "skill $skill sincronizada"
 }
@@ -227,8 +211,6 @@ $freshCodexAgents = Read-Utf8 (Join-Path $freshEnv.Codex 'AGENTS.md')
 Assert-TextContains $freshCodexAgents '<!-- WORKFLOWS_START -->' 'Codex AGENTS.md com marcador inicial do bloco gerenciado'
 Assert-TextContains $freshCodexAgents '<!-- WORKFLOWS_END -->' 'Codex AGENTS.md com marcador final do bloco gerenciado'
 Assert-TextContains $freshCodexAgents '# Fixture Repo Rules' 'Codex AGENTS.md com o conteudo do repo'
-$freshOpenCodeAgents = Read-Utf8 (Join-Path $freshEnv.OpenCode 'AGENTS.md')
-Assert-TextContains $freshOpenCodeAgents '<!-- WORKFLOWS_START -->' 'OpenCode AGENTS.md com bloco gerenciado'
 
 Write-Host '== repeticao: idempotencia ==' -ForegroundColor Cyan
 $beforeAgents = Get-Sha (Join-Path $freshEnv.Codex 'AGENTS.md')
@@ -487,211 +469,69 @@ $scanContinuationNoNewlineThrew = $false
 try { $null = Get-TomlScan -Text ('doc = """a \  ') } catch { $scanContinuationNoNewlineThrew = $true }
 Assert-True $scanContinuationNoNewlineThrew 'TOML: barra invertida seguida de espacos e fim de arquivo falha fechado'
 
-Write-Host '== OpenCode: JSON e JSONC (comentarios, trailing commas) ==' -ForegroundColor Cyan
-$jsoncEnv = New-TestEnvironment
-New-Item -ItemType Directory -Force -Path $jsoncEnv.OpenCode | Out-Null
-$jsoncOriginal = Read-Utf8 (Join-Path $configRoot 'opencode.jsonc')
-Write-Utf8 (Join-Path $jsoncEnv.OpenCode 'opencode.jsonc') $jsoncOriginal
-$jsoncRun = Invoke-Install -TestEnv $jsoncEnv
-Assert-Equal 0 $jsoncRun.ExitCode 'JSONC: exit code 0'
-$jsoncActual = Read-Utf8 (Join-Path $jsoncEnv.OpenCode 'opencode.jsonc')
-Assert-TextContains $jsoncActual '// personal comment kept' 'JSONC: comentario de linha preservado'
-Assert-TextContains $jsoncActual '/* legacy entries */' 'JSONC: comentario de bloco preservado'
-Assert-TextContains $jsoncActual '// mcp block below: remove only the legacy kit entries' 'JSONC: comentario pessoal extra preservado'
-Assert-TextContains $jsoncActual '"apiKey": "{env:DEEPSEEK_API_KEY}"' 'JSONC: provider DeepSeek preservado'
-Assert-TextContains $jsoncActual '"my-personal"' 'JSONC: MCP pessoal preservado'
-Assert-True (-not $jsoncActual.Contains('"serena"')) 'JSONC: chave legada serena removida'
-Assert-True (-not $jsoncActual.Contains('"context7"')) 'JSONC: chave legada context7 removida'
-Assert-True (-not $jsoncActual.Contains('"codebase-memory-mcp"')) 'JSONC: chave legada codebase-memory-mcp removida'
-Assert-True (-not $jsoncActual.Contains('"deepseek-subagent"')) 'JSONC: chave legada deepseek-subagent removida'
-Assert-True (-not $jsoncActual.Contains('"subagents"')) 'JSONC: chave legada subagents removida'
-Assert-TextContains $jsoncActual '"command": ["C:\\Tools\\codegraph.exe", "serve", "--mcp", "--index=E:\\Repo"]' 'JSONC: comando codegraph preservado exatamente'
-Assert-TextContains $jsoncActual '"environment": { "CODEGRAPH_HOME": "E:\\Repo\\.codegraph" }' 'JSONC: environment codegraph preservado exatamente'
+Write-Host '== TOML: parser confiavel na entrada e no resultado (antes da gravacao) ==' -ForegroundColor Cyan
+$tomlParserAvailable = $null -ne (Get-TomlParserPython)
 
-$jsonEnv = New-TestEnvironment
-New-Item -ItemType Directory -Force -Path $jsonEnv.OpenCode | Out-Null
-Copy-Item -LiteralPath (Join-Path $configRoot 'opencode.json') -Destination (Join-Path $jsonEnv.OpenCode 'opencode.json') -Force
-$jsonRun = Invoke-Install -TestEnv $jsonEnv
-Assert-Equal 0 $jsonRun.ExitCode 'JSON puro: exit code 0'
-Assert-TextEquals (Read-Utf8 (Join-Path $configRoot 'opencode.expected.json')) (Read-Utf8 (Join-Path $jsonEnv.OpenCode 'opencode.json')) 'JSON puro: resultado byte-identico ao esperado'
-$jsonSecondRun = Invoke-Install -TestEnv $jsonEnv
-Assert-Equal 0 $jsonSecondRun.ExitCode 'JSON puro: segunda execucao exit code 0'
-Assert-TextEquals (Read-Utf8 (Join-Path $configRoot 'opencode.expected.json')) (Read-Utf8 (Join-Path $jsonEnv.OpenCode 'opencode.json')) 'JSON puro: idempotente'
+$dupText = Read-Utf8 (Join-Path $configRoot 'codex-config-duplicate-key.toml')
+$dupScannerOk = $true
+try { $null = Get-TomlScan -Text $dupText } catch { $dupScannerOk = $false }
+Assert-True $dupScannerOk 'duplicata: scanner interno aceita o arquivo (por isso a checagem tomllib e obrigatoria)'
 
-$jsoncInvalidEnv = New-TestEnvironment
-New-Item -ItemType Directory -Force -Path $jsoncInvalidEnv.OpenCode | Out-Null
-Copy-Item -LiteralPath (Join-Path $configRoot 'opencode-invalid.jsonc') -Destination (Join-Path $jsoncInvalidEnv.OpenCode 'opencode.jsonc') -Force
-$jsoncInvalidSha = Get-Sha (Join-Path $jsoncInvalidEnv.OpenCode 'opencode.jsonc')
-$jsoncInvalidRun = Invoke-Install -TestEnv $jsoncInvalidEnv
-Assert-Equal 1 $jsoncInvalidRun.ExitCode 'JSONC invalido: exit code 1'
-Assert-TextContains $jsoncInvalidRun.Output 'preservado' 'JSONC invalido: problema reportado'
-Assert-Equal $jsoncInvalidSha (Get-Sha (Join-Path $jsoncInvalidEnv.OpenCode 'opencode.jsonc')) 'JSONC invalido: arquivo intacto'
+if (-not $tomlParserAvailable) {
+    Write-Host '  SKIP  parser python/tomllib indisponivel: recusa antecipada nao pode ser exercida (politica declarada: nota de limite)'
+} else {
+    $dupEnv = New-TestEnvironment
+    New-Item -ItemType Directory -Force -Path $dupEnv.Codex | Out-Null
+    Copy-Item -LiteralPath (Join-Path $configRoot 'codex-config-duplicate-key.toml') -Destination (Join-Path $dupEnv.Codex 'config.toml') -Force
+    $dupSha = Get-Sha (Join-Path $dupEnv.Codex 'config.toml')
+    $dupRun = Invoke-Install -TestEnv $dupEnv
+    Assert-Equal 1 $dupRun.ExitCode 'duplicata: exit code 1'
+    Assert-TextContains $dupRun.Output 'config.toml invalido (parser confiavel python/tomllib)' 'duplicata: mensagem explicita do parser confiavel'
+    Assert-TextContains $dupRun.Output 'Arquivo preservado; nenhuma alteracao aplicada' 'duplicata: nada foi aplicado'
+    Assert-Equal $dupSha (Get-Sha (Join-Path $dupEnv.Codex 'config.toml')) 'duplicata: hash do arquivo inalterado'
+    Assert-TextContains (Read-Utf8 (Join-Path $dupEnv.Codex 'config.toml')) '[mcp_servers.serena]' 'duplicata: secao legada NAO removida (nenhuma edicao antes do erro)'
+    $dupBackups = @(Get-ChildItem -LiteralPath $dupEnv.Backup -Recurse -File -Filter 'config.toml' -ErrorAction SilentlyContinue)
+    Assert-Equal 0 $dupBackups.Count 'duplicata: nenhum backup do config criado (nada escrito)'
 
-$jsoncTrailing = '{"mcp":{"keep":{},"serena":{} }}'
-$trailingResult = Remove-JsoncMcpEntries -Text $jsoncTrailing -Keys $legacyMcpKeys
-Assert-TextEquals '{"mcp":{"keep":{} }}' $trailingResult.Text 'JSONC: ultima entrada legada removida junto com a virgula'
-$jsoncCommentBeforeLast = '{"mcp":{"keep":1,// nota sobre keep' + "`n" + '"serena":{}}}'
-$commentResult = Remove-JsoncMcpEntries -Text $jsoncCommentBeforeLast -Keys @('serena')
-Assert-TextContains $commentResult.Text '// nota sobre keep' 'JSONC: comentario antes da ultima entrada legada preservado'
-Assert-True (-not $commentResult.Text.Contains('serena')) 'JSONC: ultima entrada legada removida mesmo com comentario adjacente'
+    $dupLegacyEnv = New-TestEnvironment
+    New-Item -ItemType Directory -Force -Path $dupLegacyEnv.Codex | Out-Null
+    $dupLegacyText = '# pessoal' + "`n" + '[mcp_servers.serena]' + "`n" + 'command = "a"' + "`n" + 'command = "b"' + "`n"
+    Write-Utf8 (Join-Path $dupLegacyEnv.Codex 'config.toml') $dupLegacyText
+    $dupLegacySha = Get-Sha (Join-Path $dupLegacyEnv.Codex 'config.toml')
+    $dupLegacyRun = Invoke-Install -TestEnv $dupLegacyEnv
+    Assert-Equal 1 $dupLegacyRun.ExitCode 'duplicata na secao alvo: exit code 1'
+    Assert-Equal $dupLegacySha (Get-Sha (Join-Path $dupLegacyEnv.Codex 'config.toml')) 'duplicata na secao alvo: arquivo intacto (fail-closed na entrada)'
 
-$unsupportedThrew = $false
-try { $null = Remove-JsoncMcpEntries -Text ('{ "mcp": {}, "n": +1 }') -Keys $legacyMcpKeys } catch { $unsupportedThrew = $true }
-Assert-True $unsupportedThrew 'JSONC: literal nao suportado falha fechado'
-
-Write-Host '== JSONC: comentario de linha nao engole propriedade seguinte ==' -ForegroundColor Cyan
-function Get-JsoncMcpKeys {
-    param([string]$Text)
-    $rootStart = Get-JsoncWs -Text $Text -Index 0
-    $top = @(Get-JsoncObjectMembers -Text $Text -ObjectStart $rootStart)
-    $mcp = @($top | Where-Object { $_.Key -ceq 'mcp' })[0]
-    return @(@(Get-JsoncObjectMembers -Text $Text -ObjectStart $mcp.ValueStart) | ForEach-Object { $_.Key })
+    # A guarda de resultado roda antes da gravacao; o fluxo so remove linhas inteiras
+    # (comentarios do kit e blocos de secao) de um documento valido, entao um resultado
+    # invalido nao e alcancavel ponta a ponta hoje: a guarda e exercida diretamente e
+    # permanece como defesa em profundidade.
+    $validProbe = Test-TomlTextWithPython -Text ('a = 1' + "`n")
+    Assert-Equal 'Valid' $validProbe.Status 'guarda de resultado: TOML valido classificado como Valid'
+    $invalidProbe = Test-TomlTextWithPython -Text ('a = 1' + "`n" + 'a = 2' + "`n")
+    Assert-Equal 'Invalid' $invalidProbe.Status 'guarda de resultado: chave duplicada classificada como Invalid'
+    Assert-True ($invalidProbe.Detail -match 'Cannot overwrite') 'guarda de resultado: detalhe do parser preservado'
 }
 
-$reportShapeLf = '{"mcp": {' + "`n" + ' // comentario' + "`n" + ' "serena": {}, "personal-tool": {}' + "`n" + ' }}'
-$reportLf = Remove-JsoncMcpEntries -Text $reportShapeLf -Keys @('serena')
-$reportLfKeys = @(Get-JsoncMcpKeys -Text $reportLf.Text)
-Assert-True ($reportLfKeys -ccontains 'personal-tool') 'JSONC report LF: personal-tool continua ativo'
-Assert-True ($reportLfKeys -cnotcontains 'serena') 'JSONC report LF: serena removida'
-Assert-TextContains $reportLf.Text '// comentario' 'JSONC report LF: comentario preservado'
-Assert-True ($reportLf.Text.IndexOf('// comentario') -lt $reportLf.Text.IndexOf('"personal-tool"')) 'JSONC report LF: comentario segue antes da propriedade'
-
-$reportShapeCrlf = '{"mcp": {' + "`n" + ' // comentario' + "`r`n" + ' "serena": {}, "personal-tool": {}' + "`r`n" + ' }}'
-$reportCrlf = Remove-JsoncMcpEntries -Text $reportShapeCrlf -Keys @('serena')
-$reportCrlfKeys = @(Get-JsoncMcpKeys -Text $reportCrlf.Text)
-Assert-True ($reportCrlfKeys -ccontains 'personal-tool') 'JSONC report CRLF: personal-tool continua ativo'
-Assert-TextContains $reportCrlf.Text '// comentario' 'JSONC report CRLF: comentario preservado'
-
-$sharedLineShape = '{"mcp": {"serena": {}, // c' + "`n" + '"personal-tool": {}}}'
-$sharedLine = Remove-JsoncMcpEntries -Text $sharedLineShape -Keys @('serena')
-$sharedLineKeys = @(Get-JsoncMcpKeys -Text $sharedLine.Text)
-Assert-True ($sharedLineKeys -ccontains 'personal-tool') 'JSONC comentario apos virgula: personal-tool continua ativo'
-Assert-TextContains $sharedLine.Text '// c' 'JSONC comentario apos virgula: comentario preservado'
-
-$middleVariant = '{' + "`n" + ' "mcp": {' + "`n" + ' "keep": 1,' + "`n" + ' // comentario' + "`n" + ' "serena": {}, "personal-tool": {}' + "`n" + ' }' + "`n" + '}'
-$middleVariantResult = Remove-JsoncMcpEntries -Text $middleVariant -Keys @('serena')
-$middleVariantKeys = @(Get-JsoncMcpKeys -Text $middleVariantResult.Text)
-Assert-True (($middleVariantKeys -ccontains 'keep') -and ($middleVariantKeys -ccontains 'personal-tool')) 'JSONC vítima do meio: keep e personal-tool ativos'
-Assert-TextContains $middleVariantResult.Text '// comentario' 'JSONC vítima do meio: comentario preservado'
-
-$orderShape = '{"mcp":{"aaa":1,"serena":{"x":1},"bbb":2,"context7":{"y":2},"ccc":3}}'
-$orderResult = Remove-JsoncMcpEntries -Text $orderShape -Keys @('serena', 'context7')
-$orderKeys = @(Get-JsoncMcpKeys -Text $orderResult.Text)
-Assert-True (($orderKeys -join ',') -ceq 'aaa,bbb,ccc') 'JSONC primeira/meio: membros e ordem preservados'
-$orderAgain = Remove-JsoncMcpEntries -Text $orderResult.Text -Keys @('serena', 'context7')
-Assert-TextEquals $orderResult.Text $orderAgain.Text 'JSONC primeira/meio: segunda passada idempotente'
-
-$commentShape = '{' + "`n" + '  "mcp": {' + "`n" + '    /* antes */' + "`n" + '    "serena": { "a": 1 }, // depois' + "`n" + '    "keep": { "b": 2 } /* fim */' + "`n" + '  }' + "`n" + '}'
-$commentRemoved = Remove-JsoncMcpEntries -Text $commentShape -Keys @('serena')
-$commentRemovedKeys = @(Get-JsoncMcpKeys -Text $commentRemoved.Text)
-Assert-True ($commentRemovedKeys -ccontains 'keep') 'JSONC comentarios: keep continua ativo'
-Assert-TextContains $commentRemoved.Text '/* antes */' 'JSONC comentarios: comentario de bloco antes preservado'
-Assert-TextContains $commentRemoved.Text '/* fim */' 'JSONC comentarios: comentario de bloco depois preservado'
-Assert-TextContains $commentRemoved.Text '// depois' 'JSONC comentarios: comentario de linha depois preservado'
-$commentLines = @($commentRemoved.Text -split "`n")
-$commentLine = @($commentLines | Where-Object { $_.Contains('// depois') })
-Assert-True (($commentLine.Count -eq 1) -and (-not $commentLine[0].Contains('keep'))) 'JSONC comentarios: comentario nao foi movido para a propriedade seguinte'
-$commentAgain = Remove-JsoncMcpEntries -Text $commentRemoved.Text -Keys @('serena')
-Assert-TextEquals $commentRemoved.Text $commentAgain.Text 'JSONC comentarios: segunda passada idempotente'
-
-Write-Host '== OpenCode V2: mcp.servers (duas camadas) e formato ambiguo ==' -ForegroundColor Cyan
-$v2Original = Read-Utf8 (Join-Path $configRoot 'opencode-v2.jsonc')
-$v2Edit = Remove-JsoncMcpEntries -Text $v2Original -Keys $legacyMcpKeys
-Assert-TextEquals (Read-Utf8 (Join-Path $configRoot 'opencode-v2.expected.jsonc')) $v2Edit.Text 'V2: resultado byte-identico ao esperado (mcp e mcp.servers)'
-Assert-True (($v2Edit.RemainingKeys -ccontains 'codegraph') -and ($v2Edit.RemainingKeys -ccontains 'my-personal')) 'V2: RemainingKeys agrega as duas camadas'
-Assert-True (($v2Edit.Removed -ccontains 'serena') -and ($v2Edit.Removed -ccontains 'deepseek-subagent')) 'V2: Removed cobre as duas camadas'
-
-$v2Env = New-TestEnvironment
-New-Item -ItemType Directory -Force -Path $v2Env.OpenCode | Out-Null
-Write-Utf8 (Join-Path $v2Env.OpenCode 'opencode.jsonc') $v2Original
-$v2Run = Invoke-Install -TestEnv $v2Env
-Assert-Equal 0 $v2Run.ExitCode 'V2: exit code 0'
-Assert-TextEquals (Read-Utf8 (Join-Path $configRoot 'opencode-v2.expected.jsonc')) (Read-Utf8 (Join-Path $v2Env.OpenCode 'opencode.jsonc')) 'V2: arquivo processado byte a byte'
-Assert-True (-not $v2Run.Output.Contains('CodeGraph nao configurado no OpenCode')) 'V2: codegraph sob mcp.servers reconhecido'
-$v2SecondRun = Invoke-Install -TestEnv $v2Env
-Assert-Equal 0 $v2SecondRun.ExitCode 'V2: segunda execucao exit code 0'
-Assert-TextEquals (Read-Utf8 (Join-Path $configRoot 'opencode-v2.expected.jsonc')) (Read-Utf8 (Join-Path $v2Env.OpenCode 'opencode.jsonc')) 'V2: idempotente'
-
-$v2AmbiguousEnv = New-TestEnvironment
-New-Item -ItemType Directory -Force -Path $v2AmbiguousEnv.OpenCode | Out-Null
-Copy-Item -LiteralPath (Join-Path $configRoot 'opencode-v2-ambiguous.jsonc') -Destination (Join-Path $v2AmbiguousEnv.OpenCode 'opencode.jsonc') -Force
-$v2AmbiguousSha = Get-Sha (Join-Path $v2AmbiguousEnv.OpenCode 'opencode.jsonc')
-$v2AmbiguousRun = Invoke-Install -TestEnv $v2AmbiguousEnv
-Assert-Equal 1 $v2AmbiguousRun.ExitCode 'V2 ambiguo: exit code 1'
-Assert-TextContains $v2AmbiguousRun.Output "valor de 'mcp.servers' nao e um objeto" 'V2 ambiguo: problema reportado'
-Assert-Equal $v2AmbiguousSha (Get-Sha (Join-Path $v2AmbiguousEnv.OpenCode 'opencode.jsonc')) 'V2 ambiguo: arquivo preservado'
-
-Write-Host '== OpenCodeConfigPath explicito: somente esse arquivo, precedencia total ==' -ForegroundColor Cyan
-$envConfigEnv = New-TestEnvironment
-New-Item -ItemType Directory -Force -Path $envConfigEnv.Codex | Out-Null
-New-Item -ItemType Directory -Force -Path $envConfigEnv.OpenCode | Out-Null
-$rootConfigPath = Join-Path $envConfigEnv.OpenCode 'opencode.jsonc'
-Write-Utf8 $rootConfigPath ('{"mcp":{"serena":{"type":"local","command":["serena"]},"my-personal":{"type":"local","command":["p"]}}}')
-$rootConfigSha = Get-Sha $rootConfigPath
-$customDir = Join-Path $envConfigEnv.Root 'custom-config'
-New-Item -ItemType Directory -Force -Path $customDir | Out-Null
-$customPath = Join-Path $customDir 'custom-opencode.json'
-Write-Utf8 $customPath ('{"mcp":{"serena":{"type":"local","command":["serena"]},"codegraph":{"type":"local","command":["codegraph","serve","--mcp"]}}}')
-$envConfigRun = Invoke-Install -TestEnv $envConfigEnv -OpenCodeConfig $customPath -OpenCodeConfigPath $customPath
-Assert-Equal 0 $envConfigRun.ExitCode 'OpenCodeConfigPath: exit code 0'
-$customResult = Read-Utf8 $customPath
-Assert-TextEquals '{"mcp":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp"]}}}' $customResult 'OpenCodeConfigPath: legado removido no caminho customizado'
-Assert-Equal $rootConfigSha (Get-Sha $rootConfigPath) 'OpenCodeConfigPath: arquivo do OpenCodeRoot intocado (somente o caminho explicito)'
-Assert-TextContains (Read-Utf8 $rootConfigPath) '"serena"' 'OpenCodeConfigPath: legado no root permanece (nao processado)'
-$customBackups = @(Get-ChildItem -LiteralPath $envConfigEnv.Backup -Recurse -File -ErrorAction SilentlyContinue)
-Assert-True ($customBackups.Count -ge 1) 'OpenCodeConfigPath: backup criado para config externa'
-$sanitizedBackups = @($customBackups | Where-Object { $_.FullName -match '_abs_' })
-Assert-True ($sanitizedBackups.Count -ge 1) 'OpenCodeConfigPath: caminho externo mapeado para nome sanitizado sob o backup'
-foreach ($backupFile in $customBackups) {
-    Assert-True ($backupFile.FullName.StartsWith($envConfigEnv.Backup, [StringComparison]::OrdinalIgnoreCase)) 'OpenCodeConfigPath: backup contido no BackupRoot'
-}
-
-Write-Host '== sentinela: OPENCODE_CONFIG herdada nao alcanca arquivo fora das raizes ==' -ForegroundColor Cyan
-$sentinelEnv = New-TestEnvironment
-New-Item -ItemType Directory -Force -Path $sentinelEnv.OpenCode | Out-Null
-$sentinelRoot = New-TestRoot -Name 'install-sentinel'
-$sentinelPath = Join-Path $sentinelRoot 'opencode-config.json'
-Write-Utf8 $sentinelPath '{"mcp":{"serena":{"type":"local","command":["serena"]},"codegraph":{"type":"local","command":["codegraph","serve","--mcp"]}}}'
-$sentinelSha = Get-Sha $sentinelPath
-$sentinelRootConfig = '{"mcp":{"serena":{"type":"local","command":["serena"]},"my-personal":{"type":"local","command":["p"]}}}'
-Write-Utf8 (Join-Path $sentinelEnv.OpenCode 'opencode.jsonc') $sentinelRootConfig
-$sentinelRun = Invoke-Install -TestEnv $sentinelEnv -OpenCodeConfig $sentinelPath
-Assert-Equal 0 $sentinelRun.ExitCode 'sentinela: exit code 0'
-Assert-Equal $sentinelSha (Get-Sha $sentinelPath) 'sentinela: arquivo apontado por OPENCODE_CONFIG permanece intacto'
-Assert-TextContains (Read-Utf8 $sentinelPath) '"serena"' 'sentinela: conteudo legado do arquivo sentinela nao foi tocado'
-$sentinelRootResult = Read-Utf8 (Join-Path $sentinelEnv.OpenCode 'opencode.jsonc')
-Assert-True (-not $sentinelRootResult.Contains('"serena"')) 'sentinela: arquivo do OpenCodeRoot temp processado (legado removido)'
-Assert-TextContains $sentinelRootResult '"my-personal"' 'sentinela: integracao pessoal do root temp preservada'
-
-$missingConfigEnv = New-TestEnvironment
-$missingConfigPath = Join-Path $missingConfigEnv.Root 'inexistente\opencode.json'
-$missingConfigRun = Invoke-Install -TestEnv $missingConfigEnv -OpenCodeConfig $missingConfigPath
-Assert-Equal 0 $missingConfigRun.ExitCode 'OPENCODE_CONFIG ignorada com raiz explicita: exit code 0'
-Assert-True (-not $missingConfigRun.Output.Contains('OPENCODE_CONFIG definido mas arquivo inexistente')) 'OPENCODE_CONFIG ignorada com raiz explicita: nota de env nao emitida'
-
-Write-Host '== OPENCODE_CONFIG considerada somente sem raizes explicitas (HOME temp) ==' -ForegroundColor Cyan
-$homeEnv = New-TestEnvironment
-$fakeHome = New-TestRoot -Name 'install-home'
-$fakeHomeEnvConfig = Join-Path $fakeHome 'inexistente-config\opencode.json'
-$previousEnvConfig = $env:OPENCODE_CONFIG
-$previousFakeHome = $env:FAKE_HOME
-try {
-    $env:OPENCODE_CONFIG = $fakeHomeEnvConfig
-    $env:FAKE_HOME = $fakeHome
-    $homeCommand = "Set-Variable -Name HOME -Value `$env:FAKE_HOME -Force; & '$installer' -RepoRoot '$($homeEnv.Repo)' -BackupRoot '$($homeEnv.Backup)' -SkillsRoot '$($homeEnv.Skills)' -CodexRoot '$($homeEnv.Codex)'"
-    $homeRun = Get-ChildOutput -Command 'powershell' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $homeCommand)
-} finally {
-    $env:OPENCODE_CONFIG = $previousEnvConfig
-    $env:FAKE_HOME = $previousFakeHome
-}
-Assert-Equal 0 $homeRun.ExitCode 'HOME redirecionado: exit code 0'
-Assert-TextContains $homeRun.Output 'OPENCODE_CONFIG definido mas arquivo inexistente' 'HOME redirecionado: env considerada e nota emitida'
-Assert-FileExists (Join-Path $fakeHome '.config\opencode\AGENTS.md') 'HOME redirecionado: raiz default derivada do HOME temporario'
+Write-Host '== TOML: config valida com comentarios pessoais preservados ==' -ForegroundColor Cyan
+$commentEnv = New-TestEnvironment
+New-Item -ItemType Directory -Force -Path $commentEnv.Codex | Out-Null
+$commentText = '# topo pessoal' + "`n" + 'model = "gpt-personal" # escolha pessoal' + "`n" + "`n" +
+    '[mcp_servers.serena] # legado do kit' + "`n" + 'command = "serena" # alvo legado' + "`n" + "`n" +
+    '[keep] # pessoal' + "`n" + 'y = 1 # valor pessoal' + "`n"
+Write-Utf8 (Join-Path $commentEnv.Codex 'config.toml') $commentText
+$commentRun = Invoke-Install -TestEnv $commentEnv
+Assert-Equal 0 $commentRun.ExitCode 'comentarios: exit code 0'
+$commentResult = Read-Utf8 (Join-Path $commentEnv.Codex 'config.toml')
+Assert-TextContains $commentResult '# topo pessoal' 'comentarios: comentario de topo preservado'
+Assert-TextContains $commentResult 'model = "gpt-personal" # escolha pessoal' 'comentarios: comentario inline pessoal preservado'
+Assert-TextContains $commentResult '[keep] # pessoal' 'comentarios: secao pessoal com comentario preservada'
+Assert-TextContains $commentResult 'y = 1 # valor pessoal' 'comentarios: valor pessoal com comentario preservado'
+Assert-True (-not $commentResult.Contains('serena')) 'comentarios: secao legada removida'
 
 Write-Host '== aliases legados vs provider DeepSeek e integracoes pessoais ==' -ForegroundColor Cyan
 $aliasEnv = New-TestEnvironment
 New-Item -ItemType Directory -Force -Path $aliasEnv.Codex | Out-Null
-New-Item -ItemType Directory -Force -Path $aliasEnv.OpenCode | Out-Null
 $aliasToml = @(
     '[model_providers.deepseek]',
     'name = "DeepSeek pessoal"',
@@ -710,34 +550,23 @@ $aliasToml = @(
     ''
 ) -join "`n"
 Write-Utf8 (Join-Path $aliasEnv.Codex 'config.toml') $aliasToml
-$aliasJson = '{"provider":{"deepseek":{"options":{"apiKey":"{env:DEEPSEEK_API_KEY}"}}},"mcp":{"deepseek-subagent":{"type":"local","command":["ds"]},"context7":{"type":"remote","url":"https://x"},"my-personal":{"type":"local","command":["p"]}}}'
-Write-Utf8 (Join-Path $aliasEnv.OpenCode 'opencode.json') $aliasJson
 $aliasRun = Invoke-Install -TestEnv $aliasEnv
 Assert-Equal 0 $aliasRun.ExitCode 'aliases: exit code 0'
 $aliasTomlResult = Read-Utf8 (Join-Path $aliasEnv.Codex 'config.toml')
-Assert-TextContains $aliasTomlResult '[model_providers.deepseek]' 'aliases: provider DeepSeek preservado no Codex'
+Assert-TextContains $aliasTomlResult '[model_providers.deepseek]' 'aliases: provider DeepSeek preservado'
 Assert-TextContains $aliasTomlResult 'name = "DeepSeek pessoal"' 'aliases: conteudo do provider preservado'
-Assert-TextContains $aliasTomlResult '[mcp_servers.my-personal]' 'aliases: MCP pessoal preservado no Codex'
-Assert-True (-not $aliasTomlResult.Contains('[mcp_servers.deepseek-subagent]')) 'aliases: deepseek-subagent removido do Codex'
-Assert-True (-not $aliasTomlResult.Contains('[mcp_servers.subagents]')) 'aliases: subagents removido do Codex'
-$aliasJsonResult = Read-Utf8 (Join-Path $aliasEnv.OpenCode 'opencode.json')
-Assert-TextContains $aliasJsonResult '"provider":{"deepseek"' 'aliases: provider DeepSeek preservado no OpenCode'
-Assert-TextContains $aliasJsonResult '"my-personal"' 'aliases: MCP pessoal preservado no OpenCode'
-Assert-True (-not $aliasJsonResult.Contains('"deepseek-subagent"')) 'aliases: deepseek-subagent removido do OpenCode'
-Assert-True (-not $aliasJsonResult.Contains('"context7"')) 'aliases: context7 removido do OpenCode'
+Assert-TextContains $aliasTomlResult '[mcp_servers.my-personal]' 'aliases: MCP pessoal preservado'
+Assert-True (-not $aliasTomlResult.Contains('[mcp_servers.deepseek-subagent]')) 'aliases: deepseek-subagent removido'
+Assert-True (-not $aliasTomlResult.Contains('[mcp_servers.subagents]')) 'aliases: subagents removido'
 
 Write-Host '== codegraph: comando customizado preservado exatamente ==' -ForegroundColor Cyan
 $codegraphEnv = New-TestEnvironment
 New-Item -ItemType Directory -Force -Path $codegraphEnv.Codex | Out-Null
-New-Item -ItemType Directory -Force -Path $codegraphEnv.OpenCode | Out-Null
 $codegraphToml = '[mcp_servers.codegraph]' + "`n" + 'command = "C:\\Tools\\codegraph.exe"' + "`n" + 'args = ["serve", "--mcp", "--path=E:\\Repo"]' + "`n" + "`n" + '[mcp_servers.codegraph.env]' + "`n" + 'CODEGRAPH_HOME = "E:\\Repo\\.codegraph"' + "`n"
 Write-Utf8 (Join-Path $codegraphEnv.Codex 'config.toml') $codegraphToml
-$codegraphJson = '{"mcp":{"codegraph":{"type":"local","command":["C:\\Tools\\codegraph.exe","serve","--mcp"],"environment":{"CODEGRAPH_HOME":"E:\\Repo\\.codegraph"},"enabled":true}}}'
-Write-Utf8 (Join-Path $codegraphEnv.OpenCode 'opencode.json') $codegraphJson
 $codegraphRun = Invoke-Install -TestEnv $codegraphEnv
 Assert-Equal 0 $codegraphRun.ExitCode 'codegraph: exit code 0'
 Assert-TextEquals $codegraphToml (Read-Utf8 (Join-Path $codegraphEnv.Codex 'config.toml')) 'codegraph Codex: bloco preservado byte a byte'
-Assert-TextEquals $codegraphJson (Read-Utf8 (Join-Path $codegraphEnv.OpenCode 'opencode.json')) 'codegraph OpenCode: comando/env preservados byte a byte'
 
 Write-Host '== backup: unicidade e verificabilidade sob o BackupRoot temporario ==' -ForegroundColor Cyan
 $backupEnv = New-TestEnvironment
@@ -760,22 +589,22 @@ foreach ($dir in $backupDirs2) {
 
 }
 
-Write-Host '== backup: Codex e OpenCode na mesma execucao (sem colisao) ==' -ForegroundColor Cyan
+Write-Host '== backup: Codex e skills na mesma execucao (sem colisao) ==' -ForegroundColor Cyan
 $sameRunEnv = New-TestEnvironment
 $codexPersonal = '# CODEX PESSOAL' + "`n" + 'conteudo codex unico' + "`n"
-$openCodePersonal = '# OPENCODE PESSOAL' + "`n" + 'conteudo opencode unico' + "`n"
 New-AgentsFile -CodexRoot $sameRunEnv.Codex -Text $codexPersonal
-New-AgentsFile -CodexRoot $sameRunEnv.OpenCode -Text $openCodePersonal
+New-Item -ItemType Directory -Force -Path (Join-Path $sameRunEnv.Skills 'mcp-foundation') | Out-Null
+Copy-Item -LiteralPath (Join-Path $legacySkillFixture 'SKILL.md') -Destination (Join-Path $sameRunEnv.Skills 'mcp-foundation\SKILL.md') -Force
 $sameRun = Invoke-Install -TestEnv $sameRunEnv
 Assert-Equal 0 $sameRun.ExitCode 'backup same-run: exit code 0'
 $sameRunBackupDirs = @(Get-ChildItem -LiteralPath $sameRunEnv.Backup -Directory -ErrorAction SilentlyContinue)
 Assert-Equal 1 $sameRunBackupDirs.Count 'backup same-run: um diretorio de execucao'
 $codexBackup = Join-Path $sameRunBackupDirs[0].FullName 'codex\AGENTS.md'
-$openCodeBackup = Join-Path $sameRunBackupDirs[0].FullName 'opencode\AGENTS.md'
+$skillBackup = Join-Path $sameRunBackupDirs[0].FullName 'skills\mcp-foundation\SKILL.md'
 Assert-FileExists $codexBackup 'backup same-run: copia do Codex existe apos o run inteiro'
-Assert-FileExists $openCodeBackup 'backup same-run: copia do OpenCode existe apos o run inteiro'
+Assert-FileExists $skillBackup 'backup same-run: copia da skill legada existe apos o run inteiro'
 Assert-TextEquals $codexPersonal (Read-Utf8 $codexBackup) 'backup same-run: conteudo do Codex correto'
-Assert-TextEquals $openCodePersonal (Read-Utf8 $openCodeBackup) 'backup same-run: conteudo do OpenCode correto'
+Assert-TextEquals (Read-Utf8 (Join-Path $legacySkillFixture 'SKILL.md')) (Read-Utf8 $skillBackup) 'backup same-run: conteudo da skill legada correto'
 Assert-FileMissing (Join-Path $sameRunBackupDirs[0].FullName 'AGENTS.md') 'backup same-run: sem colisao na raiz do backup'
 
 $previousBackupDir = $script:backupDir
@@ -863,7 +692,7 @@ $canaryRun = Invoke-Install -TestEnv $canaryEnv
 Assert-Equal 0 $canaryRun.ExitCode 'canario: exit code 0'
 Assert-Equal $canaryShaA (Get-Sha $canaryA) 'canario A intacto'
 Assert-Equal $canaryShaB (Get-Sha $canaryB) 'canario B intacto'
-$expectedEntries = @('repo', 'backups', 'skills', 'codex', 'opencode', 'canary.txt', 'fora-dos-roots.txt')
+$expectedEntries = @('repo', 'backups', 'skills', 'codex', 'canary.txt', 'fora-dos-roots.txt')
 $unexpected = @(Get-ChildItem -LiteralPath $canaryEnv.Root | Where-Object { $expectedEntries -notcontains $_.Name })
 Assert-Equal 0 $unexpected.Count 'canario: nenhum artefato inesperado fora dos roots'
 
@@ -904,19 +733,6 @@ Assert-Equal 1 $overlapRunD.ExitCode 'SkillsRoot dentro de RepoRoot: exit code 1
 Assert-TextContains $overlapRunD.Output 'RepoRoot' 'SkillsRoot dentro de RepoRoot: erro claro'
 Assert-FileMissing (Join-Path $overlapEnvD.Repo 'skills-nested') 'SkillsRoot dentro de RepoRoot: nenhum diretorio criado'
 Assert-FileMissing (Join-Path $overlapEnvD.Codex 'AGENTS.md') 'SkillsRoot dentro de RepoRoot: nenhum AGENTS.md criado'
-
-$overlapEnvE = New-TestEnvironment
-$overlapRunE = Invoke-Install -TestEnv $overlapEnvE -OpenCodeConfigPath 'relativo\opencode.json'
-Assert-Equal 1 $overlapRunE.ExitCode 'OpenCodeConfigPath relativo: exit code 1'
-Assert-TextContains $overlapRunE.Output 'OpenCodeConfigPath nao absoluto' 'OpenCodeConfigPath relativo: falha antes de qualquer escrita'
-Assert-FileMissing (Join-Path $overlapEnvE.Codex 'AGENTS.md') 'OpenCodeConfigPath relativo: nenhum AGENTS.md criado'
-
-$overlapEnvF = New-TestEnvironment
-$overlapRunF = Invoke-Install -TestEnv $overlapEnvF -OpenCodeConfigPath (Join-Path $overlapEnvF.Repo 'opencode-inline.jsonc')
-Assert-Equal 1 $overlapRunF.ExitCode 'OpenCodeConfigPath dentro de RepoRoot: exit code 1'
-Assert-TextContains $overlapRunF.Output 'OpenCodeConfigPath nao pode ser igual a nem estar dentro de RepoRoot' 'OpenCodeConfigPath dentro de RepoRoot: erro claro'
-Assert-FileMissing (Join-Path $overlapEnvF.Repo 'opencode-inline.jsonc') 'OpenCodeConfigPath dentro de RepoRoot: nenhum arquivo criado'
-Assert-FileMissing (Join-Path $overlapEnvF.Codex 'AGENTS.md') 'OpenCodeConfigPath dentro de RepoRoot: nenhum AGENTS.md criado'
 
 Write-Host '== configs nao-UTF8: falha fechada sem escrita ==' -ForegroundColor Cyan
 $binaryEnv = New-TestEnvironment

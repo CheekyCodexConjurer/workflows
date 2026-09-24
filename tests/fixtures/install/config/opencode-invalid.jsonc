@@ -1,4 +1,0 @@
-{
-  "mcp": {
-    "serena": { "type": "local", "command": ["serena", "mcp"] }
-  /* unterminated block comment

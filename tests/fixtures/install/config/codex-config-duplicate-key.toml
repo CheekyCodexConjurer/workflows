@@ -1,0 +1,13 @@
+# config pessoal com chave duplicada (invalida para TOML, valida para o scanner interno)
+model = "gpt-personal"
+model = "gpt-outro"
+
+[model_providers.deepseek]
+name = "DeepSeek pessoal"
+name = "DeepSeek duplicado"
+
+[mcp_servers.serena]
+command = "serena"
+
+[keep]
+y = 1

@@ -1,8 +1,0 @@
-{
-  "mcp": {
-
-    "codegraph": { "type": "local", "command": ["codegraph", "serve", "--mcp"] },
-    "personal": { "type": "local", "command": ["p"] }
-  },
-  "permission": "allow"
-}

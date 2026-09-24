@@ -1,8 +1,0 @@
-{
-  "mcp": {
-    "context7": { "type": "remote", "url": "https://mcp.context7.com/mcp" },
-    "codegraph": { "type": "local", "command": ["codegraph", "serve", "--mcp"] },
-    "personal": { "type": "local", "command": ["p"] }
-  },
-  "permission": "allow"
-}
