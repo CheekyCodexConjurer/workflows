@@ -40,6 +40,9 @@ requires it.
   sufficient and sustainable fix of the proven root cause over a minimal patch;
   pay down pre-existing debt only when bounded, relevant, reversible, and
   independently validatable.
+- File size is a complexity signal, never a mechanical limit: apply the
+  modularity policy of `references/size.md` to the area a task touches, without
+  refactoring large files outside it just because they are large.
 - Material current, external, or high-impact claims use the `evidence-first`
   skill.
 - Default to no new instrumentation. Add a log, metric, or trace only when it
@@ -182,6 +185,7 @@ substitute an external server, bridge, or daemon, and do not simulate support.
 Open only when the mode or a gate requires it:
 
 - `references/modes.md` — per-mode operating notes
+- `references/size.md` — file-size and modularity policy for touched code
 - `references/delegation.md` — practical subagent guidance and the progress checklist
 - `references/review.md` — validation, independent review, repair loop, and commit gate
 - `references/commit.md` — delivery commit gate, `COMMIT` preflight, commit map, and message template

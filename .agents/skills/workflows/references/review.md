@@ -47,6 +47,11 @@ until the evidence exists or the user explicitly accepts the limitation.
 - `P3` cosmetic inconsistency or optional refactor — advisory.
 - `P4` style preference, naming, formatting — advisory.
 
+File size alone never blocks: excessive growth or mixed responsibilities are
+findings, and only concrete structural impact, unsafe maintenance, or a clear
+responsibility violation blocks under the normal severity rules
+(`references/size.md`).
+
 `BLOCKED` requires a proven P0-P2 defect with observed evidence and a failing
 deterministic check. With green validation and zero P0-P2 blockers the verdict
 is `APPROVED`; P3/P4 are recorded as notes and never force repair cycles. One

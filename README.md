@@ -33,6 +33,7 @@ para delegar.
     │   ├── agents/openai.yaml    metadados opcionais de UI do Codex App
     │   └── references/
     │       ├── modes.md          notas de operação por modo
+    │       ├── size.md           política de tamanho e modularidade
     │       ├── delegation.md     guia prático de subagentes e checklist
     │       ├── review.md         validação, revisão independente, reparo e commit
     │       ├── commit.md         gate de commit e modo COMMIT
@@ -142,6 +143,14 @@ $workflows mode=R.A.F.V           reparo manual + revalidação
 
 A matriz completa (permissão e gate de conclusão de cada modo) está em
 `.agents/skills/workflows/SKILL.md`.
+
+## Tamanho e modularidade
+
+A skill traz uma política universal de tamanho e modularidade, independente de
+linguagem: linhas são um sinal de complexidade, nunca um limite rígido, e a
+decisão de dividir continua semântica. Ela vale para a área tocada pela tarefa,
+não para o repositório inteiro. Regra canônica:
+`.agents/skills/workflows/references/size.md`.
 
 ## Prompt Pad (AutoHotkey)
 
