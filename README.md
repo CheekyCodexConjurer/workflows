@@ -31,7 +31,15 @@ aplicável, com contexto fresco não-autor.
 │   ├── workflows_prompt_pad.ahk  atalhos do numpad (AutoHotkey v2)
 │   └── reload-prompt-pad.ps1     recarrega a instância deste script
 ├── scripts/
-│   └── install.ps1               migração/sincronização global (idempotente)
+│   ├── install.ps1               migração/sincronização global (idempotente)
+│   └── lib/
+│       ├── Toml.ps1              edição de TOML consciente de sintaxe
+│       └── Jsonc.ps1             leitura/edição tolerante de JSONC
+├── tests/
+│   ├── Common.ps1                helpers de asserção
+│   ├── install.tests.ps1         suíte do instalador (raízes temporárias)
+│   ├── ahk-reload.tests.ps1      suíte da recarga do Prompt Pad
+│   └── evaluation/               casos de avaliação dos nove modos
 └── .agents/skills/
     ├── workflows/
     │   ├── SKILL.md              política única dos modos $workflows
@@ -49,9 +57,11 @@ aplicável, com contexto fresco não-autor.
         └── SKILL.md              verificação de fatos antes de afirmar ou agir
 ```
 
-Regra de manutenção: `SKILL.md` é a única fonte do contrato; cada referência
-cobre só o que a linha do modo não cobre; o `AGENTS.md` apenas resume a
-política essencial e aponta para a skill, sem duplicar o contrato.
+Regra de manutenção: `SKILL.md` é a entrada enxuta do contrato (seleção de
+modo, permissões, tabela, filosofia de delegação e referências); cada regra tem
+uma única fonte detalhada — aprovação em `review.md`, conteúdo gravado igual ao
+aprovado em `commit.md`, particularidades de operação em `modes.md` — e o
+`AGENTS.md` apenas resume invariantes e aponta para a skill.
 
 ## Instalação
 
@@ -70,16 +80,20 @@ Não é preciso instalar nada.
 powershell -NoProfile -File scripts\install.ps1
 ```
 
-O script é pequeno e idempotente: detecta Codex e OpenCode, faz backup
-timestamped em `~\.workflows-backups\<timestamp>\` de tudo que modifica,
-sincroniza `workflows`, `codegraph` e `evidence-first` em `~\.agents\skills`,
-atualiza os `AGENTS.md` globais (bloco gerenciado entre
-`<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->`, preservando o restante)
-e remove apenas o legado conhecido do `codex-workflows-kit`
-(`mcp-foundation`, `context7-mcp`, `codebase-memory-mcp`, `deepseek-subagent`,
-Serena, Context7, CBM, marcadores antigos e estado do kit). CodeGraph e os
-subagentes nativos são preservados; o script nunca roda init/index/upgrade de
-MCP nem push.
+O script é pequeno, modular e idempotente: faz backup verificável em
+`~\.workflows-backups\<timestamp+id>\` de tudo que modifica; sincroniza
+`workflows`, `codegraph` e `evidence-first` em `~\.agents\skills`; cria os
+`AGENTS.md` globais (Codex e OpenCode) com o bloco gerenciado entre
+`<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->`, preservando o restante; e
+remove apenas o legado comprovado do `codex-workflows-kit` — marcadores, MCPs
+(deepseek-subagent/subagents, Serena, Context7, CBM), marketplace e skills
+legadas com procedência comprovada (estado do kit ou marcador explícito no
+conteúdo) — em Codex e OpenCode, sem tocar Gemini nem outras aplicações. TOML e JSONC são editados por scanners conscientes
+de sintaxe que preservam comentários e conteúdo pessoal, e um comando CodeGraph
+personalizado é preservado. O script nunca roda init/index/upgrade de MCP nem
+push. Todas as raízes são parametrizáveis (`-RepoRoot`, `-BackupRoot`,
+`-SkillsRoot`, `-CodexRoot`, `-OpenCodeRoot`) para testar em diretórios
+temporários sem tocar o HOME real.
 
 ### Manual (alternativa)
 
@@ -142,8 +156,9 @@ repositório.
 ## Como usar
 
 Você escolhe a intenção; o agente escolhe a profundidade e a estratégia. Digite
-o prefixo e o modo; o texto seguinte é o contexto da tarefa. Sem prefixo,
-vigora `ALINHAMENTO` (somente leitura).
+o comando com o modo; o texto seguinte é o contexto da tarefa. Sem modo ativo,
+vigora `ALINHAMENTO` (somente leitura), e um esclarecimento durante a tarefa
+não cancela o modo ativo.
 
 ```text
 $workflows mode=PLAN              planejamento automático
@@ -171,10 +186,11 @@ $workflows mode=AUDIT.FIX         auditoria ampla + correção
   escopo é o trabalho dela; chamado isolado, organiza a worktree inteira.
   Nunca faz push.
 - `AUDIT.FIX` é uma auditoria ampla e autônoma, com escrita e somente por
-  invocação explícita: prioriza por risco, comprova defeitos P0/P1/P2, corrige,
-  valida e encerra com cobertura e pendências explícitas. Trabalha com orçamento
-  finito e pode encerrar como parcial; nunca começa sozinha depois de `REVIEW`
-  ou `DELIVER`.
+  invocação explícita: prioriza por risco, comprova defeitos P0/P1/P2, corrige e
+  valida. Encerra por evidência e ganho informacional, sem contadores: cobertura
+  suficiente, ausência de novos achados materiais e reparos comprovados
+  validados; sem defeito confirmado, termina sem reparo artificial nem commit
+  vazio. Nunca começa sozinha depois de `REVIEW` ou `DELIVER`.
 - `ALINHAMENTO` é o estado implícito quando nenhum modo está ativo.
 
 A matriz completa (permissão e gate de conclusão de cada modo) está em
@@ -194,7 +210,8 @@ O Workflow usa CodeGraph automaticamente para exploração estrutural —
 arquitetura, dependências, call paths, localização de implementação e impacto —
 antes de leituras amplas, para economizar contexto, tokens e ciclos de
 grep/read. Se a ferramenta estiver ausente, o agente instala/configura pelo
-mecanismo oficial; se o projeto não tiver índice, inicializa automaticamente
+mecanismo oficial com alvos explícitos (nunca `auto`/`all`); se o projeto não
+tiver índice, inicializa automaticamente
 (`codegraph init`, já autorizado, sem confirmação adicional). `.codegraph/` fica
 sempre ignorado no `.gitignore` e nunca polui a worktree; se o CodeGraph falhar,
 o trabalho segue com as ferramentas normais, sem bloquear. O auto-sync da versão
@@ -226,10 +243,12 @@ powershell -NoProfile -File ahk\reload-prompt-pad.ps1
 ```
 
 A rotina confere que o AHK reflete a tabela de modos do `SKILL.md`, descobre o
-AutoHotkey v2, encerra somente a instância deste script (identificada pela
-linha de comando, sem PID fixo), reaponta o atalho de Startup existente para o
-script do repositório, inicia a versão atualizada e confirma que ela está
-rodando. Outros scripts do AutoHotkey não são tocados.
+AutoHotkey v2, seleciona apenas instâncias cujo argumento de script seja
+exatamente o caminho autorizado deste repositório (com o diagnóstico `-ListOnly`
+para inspecionar sem encerrar), valida executável e script antes de encerrar,
+reaponta o atalho de Startup que já aponta para este script, inicia a versão
+atualizada e confirma o processo pelo caminho exato. Outros scripts do AutoHotkey
+e atalhos de outras automações não são tocados.
 
 ## Diferenças reais entre Codex App e OpenCode
 
@@ -258,23 +277,55 @@ real, use as configurações de cada app:
   `/codex/sandboxing`).
 - OpenCode: permissões em `opencode.json` (`/docs/permissions`).
 
+## Testes
+
+Suítes determinísticas, sem dependências externas, executáveis no Windows
+PowerShell 5.1 e restritas a raízes temporárias (nunca o HOME real):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\install.tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\ahk-reload.tests.ps1
+```
+
+`install.tests.ps1` cobre instalação nova sem `AGENTS.md`, idempotência,
+marcadores incompletos/duplicados/legados, preservação de texto pessoal, TOML
+com strings multilinha e tabelas entre aspas, JSON/JSONC, aliases legados,
+preservação do comando CodeGraph personalizado, backup verificável, escopo
+Codex/OpenCode (Gemini intocado) e ausência de escrita fora das raízes
+fornecidas. `ahk-reload.tests.ps1` cobre a seleção por caminho exato com
+processos homônimos e similares, e o diagnóstico `-ListOnly`.
+`tests/evaluation/modes-evaluation.md` reúne os casos de avaliação dos nove
+modos e fronteiras.
+
 ## Validação
 
-Checagens executadas: nove modos oficiais sem aliases antigos em nenhum
-arquivo; `AUDIT.FIX` definido como auditoria ampla com escrita e invocação
-explícita, orçamento finito e encerramento parcial permitido; `ALINHAMENTO`
-implícito; permissões no-write/write/git-only; `PLAN` absorvendo
-profundidade e rework; `DELIVER` absorvendo toda a implementação; subagentes
-simples; gates de revisão e commit coerentes; distinção entre defeito
-comprovado, suspeita e validação indisponível; referências internas íntegras;
-sincronia entre o `SKILL.md` e o script AHK conferida pela rotina de recarga.
-Prompt Pad recarregado pela rotina segura (somente a instância deste script
-reiniciada a partir dele e confirmada ativa; mapeamento `Numpad7 -> AUDIT.FIX`
-verificado no arquivo, sem injeção de tecla de ponta a ponta nesta rodada);
-descoberta
-de skills confirmada offline nos dois apps (OpenCode `opencode debug skill`;
-Codex CLI `codex debug prompt-input`); nenhuma sessão real com modelo foi
-executada.
+Evidência real desta revisão (não documental):
+
+- `tests/install.tests.ps1`: 154 asserções, 0 falhas, incluindo as falhas
+  reproduzidas do código anterior (perda de texto em marcador sem fechamento,
+  remoção dentro de string TOML, JSONC rejeitado, sufixo `: runtime` ignorado)
+  e a segunda execução comprovadamente idempotente.
+- `tests/ahk-reload.tests.ps1`: 37 asserções, 0 falhas; o `-ListOnly` seleciona
+  apenas a instância cujo argumento é exatamente o script deste repositório e
+  ignora processos homônimos ou similares em outros diretórios.
+- Recarga real do Prompt Pad: PID 25360 → 38860, com o caminho exato
+  `E:\Repositories\workflows\ahk\workflows_prompt_pad.ahk`; nenhum outro script
+  do AutoHotkey nem atalho de outra automação foi tocado.
+- Sincronia `SKILL.md` ↔ AHK: 9 modos; referências internas resolvem; o bloco
+  `AGENTS.md` do README é idêntico ao arquivo; nenhum modo removido e nenhum
+  limite numérico no `AUDIT.FIX`.
+- Descoberta offline: o Codex (`codex debug prompt-input`) carrega as skills
+  deste projeto; o OpenCode reconhece a skill do projeto. As cópias globais em
+  `~\.agents\skills` permanecem na versão anterior até rodar
+  `scripts\install.ps1` — a migração global não foi executada por decisão de
+  escopo.
+- CodeGraph CLI: `install --target` confirmado na versão instalada (o padrão
+  `--yes` usa `auto`, que altera todos os aplicativos detectados).
+
+Avaliação de comportamento: os casos estão versionados em
+`tests/evaluation/modes-evaluation.md`. Nenhuma sessão real com modelo foi
+executada e não há telemetria de tokens/custo do host, então não há ganho
+medido — apenas o protocolo de comparação reproduzível registrado no arquivo.
 
 ## Limitações
 
