@@ -39,6 +39,7 @@ aplicável, com contexto fresco não-autor.
 │   ├── Common.ps1                helpers de asserção
 │   ├── install.tests.ps1         suíte do instalador (raízes temporárias)
 │   ├── ahk-reload.tests.ps1      suíte da recarga do Prompt Pad
+│   ├── contract.tests.ps1        regressão da regra de permissão no-write
 │   └── evaluation/               casos de avaliação dos nove modos
 └── .agents/skills/
     ├── workflows/
@@ -81,19 +82,23 @@ powershell -NoProfile -File scripts\install.ps1
 ```
 
 O script é pequeno, modular e idempotente: faz backup verificável em
-`~\.workflows-backups\<timestamp+id>\` de tudo que modifica; sincroniza
-`workflows`, `codegraph` e `evidence-first` em `~\.agents\skills`; cria os
-`AGENTS.md` globais (Codex e OpenCode) com o bloco gerenciado entre
-`<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->`, preservando o restante; e
-remove apenas o legado comprovado do `codex-workflows-kit` — marcadores, MCPs
+`~\.workflows-backups\<timestamp+id>\<origem>\` (origens `skills`, `codex`,
+`opencode` e `home`; caminho externo recebe identificador próprio) de tudo que
+modifica, sem sobrescrever origens diferentes — destino já existente com
+conteúdo distinto falha fechado; sincroniza `workflows`, `codegraph` e
+`evidence-first` em `~\.agents\skills`; cria os `AGENTS.md` globais (Codex e
+OpenCode) com o bloco gerenciado entre `<!-- WORKFLOWS_START -->` e
+`<!-- WORKFLOWS_END -->`, preservando o restante; e remove apenas o legado
+comprovado do `codex-workflows-kit` — marcadores, MCPs
 (deepseek-subagent/subagents, Serena, Context7, CBM), marketplace e skills
 legadas com procedência comprovada (estado do kit ou marcador explícito no
-conteúdo) — em Codex e OpenCode, sem tocar Gemini nem outras aplicações. TOML e JSONC são editados por scanners conscientes
-de sintaxe que preservam comentários e conteúdo pessoal, e um comando CodeGraph
-personalizado é preservado. O script nunca roda init/index/upgrade de MCP nem
-push. Todas as raízes são parametrizáveis (`-RepoRoot`, `-BackupRoot`,
-`-SkillsRoot`, `-CodexRoot`, `-OpenCodeRoot`) para testar em diretórios
-temporários sem tocar o HOME real.
+conteúdo) — em Codex e OpenCode, sem tocar Gemini nem outras aplicações. TOML e
+JSONC são editados por scanners conscientes de sintaxe que preservam
+comentários, conteúdo pessoal e semântica (marcador dentro de string TOML é
+dado, não controle), e um comando CodeGraph personalizado é preservado. O
+script nunca roda init/index/upgrade de MCP nem push. Todas as raízes são
+parametrizáveis (`-RepoRoot`, `-BackupRoot`, `-SkillsRoot`, `-CodexRoot`,
+`-OpenCodeRoot`) para testar em diretórios temporários sem tocar o HOME real.
 
 ### Manual (alternativa)
 
@@ -285,15 +290,19 @@ PowerShell 5.1 e restritas a raízes temporárias (nunca o HOME real):
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\install.tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\ahk-reload.tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\contract.tests.ps1
 ```
 
 `install.tests.ps1` cobre instalação nova sem `AGENTS.md`, idempotência,
 marcadores incompletos/duplicados/legados, preservação de texto pessoal, TOML
-com strings multilinha e tabelas entre aspas, JSON/JSONC, aliases legados,
-preservação do comando CodeGraph personalizado, backup verificável, escopo
-Codex/OpenCode (Gemini intocado) e ausência de escrita fora das raízes
-fornecidas. `ahk-reload.tests.ps1` cobre a seleção por caminho exato com
-processos homônimos e similares, e o diagnóstico `-ListOnly`.
+com strings multilinha, tabelas entre aspas e marcador dentro de string (dado,
+não controle), JSON/JSONC com comentários e vírgulas finais, aliases legados,
+preservação do comando CodeGraph personalizado, backup verificável por origem
+(Codex e OpenCode na mesma execução, sem colisão), escopo Codex/OpenCode
+(Gemini intocado) e ausência de escrita fora das raízes fornecidas.
+`ahk-reload.tests.ps1` cobre a seleção por caminho exato com processos
+homônimos e similares, e o diagnóstico `-ListOnly`. `contract.tests.ps1`
+regride a regra única de permissão no-write e a exceção do `BUG.INV`.
 `tests/evaluation/modes-evaluation.md` reúne os casos de avaliação dos nove
 modos e fronteiras.
 
@@ -301,10 +310,16 @@ modos e fronteiras.
 
 Evidência real desta revisão (não documental):
 
-- `tests/install.tests.ps1`: 154 asserções, 0 falhas, incluindo as falhas
+- `tests/install.tests.ps1`: 200 asserções, 0 falhas, incluindo as falhas
   reproduzidas do código anterior (perda de texto em marcador sem fechamento,
-  remoção dentro de string TOML, JSONC rejeitado, sufixo `: runtime` ignorado)
-  e a segunda execução comprovadamente idempotente.
+  remoção dentro de string TOML, JSONC rejeitado, sufixo `: runtime` ignorado,
+  colisão de backup entre Codex e OpenCode, propriedade JSONC engolida por
+  comentário, marcador tratado como controle dentro de string TOML e
+  continuação de linha em string multilinha) e a segunda execução
+  comprovadamente idempotente.
+- `tests/contract.tests.ps1`: 11 asserções, 0 falhas, fixando a regra única de
+  permissão no-write (exceções CodeGraph e `BUG.INV`) sem duplicação em
+  `modes.md`.
 - `tests/ahk-reload.tests.ps1`: 37 asserções, 0 falhas; o `-ListOnly` seleciona
   apenas a instância cujo argumento é exatamente o script deste repositório e
   ignora processos homônimos ou similares em outros diretórios.
