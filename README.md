@@ -2,7 +2,9 @@
 
 Pacote enxuto de workflows, skills e permissões de comportamento para usar no
 **Codex App** e no **OpenCode**, exclusivamente com os subagentes nativos de
-cada aplicativo. Sem MCP, sem daemon, sem bridge, sem instalador.
+cada aplicativo. Sem MCP próprio, sem daemon, sem bridge, sem instalador;
+suporte opcional a um índice CodeGraph já existente
+([veja abaixo](#codegraph-opcional)).
 
 Adaptado do repositório `codex-workflows-prompt-pad` (MIT): o que era útil foi
 extraído e reescrito; o acoplamento com a origem foi removido. Este repositório
@@ -38,6 +40,8 @@ para delegar.
     │       ├── review.md         validação, revisão independente, reparo e commit
     │       ├── commit.md         gate de commit e organização do COMMIT
     │       └── research.md       RESEARCH.DEEP
+    ├── codegraph/
+    │   └── SKILL.md              exploração estrutural via CodeGraph (opcional)
     └── evidence-first/
         └── SKILL.md              verificação de fatos antes de afirmar ou agir
 ```
@@ -66,6 +70,7 @@ ou `~/.config/opencode/skills`):
 ```powershell
 New-Item -ItemType Directory -Force -Path "$HOME\.agents\skills" | Out-Null
 Copy-Item -Recurse .agents\skills\workflows      "$HOME\.agents\skills\"
+Copy-Item -Recurse .agents\skills\codegraph      "$HOME\.agents\skills\"
 Copy-Item -Recurse .agents\skills\evidence-first "$HOME\.agents\skills\"
 ```
 
@@ -107,6 +112,8 @@ repositório.
 - Entrega de código exige validação determinística e revisão independente por um
   revisor não-autor; a checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
+- Quando houver um índice CodeGraph existente (`.codegraph/`), use a skill
+  `codegraph` para exploração estrutural; sem índice, siga sem ela.
 - Saída compacta em pt-BR; quando ação for o próximo passo, recomende o modo
   explícito exato.
 ```
@@ -154,6 +161,16 @@ linguagem: linhas são um sinal de complexidade, nunca um limite rígido, e a
 decisão de dividir continua semântica. Ela vale para a área tocada pela tarefa,
 não para o repositório inteiro. Regra canônica:
 `.agents/skills/workflows/references/size.md`.
+
+## CodeGraph (opcional)
+
+Se o projeto já tem um índice CodeGraph (`.codegraph/`), a skill `codegraph`
+usa o grafo para perguntas estruturais — arquitetura, dependências, call paths,
+impacto de mudanças — antes de leituras amplas. O Workflow não instala nem
+inicializa CodeGraph: sem índice, o trabalho segue normalmente com as
+ferramentas nativas, e nada bloqueia. O auto-sync da versão atual é respeitado;
+manutenção manual (`codegraph status` / `codegraph sync`) só com suspeita
+concreta.
 
 ## Prompt Pad (AutoHotkey)
 
@@ -226,15 +243,16 @@ confirmada offline nos dois apps (OpenCode `opencode debug skill`; Codex CLI
 
 ## Limitações
 
-- Sem MCP, sem daemon, sem bridge: se o aplicativo não expuser uma capacidade
-  nativa necessária (por exemplo, subagentes), o agente reporta a limitação em
-  vez de substituir a ferramenta ou simular suporte.
+- Sem MCP próprio, sem daemon, sem bridge: se o aplicativo não expuser uma
+  capacidade nativa necessária (por exemplo, subagentes), o agente reporta a
+  limitação em vez de substituir a ferramenta ou simular suporte.
 - A revisão independente depende de o app conseguir abrir um contexto de
   subagente separado e somente leitura.
 - Nomes de skills devem ser únicos entre as origens global e de projeto. O
   Codex não mescla skills homônimas: ambas aparecem no seletor e podem
-  conflitar. Se já existir uma skill `workflows` ou `evidence-first` instalada
-  globalmente (por exemplo, pelo kit antigo), remova a antiga antes de usar.
+  conflitar. Se já existir uma skill `workflows`, `codegraph` ou
+  `evidence-first` instalada globalmente (por exemplo, pelo kit antigo), remova
+  a antiga antes de usar.
 
 ## Licença
 

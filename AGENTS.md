@@ -18,5 +18,7 @@
 - Entrega de código exige validação determinística e revisão independente por um
   revisor não-autor; a checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
+- Quando houver um índice CodeGraph existente (`.codegraph/`), use a skill
+  `codegraph` para exploração estrutural; sem índice, siga sem ela.
 - Saída compacta em pt-BR; quando ação for o próximo passo, recomende o modo
   explícito exato.
