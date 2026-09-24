@@ -514,8 +514,8 @@ Assert-TextContains $sharedLine.Text '// c' 'JSONC comentario apos virgula: come
 $middleVariant = '{' + "`n" + ' "mcp": {' + "`n" + ' "keep": 1,' + "`n" + ' // comentario' + "`n" + ' "serena": {}, "personal-tool": {}' + "`n" + ' }' + "`n" + '}'
 $middleVariantResult = Remove-JsoncMcpEntries -Text $middleVariant -Keys @('serena')
 $middleVariantKeys = @(Get-JsoncMcpKeys -Text $middleVariantResult.Text)
-Assert-True (($middleVariantKeys -ccontains 'keep') -and ($middleVariantKeys -ccontains 'personal-tool')) 'JSONC vÃ­tima do meio: keep e personal-tool ativos'
-Assert-TextContains $middleVariantResult.Text '// comentario' 'JSONC vÃ­tima do meio: comentario preservado'
+Assert-True (($middleVariantKeys -ccontains 'keep') -and ($middleVariantKeys -ccontains 'personal-tool')) 'JSONC vítima do meio: keep e personal-tool ativos'
+Assert-TextContains $middleVariantResult.Text '// comentario' 'JSONC vítima do meio: comentario preservado'
 
 $orderShape = '{"mcp":{"aaa":1,"serena":{"x":1},"bbb":2,"context7":{"y":2},"ccc":3}}'
 $orderResult = Remove-JsoncMcpEntries -Text $orderShape -Keys @('serena', 'context7')
