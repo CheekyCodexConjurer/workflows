@@ -40,7 +40,7 @@ aplicável, com contexto fresco não-autor.
 │   ├── install.tests.ps1         suíte do instalador (raízes temporárias)
 │   ├── ahk-reload.tests.ps1      suíte da recarga do Prompt Pad
 │   ├── contract.tests.ps1        regressão da regra de permissão no-write
-│   └── evaluation/               casos de avaliação dos nove modos
+│   └── evaluation/               casos de avaliação dos dez modos
 └── .agents/skills/
     ├── workflows/
     │   ├── SKILL.md              política única dos modos $workflows
@@ -51,7 +51,8 @@ aplicável, com contexto fresco não-autor.
     │       ├── delegation.md     guia prático de subagentes e checklist
     │       ├── review.md         validação, revisão independente, reparo e commit
     │       ├── commit.md         gate de commit e organização do COMMIT
-    │       └── research.md       RESEARCH.DEEP
+    │       ├── research.md       RESEARCH.DEEP
+    │       └── brain.md          modo consultivo BRAIN
     ├── codegraph/
     │   └── SKILL.md              exploração estrutural CodeGraph-first
     └── evidence-first/
@@ -142,6 +143,10 @@ repositório.
   resposta depender materialmente dele.
 - Um modo explícito permanece ativo até seu gate de conclusão, cancelamento ou
   substituição explícita; nunca troque de modo automaticamente.
+- `BRAIN` é o modo consultivo: uma vez ativado, permanece a função daquela
+  conversa — não fecha por gate, não implementa nem commita, e suas restrições
+  prevalecem sobre as exceções operacionais dos outros modos; detalhes em
+  `.agents/skills/workflows/references/brain.md`.
 - Preserve mudanças existentes; sem reset, pull, merge, push, publicação ou ação
   destrutiva sem pedido explícito.
 - Use subagentes nativos livremente em qualquer etapa quando ajudarem a
@@ -175,6 +180,7 @@ $workflows mode=BUG.INV           investigação de bug sem edição
 $workflows mode=BUG.FIX           correção de bug + regressão
 $workflows mode=DEBUG             investigação + correção
 $workflows mode=AUDIT.FIX         auditoria ampla + correção
+$workflows mode=BRAIN             conversa consultiva permanente (não implementa)
 ```
 
 - `PLAN` decide sozinho a profundidade: pode ser uma inspeção curta e a próxima
@@ -196,6 +202,11 @@ $workflows mode=AUDIT.FIX         auditoria ampla + correção
   suficiente, ausência de novos achados materiais e reparos comprovados
   validados; sem defeito confirmado, termina sem reparo artificial nem commit
   vazio. Nunca começa sozinha depois de `REVIEW` ou `DELIVER`.
+- `BRAIN` é o modo consultivo permanente: uma vez ativado, permanece a função
+  daquela conversa — investiga, questiona premissas e prepara prompts para um
+  executor em outro chat, sem editar. Não fecha por gate, não implementa nem
+  commita, e suas restrições prevalecem sobre as exceções operacionais dos
+  outros modos. Detalhes em `.agents/skills/workflows/references/brain.md`.
 - `ALINHAMENTO` é o estado implícito quando nenhum modo está ativo.
 
 A matriz completa (permissão e gate de conclusão de cada modo) está em
@@ -239,6 +250,7 @@ ativo. `ScrollLock` alterna o pad; o script inicia desligado.
 | `Numpad5` | `$workflows mode=BUG.FIX` |
 | `Numpad6` | `$workflows mode=DEBUG` |
 | `Numpad7` | `$workflows mode=AUDIT.FIX` |
+| `Numpad8` | `$workflows mode=BRAIN` |
 | `Numpad9` | `$workflows mode=RESEARCH.DEEP` |
 
 Atualização/recarga, depois de editar o script (ou quando os modos mudarem):
@@ -282,6 +294,10 @@ real, use as configurações de cada app:
   `/codex/sandboxing`).
 - OpenCode: permissões em `opencode.json` (`/docs/permissions`).
 
+A sessão BRAIN depende especialmente disso: configure o perfil antes de abrir o
+chat e considere as permissões de subagentes e de ferramentas de navegador, não
+só as do agente principal. O atalho do Prompt Pad apenas insere o comando.
+
 ## Testes
 
 Suítes determinísticas, sem dependências externas, executáveis no Windows
@@ -302,8 +318,9 @@ preservação do comando CodeGraph personalizado, backup verificável por origem
 (Gemini intocado) e ausência de escrita fora das raízes fornecidas.
 `ahk-reload.tests.ps1` cobre a seleção por caminho exato com processos
 homônimos e similares, e o diagnóstico `-ListOnly`. `contract.tests.ps1`
-regride a regra única de permissão no-write e a exceção do `BUG.INV`.
-`tests/evaluation/modes-evaluation.md` reúne os casos de avaliação dos nove
+regride a regra única de permissão no-write, a exceção do `BUG.INV`, o contrato
+consultivo do BRAIN e o mapeamento dos dez atalhos do numpad.
+`tests/evaluation/modes-evaluation.md` reúne os casos de avaliação dos dez
 modos e fronteiras.
 
 ## Validação
@@ -317,30 +334,35 @@ Evidência real desta revisão (não documental):
   comentário, marcador tratado como controle dentro de string TOML e
   continuação de linha em string multilinha) e a segunda execução
   comprovadamente idempotente.
-- `tests/contract.tests.ps1`: 11 asserções, 0 falhas, fixando a regra única de
-  permissão no-write (exceções CodeGraph e `BUG.INV`) sem duplicação em
-  `modes.md`.
-- `tests/ahk-reload.tests.ps1`: 37 asserções, 0 falhas; o `-ListOnly` seleciona
+- `tests/contract.tests.ps1`: 35 asserções, 0 falhas: regra única de permissão
+  no-write (exceções CodeGraph e `BUG.INV`) sem duplicação em `modes.md`,
+  contrato consultivo do BRAIN (permanência, precedência, carve-out CodeGraph)
+  e mapeamento dos dez atalhos do numpad.
+- `tests/ahk-reload.tests.ps1`: 38 asserções, 0 falhas; o `-ListOnly` seleciona
   apenas a instância cujo argumento é exatamente o script deste repositório e
   ignora processos homônimos ou similares em outros diretórios.
-- Recarga real do Prompt Pad: PID 25360 → 38860, com o caminho exato
-  `E:\Repositories\workflows\ahk\workflows_prompt_pad.ahk`; nenhum outro script
-  do AutoHotkey nem atalho de outra automação foi tocado.
-- Sincronia `SKILL.md` ↔ AHK: 9 modos; referências internas resolvem; o bloco
-  `AGENTS.md` do README é idêntico ao arquivo; nenhum modo removido e nenhum
-  limite numérico no `AUDIT.FIX`.
-- Descoberta offline: o Codex (`codex debug prompt-input`) carrega as skills
-  deste projeto; o OpenCode reconhece a skill do projeto. As cópias globais em
-  `~\.agents\skills` permanecem na versão anterior até rodar
+- Recarga real do Prompt Pad: PID 38860 → 34048, com o caminho exato
+  `E:\Repositories\workflows\ahk\workflows_prompt_pad.ahk` e o atalho de Startup
+  reapontado; nenhum outro script do AutoHotkey nem atalho de outra automação
+  foi tocado.
+- Sincronia `SKILL.md` ↔ AHK: 10 modos (o `-ListOnly` reporta "Modos em
+  sincronia (10)"); referências internas resolvem (incluindo `brain.md`); o
+  bloco `AGENTS.md` do README é idêntico ao arquivo; nenhum modo removido.
+- Descoberta offline: `codex debug prompt-input` carrega a skill do projeto já
+  com os dez modos e o `AGENTS.md` do repositório com o invariante BRAIN; a
+  cópia global em `~\.agents\skills` ainda reporta nove modos até rodar
   `scripts\install.ps1` — a migração global não foi executada por decisão de
-  escopo.
+  escopo. O OpenCode desta sessão expõe a skill `workflows` do projeto.
 - CodeGraph CLI: `install --target` confirmado na versão instalada (o padrão
   `--yes` usa `auto`, que altera todos os aplicativos detectados).
 
 Avaliação de comportamento: os casos estão versionados em
-`tests/evaluation/modes-evaluation.md`. Nenhuma sessão real com modelo foi
-executada e não há telemetria de tokens/custo do host, então não há ganho
-medido — apenas o protocolo de comparação reproduzível registrado no arquivo.
+`tests/evaluation/modes-evaluation.md` (v1.1.0, incluindo os casos N1–N15 do
+BRAIN). Nenhuma sessão real com modelo foi executada e não há telemetria de
+tokens/custo do host, então não há ganho medido — apenas o protocolo de
+comparação reproduzível registrado no arquivo. A permanência do BRAIN é
+comportamento, não bloqueio técnico: nenhuma regra de texto garante a retomada
+depois que o host perde o contexto.
 
 ## Limitações
 
@@ -354,6 +376,10 @@ medido — apenas o protocolo de comparação reproduzível registrado no arquiv
   conflitar. Se já existir uma skill `workflows`, `codegraph` ou
   `evidence-first` instalada globalmente (por exemplo, pelo kit antigo), remova
   a antiga antes de usar.
+- O BRAIN é contrato comportamental: a permanência da conversa e a ausência de
+  escrita não configuram sandbox nem permissões. Em retomada ou compactação, a
+  destinação só é preservada se o aplicativo preservar o contexto — nenhuma
+  regra de texto recupera contexto perdido.
 
 ## Licença
 
