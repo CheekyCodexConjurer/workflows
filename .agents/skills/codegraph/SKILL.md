@@ -11,8 +11,8 @@ served by an external MCP server. Use it as the first option to obtain
 structural context and save tokens, context, broad reads, and grep/read cycles.
 
 Preparing and maintaining CodeGraph is pre-authorized auxiliary infrastructure,
-not a product edit. It is allowed even in `ALINHAMENTO` and no-write modes and
-never widens a mode's permission.
+not a product edit. It is allowed even in `ALINHAMENTO` and no-write modes,
+except the consultative `BRAIN`, and never widens a mode's permission.
 
 ## Use it first
 
@@ -44,7 +44,10 @@ documentation text go to textual search.
 
 ## Preparation (pre-authorized)
 
-No additional confirmation is needed for CodeGraph preparation.
+No additional confirmation is needed for CodeGraph preparation. The single
+exception is the consultative `BRAIN` mode: it consults an existing index only,
+never prepares, maintains, or untracks anything, and hands any preparation to
+the executor (workflows contract).
 
 - Tool or integration missing: install and configure it through the official
   mechanism only. On Windows use the official PowerShell installer
@@ -156,6 +159,9 @@ Auxiliary skill for the existing modes; there is no CodeGraph workflow mode.
   question about how changes relate.
 - `AUDIT.FIX`: when it helps map audit areas, understand repair impact, and
   revisit affected dependencies.
+- `BRAIN`: consult an existing index only; never install, `init`, `index`,
+  `sync`, or touch `.gitignore` — read directly instead and hand preparation to
+  the executor.
 
 ## Subagents
 

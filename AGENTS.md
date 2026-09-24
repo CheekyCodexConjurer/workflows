@@ -9,6 +9,10 @@
   resposta depender materialmente dele.
 - Um modo explícito permanece ativo até seu gate de conclusão, cancelamento ou
   substituição explícita; nunca troque de modo automaticamente.
+- `BRAIN` é o modo consultivo: uma vez ativado, permanece a função daquela
+  conversa — não fecha por gate, não implementa nem commita, e suas restrições
+  prevalecem sobre as exceções operacionais dos outros modos; detalhes em
+  `.agents/skills/workflows/references/brain.md`.
 - Preserve mudanças existentes; sem reset, pull, merge, push, publicação ou ação
   destrutiva sem pedido explícito.
 - Use subagentes nativos livremente em qualquer etapa quando ajudarem a

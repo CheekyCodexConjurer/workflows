@@ -1,6 +1,6 @@
 ---
 name: workflows
-description: Canonical `$workflows` mode contract. Use when a prompt invokes `$workflows mode=<MODE>` or asks for a workflow mode. Defines ALINHAMENTO (default no-write state), the nine modes with their permissions and done gates, free native-subagent use, validation, independent review, commit discipline, and the progress checklist.
+description: Canonical `$workflows` mode contract. Use when a prompt invokes `$workflows mode=<MODE>` or asks for a workflow mode. Defines ALINHAMENTO (default no-write state), the ten modes with their permissions and done gates, free native-subagent use, validation, independent review, commit discipline, and the progress checklist.
 license: MIT
 ---
 
@@ -35,6 +35,10 @@ requires it.
   Cancellation does not authorize process kills, destructive rollback, or new
   mutation. After closure, a demand without a mode returns to `ALINHAMENTO`.
   Never switch modes automatically; a mode change is the user's explicit call.
+  `BRAIN` extends the permanence beyond a done gate: once active it stays the
+  function of that conversation, an operational command inside it is
+  consultative content for a separate executor, and only an unambiguous
+  explicit cancellation of BRAIN itself leaves the mode (`references/brain.md`).
 - CodeGraph-first structural exploration is the default; preparing and
   maintaining it is pre-authorized auxiliary infrastructure, not a product
   edit. Even in `ALINHAMENTO` and no-write modes, the agent may create or
@@ -42,7 +46,9 @@ requires it.
   `.gitignore` only to keep `.codegraph/` ignored (including untracking it
   without deleting files). This exception never authorizes application-code
   edits, commits, unrelated configuration changes, dependency updates, or a
-  wider mode permission; see the `codegraph` skill.
+  wider mode permission; see the `codegraph` skill. `BRAIN` is the single
+  exception to this preparation exception: it consults an existing index only
+  and hands any preparation to the executor.
 - Preserve existing work. Define the failure signature and validation before
   editing. Never reset, pull, merge, push, publish, or take a destructive
   action without an explicit request.
@@ -119,7 +125,10 @@ The user chooses the intention; the agent chooses depth and strategy. `PLAN`
 decides how deep to analyze, `DELIVER` decides how to implement, and no other
 mode exists for a deeper, safer, or phased variant of the same intention.
 `AUDIT.FIX` is an explicitly requested write audit: a broad risk-prioritized
-scan that proves findings before consolidating repairs. Permissions are
+scan that proves findings before consolidating repairs.
+`BRAIN` is the consultative mode: it investigates, questions, and prepares
+instructions for a separate executor, never implements, and its restrictions
+prevail over the operational exceptions of the other modes. Permissions are
 `no-write`, `write`, or `git-only`; the mode defines the permission and no
 strategy, delegation, or phase changes it. Operating notes per mode are in
 `references/modes.md`.
@@ -135,16 +144,19 @@ strategy, delegation, or phase changes it. Operating notes per mode are in
 | `BUG.FIX` | write | regression check passes; local commit series; never push |
 | `DEBUG` | write | functional gate, then clean gate; local commit series; never push |
 | `AUDIT.FIX` | write | close classified as complete within stated coverage, partial, or blocked; proven P0-P2 defects fixed and validated; local commit series; never push |
+| `BRAIN` | no-write | decision, analysis, or guidance delivered; the conversation remains in BRAIN, with no implementation or commit stage |
 
 No-write rows never change product files, the Git state, real user data, or
 persistent project state. The mode permission binds the main agent and every
 subagent; two explicit exceptions exist: the pre-authorized CodeGraph
 preparation (Contract) and, only in `BUG.INV`, disposable temporary
 environments for diagnostic execution. An exception never authorizes editing
-product code, staging, committing, or destructive use of real data. `COMMIT`
-organizes the worktree into
-logical local commits — a prior task's scope when one exists, the whole
-worktree when called isolated — and never pushes. `DELIVER` is the only general
+product code, staging, committing, or destructive use of real data. `BRAIN` is
+the strictest no-write row: its restrictions prevail over the operational
+exceptions of the other modes, and it alone never inherits the pre-authorized
+CodeGraph preparation. `COMMIT` organizes the worktree into logical local
+commits — a prior task's scope when one exists, the whole worktree when
+called isolated — and never pushes. `DELIVER` is the only general
 implementation mode; `AUDIT.FIX` is an explicitly requested audit-repair mode
 and never starts automatically after `REVIEW` or `DELIVER`. No reset, pull,
 merge, push, publication, or destructive action without an explicit request.
@@ -168,9 +180,10 @@ preserved.
 
 ## No-write closure and final audit
 
-In no-write modes (`PLAN`, `RESEARCH.DEEP`, `REVIEW`, `BUG.INV`), the done gate
-is strictly the mode deliverable; delivery review and commit series do not
-apply.
+In no-write modes (`PLAN`, `RESEARCH.DEEP`, `REVIEW`, `BUG.INV`, `BRAIN`), the
+done gate is strictly the mode deliverable; delivery review and commit series do
+not apply. `BRAIN` has no implementation or commit stage, and its conversation
+never closes by gate or transitions to another mode (`references/brain.md`).
 
 Before the final response in write delivery modes, report: delegated work
 integrated, deterministic validation run, approved review with zero blockers
@@ -181,7 +194,9 @@ remaining risks. Never declare success with an open required gate.
 
 Mode permissions in this skill are a behavioral contract; they do not configure
 the application sandbox, tool permissions, or approval prompts. Technical
-enforcement belongs to the host application settings.
+enforcement belongs to the host application settings. `BRAIN` permanence is
+behavioral and host-dependent: when a resume or compaction loses the
+conversation context, the text rule cannot recover the destination.
 
 If the host application does not expose a required native capability (for
 example, native subagents or an independent review context), report the
@@ -198,3 +213,4 @@ Open only when the mode or a gate requires it:
 - `references/review.md` — validation, evidence, severity, independent review, and the repair loop
 - `references/commit.md` — delivery commit gate and `COMMIT` worktree organization
 - `references/research.md` — `RESEARCH.DEEP` sources and output
+- `references/brain.md` — `BRAIN` permanence, judgment, permissions, prompts, and host limits

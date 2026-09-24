@@ -132,3 +132,16 @@ pendings, requires no fictional approval, and never commits unvalidated
 content — independently finished, approved units may close separately. Report
 at most "no P0/P1/P2 found in the covered areas", with limitations, never "no
 bugs".
+
+## BRAIN
+
+No-write, consultative. The deliverable is a decision, analysis, or guidance,
+never an implementation. Once activated, BRAIN is the function of that
+conversation for its whole life: it does not close by a done gate, does not
+return to `ALINHAMENTO`, does not accept another mode as replacement, and never
+steers the same chat to execution — operational requests become a defined
+solution or a prompt for the executor in another conversation. Its restrictions
+prevail over the operational exceptions of the other modes and it never
+inherits the pre-authorized CodeGraph preparation. Browser observation follows
+the effect of the action, never the tool name. Detailed behavior, prompt
+format, and honest host limits: `references/brain.md`.
