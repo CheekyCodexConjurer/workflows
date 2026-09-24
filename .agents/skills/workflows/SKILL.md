@@ -1,6 +1,6 @@
 ---
 name: workflows
-description: Canonical `$workflows` mode contract. Use when a prompt invokes `$workflows mode=<MODE>` or asks for a workflow mode. Defines ALINHAMENTO (default no-write state), the ten modes with their permissions and done gates, free native-subagent use, validation, independent review, commit discipline, and the progress checklist.
+description: Canonical `$workflows` mode contract. Use when a prompt invokes `$workflows mode=<MODE>` or asks for a workflow mode. Defines ALINHAMENTO (default no-write state), the ten modes with their permissions and done gates, native-subagent use free outside `BRAIN` (which is strictly individual), validation, independent review, commit discipline, and the progress checklist.
 license: MIT
 ---
 
@@ -69,12 +69,19 @@ requires it.
 ## Subagents
 
 Use native subagents freely in any stage — investigation, planning,
-implementation, testing, validation, documentation, debugging, and review. You
+implementation, testing, validation, documentation, debugging, and review —
+except inside `BRAIN`, which is strictly individual. Inside `BRAIN` the main
+model performs every read, research, analysis, and review personally, with no
+subagents and no delegation to other models, and that restriction prevails
+over the general delegation permission of this section. Outside `BRAIN`, you
 decide autonomously whether to delegate, how many subagents to use, what each
 one does, and what runs in parallel; the only limit is what the host
 application really exposes. Delegating needs no user authorization and no
 formal justification.
 
+- Single exception: in `BRAIN` no subagent is created and nothing is
+  delegated to another model, not even for reading, searching, or independent
+  investigation the host could parallelize.
 - Permissions come from the active mode and its explicit exceptions (Modes),
   never from an agent type. In `no-write` modes every subagent stays read-only
   within those exceptions; in `write` modes subagents may edit; `git-only`
@@ -130,8 +137,10 @@ mode exists for a deeper, safer, or phased variant of the same intention.
 scan that proves findings before consolidating repairs.
 `BRAIN` is the consultative mode: it investigates, questions, and prepares
 instructions for a separate executor, never implements, and its restrictions
-prevail over the operational exceptions of the other modes. Permissions are
-`no-write`, `write`, or `git-only`; the mode defines the permission and no
+prevail over the operational exceptions of the other modes. It is also
+strictly individual: the main model performs all reading, research, analysis,
+and review personally, never delegating to subagents or other models.
+Permissions are `no-write`, `write`, or `git-only`; the mode defines the permission and no
 strategy, delegation, or phase changes it. Operating notes per mode are in
 `references/modes.md`.
 
@@ -146,7 +155,7 @@ strategy, delegation, or phase changes it. Operating notes per mode are in
 | `BUG.FIX` | write | regression check passes; local commit series; never push |
 | `DEBUG` | write | functional gate, then clean gate; local commit series; never push |
 | `AUDIT.FIX` | write | close classified as complete within stated coverage, partial, or blocked; proven P0-P2 defects fixed and validated; local commit series; never push |
-| `BRAIN` | no-write | decision, analysis, or guidance delivered; the conversation remains in BRAIN, with no implementation or commit stage |
+| `BRAIN` | no-write | decision, analysis, or guidance delivered personally by the main model (no subagents); the conversation remains in BRAIN, with no implementation or commit stage |
 
 No-write rows never change product files, the Git state, real user data, or
 persistent project state. The mode permission binds the main agent and every
@@ -158,8 +167,10 @@ restricted to that path, never deleting files, and never any other Git state.
 An exception never authorizes editing
 product code, staging, committing, or destructive use of real data. `BRAIN` is
 the strictest no-write row: its restrictions prevail over the operational
-exceptions of the other modes, and it alone never inherits the pre-authorized
-CodeGraph preparation. `COMMIT` organizes the worktree into logical local
+exceptions of the other modes — including the general delegation permissions
+of this skill — and it alone never inherits the pre-authorized CodeGraph
+preparation nor uses subagents: the main model does every read, research,
+analysis, and review itself. `COMMIT` organizes the worktree into logical local
 commits — a prior task's scope when one exists, the whole worktree when
 called isolated — and never pushes. `DELIVER` is the only general
 implementation mode; `AUDIT.FIX` is an explicitly requested audit-repair mode
@@ -187,8 +198,9 @@ preserved.
 
 In no-write modes (`PLAN`, `RESEARCH.DEEP`, `REVIEW`, `BUG.INV`, `BRAIN`), the
 done gate is strictly the mode deliverable; delivery review and commit series do
-not apply. `BRAIN` has no implementation or commit stage, and its conversation
-never closes by gate or transitions to another mode (`references/brain.md`).
+not apply. `BRAIN` has no implementation or commit stage, its conversation
+never closes by gate or transitions to another mode, and it never delegates
+work to subagents or other models (`references/brain.md`).
 
 Before the final response in write delivery modes, report: delegated work
 integrated, deterministic validation run, approved review with zero blockers

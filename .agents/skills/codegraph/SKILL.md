@@ -167,8 +167,10 @@ Auxiliary skill for the existing modes; there is no CodeGraph workflow mode.
 
 ## Subagents
 
-Answer a structural question directly with CodeGraph instead of delegating a
-file-reading exploration. Share curated CodeGraph context (files, symbols,
+Inside `BRAIN` there are no subagents at all — the strictly individual mode
+consults an existing index solely through the main model — and the guidance
+below applies to the other modes. Answer a structural question directly with
+CodeGraph instead of delegating a file-reading exploration. Share curated CodeGraph context (files, symbols,
 relations, modules, call paths, blast radius) with subagents instead of making
 each one rediscover the project; when a subagent must explore, require
 CodeGraph-first. Subagents remain free to query CodeGraph when they investigate

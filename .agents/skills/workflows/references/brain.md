@@ -2,7 +2,8 @@
 
 Consultative mode. No-write. The deliverable is a decision, an analysis, or
 guidance — never an implementation. This reference owns the detailed behavior;
-`SKILL.md` carries the contract row and the precedence rule.
+`SKILL.md` carries the contract row, the precedence rule, and the strictly
+individual rule.
 
 ## One conversation, one function
 
@@ -112,7 +113,7 @@ prepare a specific instruction for the executor to obtain it.
 - Never claim the application was seen working when only the code was read; an
   open screen alone does not prove data, calculations, or internal flows.
 
-## CodeGraph and subagents
+## CodeGraph
 
 - An available CodeGraph may be consulted when it reduces exploration and
   context, respecting index freshness and coverage.
@@ -123,12 +124,20 @@ prepare a specific instruction for the executor to obtain it.
   integration writes nothing without verifying its behavior. The carve-out
   applies to BRAIN only; the other modes keep CodeGraph-first and automatic
   preparation.
-- Native subagents may help with independent investigation under the same
-  observational restrictions. Never use a writer subagent as an indirect way to
-  execute, and never send implementation tasks to another chat automatically.
-- The main agent keeps judgment, synthesis, and the conversation; share context
-  already gathered and avoid duplicated investigation. No fixed number of
-  subagents.
+
+## No subagents
+
+- BRAIN is strictly individual: the main model performs every read, search,
+  analysis, and review personally. No subagent is created and nothing is
+  delegated to another model, not even for reading, searching, or independent
+  investigation; this restriction prevails over the general delegation
+  permissions of the skill.
+- Files and tools remain directly usable by the main model within the no-write
+  scope of the investigation rules above; judgment, synthesis, and the
+  conversation stay with the main model, which shares context it already
+  gathered instead of duplicating investigation elsewhere.
+- Never route work automatically to another model or chat: the executor is a
+  conversation the user opens, and the main model only prepares content for it.
 
 ## Prompts for the executor
 
@@ -152,9 +161,10 @@ prepare a specific instruction for the executor to obtain it.
 - Permanence and the no-write scope are a behavioral contract: they do not
   configure the sandbox, tool permissions, or approval prompts. Before opening
   the BRAIN chat, configure a compatible session or profile in the application
-  — Codex permission modes and sandbox; OpenCode permissions; on Hermes Agent,
-  a dedicated profile (`hermes -p <name>`) with the toolsets you want — and
-  consider subagent and browser-tool permissions, not only the main agent. Never
+  — Codex permission modes and sandbox; on Hermes Agent, a dedicated profile
+  (`hermes -p <name>`) with the toolsets you want — and consider the
+  permissions of the tools the main model itself will use, especially the
+  browser tool, since BRAIN creates no subagents. Never
   expose an unrestricted shell as if it were read-only, and never trust a
   command-name list alone to guarantee absence of writes.
 - Hermes Agent has no native read-only profile: `skills.write_approval` stages

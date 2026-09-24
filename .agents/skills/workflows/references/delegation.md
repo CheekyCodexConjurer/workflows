@@ -1,8 +1,10 @@
 # Subagent Guidance
 
-The rules live in `SKILL.md`: use subagents freely in any stage, permissions
-come from the active mode, two protections (no duplicated work, no conflicting
-edits), and compact communication. This reference is the practical guide.
+The rules live in `SKILL.md`: use subagents freely in any stage except inside
+`BRAIN` — strictly individual, no subagents and no delegation to other models
+— permissions come from the active mode, two protections (no duplicated work,
+no conflicting edits), and compact communication. This reference is the
+practical guide.
 
 ## When to delegate
 
@@ -15,6 +17,10 @@ edits), and compact communication. This reference is the practical guide.
 - A fresh, independent reviewer is needed for a material code delivery — open
   that context when the review is needed; no reviewer slot has to be reserved
   or kept idle during the work.
+
+Never in `BRAIN`: the mode is strictly individual — the main model performs
+all reading, research, analysis, and review personally, and nothing is
+delegated to subagents or other models, not even for reading or searching.
 
 Work directly when the task is small, cohesive, or when writing the request
 would take longer than doing the work.
@@ -53,7 +59,7 @@ CodeGraph first.
 
 ## Host differences (report only what the host really exposes)
 
-Codex, OpenCode, and Hermes Agent expose native subagents with different
+Codex and Hermes Agent expose native subagents with different
 mechanics; the rules above are host-independent, the mechanics are not. State
 the host limitation instead of simulating a missing capability.
 

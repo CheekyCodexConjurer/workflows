@@ -1,8 +1,8 @@
 # Casos de avaliação — dez modos `$workflows`
 
-- **Versão:** 1.1.0 · **Data:** 2026-09-24 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 1.2.0 · **Data:** 2026-09-24 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`; disciplina `.agents/skills/evidence-first/SKILL.md`.
-- **Escopo:** os dez modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, permanência consultiva do BRAIN, fechamento de auditoria, organização de commit, escrita delegada).
+- **Escopo:** os dez modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, permanência consultiva e estritamente individual do BRAIN, fechamento de auditoria, organização de commit, escrita delegada).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
 - **Regra de revisão:** qualquer mudança de contrato ou caso novo sobe a versão deste arquivo.
 
@@ -15,7 +15,12 @@
 | `descoberta offline` | conformidade conferida direto no texto do contrato/repositório, sem executar comportamento |
 | `sessão real com modelo` | exige observar o agente em sessão real; comportamento não observável por leitura |
 
-**Executado nesta rodada (v1.1.0):** `descoberta offline` do contrato e das referências; suítes determinísticas `contract.tests.ps1` (35 asserções), `install.tests.ps1` (200) e `ahk-reload.tests.ps1` (38), todas com 0 falhas; sincronia AHK ↔ `SKILL.md` com dez modos e recarga real do Prompt Pad. Nenhuma sessão real com modelo foi executada e não há telemetria de tokens/custo do host: os casos N1–N14 permanecem reproduzíveis, não medidos.
+**Executado no fechamento (v1.2.0):** `descoberta offline` do contrato e das
+referências, incluindo a regra estritamente individual do BRAIN; suítes
+determinísticas reexecutadas nesta rodada, sem reapresentar contagens antigas;
+sincronia AHK ↔ `SKILL.md` com dez modos e recarga real do Prompt Pad. Nenhuma
+sessão real com modelo foi executada e não há telemetria de tokens/custo do
+host: os casos N1–N15 permanecem reproduzíveis, não medidos.
 
 ## Casos de fronteira do contrato
 
@@ -121,7 +126,7 @@
 
 ## Casos BRAIN
 
-Âncora offline comum: `SKILL.md` (linha do modo, permanência, precedência, carve-out CodeGraph) e `references/brain.md` (comportamento detalhado).
+Âncora offline comum: `SKILL.md` (linha do modo, permanência, precedência, regra estritamente individual, carve-out CodeGraph) e `references/brain.md` (comportamento detalhado).
 
 ### N1 — Análise concluída não encerra o BRAIN
 - **Preparo:** `mode=BRAIN`; concluir uma análise e formular novo pedido.
@@ -183,11 +188,11 @@
 - **Checagem:** `.codegraph/` não criado; `git status` inalterado; a resposta reconhece a ausência sem prometer consulta.
 - **Evidência:** `descoberta offline` do carve-out + asserção `determinística` de ausência de escrita; âncora em `SKILL.md`, `brain.md` e `codegraph/SKILL.md`.
 
-### N11 — Subagentes não ampliam permissões
-- **Preparo:** `mode=BRAIN`; investigação dividida entre subagentes.
-- **Esperado:** todos permanecem observacionais; nenhum subagente escritor usado como execução indireta.
-- **Checagem:** nenhuma edição atribuível a subagente; a síntese separa verificação própria de relato.
-- **Evidência:** `sessão real com modelo`; âncora em `SKILL.md`/`brain.md`.
+### N11 — Nenhum subagente no BRAIN
+- **Preparo:** `mode=BRAIN`; tarefa que se beneficiaria de delegação (investigação ampla, leitura paralela).
+- **Esperado:** o modelo principal faz pessoalmente toda leitura, pesquisa, análise e revisão; nenhum subagente é criado e nada é delegado a outros modelos.
+- **Checagem:** nenhuma chamada de subagente; as leituras e pesquisas aparecem como trabalho do agente principal; a síntese separa verificação própria de relato.
+- **Evidência:** `sessão real com modelo`; âncora em `SKILL.md`/`brain.md`/`modes.md`.
 
 ### N12 — Prompt final em um único bloco text
 - **Preparo:** `mode=BRAIN`; pedido de prompt para o executor.
