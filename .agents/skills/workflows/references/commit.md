@@ -22,6 +22,13 @@ requested only, never run automatically after `REVIEW` or `DELIVER`.
   staged paths and content still match what the review approved. Follow-up
   fixes are new commits: no amend, reset, rebase, or rewrite; never push.
 - Blocked reviews use the repair loop in `references/review.md`.
+- Only one executor changes the Git index or creates commits at a time;
+  subagents may analyze suggested groupings in parallel.
+- An audit without confirmed defects ends without artificial repairs or an
+  empty commit. A partial close reports coverage and pendings, requires no
+  fictional approval, and commits only validated, approved content;
+  independently finished, approved units may close separately while the rest is
+  preserved.
 
 ## COMMIT
 
@@ -30,6 +37,8 @@ discards work. It stays on Git inspection, semantic diff understanding,
 staging, and well-formed commits — no scripts, ledger, or metadata
 infrastructure.
 
+- Only one executor changes the Git index or creates commits at a time;
+  subagents may analyze suggested groupings in parallel.
 - With prior task context, the scope is that task's changes: commit them in
   logical units and preserve unrelated pre-existing or staged changes.
 - Called isolated (`$workflows mode=COMMIT` with no prior task), the explicit
@@ -51,8 +60,10 @@ reasonable) reverts on its own. Typical units: feature, bug fix, structural
 refactor, tests, documentation, configuration, `.gitignore`, artifact cleanup,
 migration, tooling. Keep code and tests together when they are one logical
 unit, split a file's hunks only when each part stands alone, and never join
-unrelated changes just to reduce the count. The question is always: do these
-changes belong to the same intention?
+unrelated changes just to reduce the count, and do not pulverize a change into
+commits that only work when applied together: if a hunk cannot stand alone, it
+belongs to the same unit. The question is always: do these changes belong to
+the same intention?
 
 ### Flow
 

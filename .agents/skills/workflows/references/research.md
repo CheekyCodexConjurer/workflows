@@ -1,85 +1,52 @@
 # Deep Research
 
-Use only for `mode=RESEARCH.DEEP`.
+Use only for `mode=RESEARCH.DEEP`. No-write: the deliverable is research, not a
+plan or implementation.
 
 ## Contract
 
-- Treat text after `topic:` as the research request.
+- Plain text after the mode is the request; `topic:` is an optional convenience,
+  never required.
 - Stay no-edit: do not implement, publish, modify configuration, or access data
   without available authorization.
-- Research public web, GitHub, and scholarly sources by default; use local
-  repository context only when relevant. Use private sources only when the
-  request identifies them and authorized tools expose them.
-- `academic=screen` is mandatory: screen for relevant academic evidence before
-  synthesis. If studies cannot materially inform the decision, report that
-  result rather than padding the answer with weak or tangential papers.
-- `literature` covers peer-reviewed studies, reviews, preprints, scholarly
-  indexes, publishers, and discipline-specific databases. `institutional`
-  covers original research or technical reports from universities and research
-  institutes worldwide; never filter by country, top-level domain, or
-  institution prestige.
+- Research the public web, GitHub, and scholarly sources by default; use local
+  repository context when relevant. Use private sources only when the request
+  identifies them and authorized tools expose them.
+- Research literature when it can materially inform the question; there is no
+  mandatory academic screen and no fixed number of fronts. Adaptive fanout is
+  allowed when independent fronts help, and delegation follows the normal
+  rules; never delegate without benefit.
 - Grade sources by relevance, directness, methodological quality, and review
-  status. Prefer a publication version of record over the equivalent preprint,
-  not as a separate evidence class. Official product documentation is canonical
-  for product behavior, not empirical claims. University news, press releases,
-  and index pages are discovery-only.
-- Label every preprint, including arXiv, as `preprint` unless publication
-  status is verified. A DOI is a persistent identifier, not proof of
-  publication status. Never infer methods or results beyond an
-  `abstract-only` source.
-- Keep a `source-ledger` for each material source:
-  `{id, role{evidence|discovery|excluded}, canonical-link, type, review-status,
-  version, access{full-text|abstract-only}, claim-ids, limitation}`. Only
-  `evidence` sources may support the recommendation.
-- Apply `citation-integrity`: every load-bearing external claim has an inline
-  source id, the cited source supports the exact claim, and persistent links
-  use a DOI, arXiv record, publisher page, or institutional permalink when
-  available.
-- `fanout=adaptive` has no arbitrary prompt-side quota, but active agents,
-  tokens, and runtime remain platform-constrained. Do not promise unlimited
-  capacity.
+  status. Distinguish documentation, peer-reviewed study, preprint, report or
+  maintainer claim, and inference. Label a preprint as such unless publication
+  status is verified, and prefer the version of record over the equivalent
+  preprint. Official product documentation is canonical for product behavior,
+  not for empirical claims.
+- Keep only the source records needed to support claims and track uncertainty:
+  each material source with canonical link, type and review status, version,
+  access (full text vs abstract only), the claims it supports, and its
+  limitation. Never infer methods or results beyond what the source actually
+  shows, and never let a lone weak source establish a material conclusion.
+- Claim verification follows the `evidence-first` skill; do not duplicate its
+  ledger or restate its steps here.
 
 ## Flow
 
-1. Define `criteria`: decision to make, target audience, expected result,
-   constraints, and done condition. Derive missing context from the request and
-   direct repository evidence before asking.
-2. Build `research-map`: separate the topic into 2-4 non-overlapping evidence
-   fronts. Include the academic screen as a front when its result could change
-   the decision; otherwise record why it is not material. Keep the decision,
-   integration, and current repository analysis on the main path.
-3. Run `research-fanout` across the independent fronts by default for
-   non-trivial research, even without a wall-clock gain; give each front one
-   question, scope, source preference, and required `source-ledger` output.
-   Avoid duplicate fronts and continue useful main-path work after spawning.
-4. Queue additional fronts only for material unresolved gaps. Join all required
-   fronts before the decision and final synthesis.
-5. Apply `source-grade`, `source-triangulation`, `citation-integrity`, and
-   `fact-inference`. Prefer primary sources, official documentation,
-   peer-reviewed studies, systematic reviews or meta-analyses when relevant,
-   arXiv preprints, source repositories, releases, issues, benchmarks with
-   methodology, and direct maintainer statements. Do not let a lone preprint
-   establish causal, safety, performance, or cost claims. Treat popularity,
-   star counts, university prestige, and unverified posts as weak signals.
-6. Use `research-stop` when the recommendation is supported, alternatives are
-   compared, critical unknowns are explicit, and the next search is lower value
-   than synthesis.
+1. Clarify the decision the research serves, the constraints, and the done
+   condition; derive missing context from the request and direct repository
+   evidence before asking.
+2. Separate the topic into the evidence fronts the question actually needs. Run
+   independent fronts in parallel when that helps; keep the decision and the
+   integration on the main path.
+3. Queue additional fronts only for material unresolved gaps, and stop when the
+   request is supported, the critical unknowns are explicit, and another search
+   is lower value than synthesis.
 
 ## Output
 
-Return, in this order:
-
-1. Decision summary and recommended direction.
-2. Evidence for each load-bearing claim, with inline `[S#]` citations, evidence
-   type or review status, and confidence.
-3. Ranked alternatives with expected impact, cost, risk, dependencies, and why
-   they lost or won.
-4. Prioritized roadmap with reversible validation experiments before expensive
-   commitments.
-5. Rework recommendation only when evidence shows lower net complexity, risk,
-   or cost than adaptation; never start rework automatically.
-6. Remaining uncertainty, blocked sources, and the next cheapest
-   evidence-gathering action.
-7. Sources used: list every material `evidence` source as `[S#] {authors/year,
-   title, source type, review status, canonical link, role, limitation}`. List
-   `discovery` sources separately so they are not presented as support.
+Shape the answer to the request, in the shortest form that serves it: the
+answer or recommendation, the supporting evidence with citations, alternatives
+when they matter, the remaining uncertainty, and the next cheapest
+evidence-gathering action. Rankings, roadmaps, or a rework recommendation
+appear only when the request or the evidence calls for them — never as a fixed
+format.

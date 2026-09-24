@@ -49,14 +49,19 @@ No additional confirmation is needed for CodeGraph preparation.
 - Tool or integration missing: install and configure it through the official
   mechanism only. On Windows use the official PowerShell installer
   (`irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex`)
-  or `npm i -g @colbymchenry/codegraph`; then wire the agents with the official
-  `codegraph install --yes` (or `--target`). Do not invent installers or paths.
+  or `npm i -g @colbymchenry/codegraph`; then wire only the intended
+  applications with the official `codegraph install --target <ids>` — explicit
+  targets, never `auto`/`all`, which modify every detected application. This
+  authorization covers CodeGraph only: not other tools, dependencies, or
+  packages. Do not invent installers or paths.
 - Project without an index: initialize it automatically with `codegraph init`
   (one step: creates `.codegraph/` and builds the full graph) when the
   repository contains relevant code. Skip when it clearly does not make sense:
   a directory without code, a pure dataset, binaries only, a temporary folder,
   or a directory that is not a real project root. Use judgment for the right
-  root and never initialize the same project twice.
+  root and never initialize the same project twice. One agent prepares an
+  index; the others reuse that preparation, and `init`/`index` never run
+  concurrently for the same project.
 - `.codegraph/` must stay out of the worktree: ensure it is ignored (see below).
 
 If preparation fails, report it briefly and continue the task with normal tools
@@ -97,6 +102,10 @@ Structural problem -> reindex only when really necessary.
 - Current CodeGraph auto-syncs: a native file watcher updates the index after
   every change (debounced) and the MCP server reconciles at connect time. Trust
   that while the index is healthy; do not sync after each edit.
+- That describes the project the server serves locally. For another project
+  reached through `projectPath`, do not assume the same watcher state: check
+  `codegraph status` or the response banner, and read files directly while
+  freshness is uncertain.
 - When a response carries a staleness banner, `Read` the files it names; the
   rest is fresh. A banner saying auto-sync is disabled means live watching
   stopped: read files directly until it is resolved.
@@ -106,7 +115,10 @@ Structural problem -> reindex only when really necessary.
 Use CodeGraph to get the smallest sufficient structural context. Keep queries
 focused; do not request a giant map of the whole project when the task depends
 on one module. Using CodeGraph is not the same as filling the context window
-with graph output.
+with graph output. Never promise percentage savings, and never treat using the
+graph as proof of correctness. Do not rely on cross-call deduplication that
+depends on shared memory when the consumers are fresh subagents or compacted
+contexts: share the curated context explicitly.
 
 ## Configuration
 
@@ -147,10 +159,12 @@ Auxiliary skill for the existing modes; there is no CodeGraph workflow mode.
 
 ## Subagents
 
-Share curated CodeGraph context (files, symbols, relations, modules, call
-paths, blast radius) with subagents instead of making each one rediscover the
-project. Subagents remain free to query CodeGraph when they investigate a
-different front, deepen their own area, or when the shared context is
+Answer a structural question directly with CodeGraph instead of delegating a
+file-reading exploration. Share curated CodeGraph context (files, symbols,
+relations, modules, call paths, blast radius) with subagents instead of making
+each one rediscover the project; when a subagent must explore, require
+CodeGraph-first. Subagents remain free to query CodeGraph when they investigate
+a different front, deepen their own area, or when the shared context is
 incomplete. No special protocol.
 
 ## Principle

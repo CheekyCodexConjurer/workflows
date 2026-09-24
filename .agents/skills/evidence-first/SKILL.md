@@ -6,7 +6,7 @@ license: MIT
 
 # Evidence First
 
-Use primary, directly relevant evidence before making a material claim or taking an irreversible action.
+Use primary, directly relevant evidence before making a material claim or taking an irreversible action. This is the single claim-verification discipline; other skills reference it instead of restating it.
 
 ## Workflow
 

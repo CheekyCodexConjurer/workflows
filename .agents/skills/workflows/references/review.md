@@ -11,13 +11,18 @@
   `biome check --write` for JS/TS) and `ast-grep` for repetitive multi-file AST
   transforms when available; continue without blocking if not installed.
 - Inspect the integrated diff, including unintended paths and generated files.
+- Reuse valid evidence while its inputs, relevant code, configuration, and
+  environment remain applicable; a change that invalidates it requires new
+  validation. Do not re-run whole suites by ritual, and never present stale or
+  invalidated evidence as current proof.
 
 ## Independent review
 
 Material code delivery gets one integrated independent review at the end:
 
-- The author is never the only reviewer. Use a separate reviewer subagent or a
-  clean context; a fresh native subagent is the normal way.
+- The author is never the only reviewer. Open a fresh non-author subagent or an
+  equivalent clean context when the review is needed; no reviewer slot has to
+  be reserved or kept idle during the work.
 - Review the stable integrated diff. If anything changes after review, the
   change needs re-validation before commit.
 - No per-microtask reviews and no reviewer-reviewing-the-reviewer cascades.
@@ -25,6 +30,8 @@ Material code delivery gets one integrated independent review at the end:
   alternate, and historical compatibility paths; negative cases, failure
   handling, concurrency, and security; test strength and resistance to
   static-only false greens; integration, invariants, backcompat, and scope.
+- The reviewer tries to refute each blocking finding before it blocks, and
+  states the scope and limits of its evidence.
 
 ## Runtime proof
 
@@ -39,27 +46,36 @@ limitation.
 
 ## Severity and verdict
 
-- `P0` crash, broken build, data loss, critical security flaw, total
-  unavailability — blocks.
+- `P0` data loss or corruption, critical security flaw, total unavailability, or
+  a product that cannot run at all — blocks.
 - `P1` agreed requirement missing, severe regression without a viable
-  alternative — blocks.
+  alternative, or a crash or defect with broad reach — blocks.
 - `P2` measurable logic defect, proven contract violation, common edge case
-  with deterministic failure — blocks.
+  with deterministic failure, or a localized defect with a clear workaround —
+  blocks.
 - `P3` cosmetic inconsistency or optional refactor — advisory.
 - `P4` style preference, naming, formatting — advisory.
 
-File size alone never blocks: excessive growth or mixed responsibilities are
-findings, and only concrete structural impact, unsafe maintenance, or a clear
-responsibility violation blocks under the normal severity rules
-(`references/size.md`).
+Calibrate by real impact, reach, and conditions: a localized crash is not
+automatically the same P0 as data loss or total unavailability. File size alone
+never blocks: excessive growth or mixed responsibilities are findings, and only
+concrete structural impact, unsafe maintenance, or a clear responsibility
+violation blocks under the normal severity rules (`references/size.md`).
 
-`APPROVED` requires green validation and zero proven P0-P2 blockers. `BLOCKED`
-requires a proven P0-P2 defect with observed evidence and a failing
-deterministic check. Required validation that is unavailable never becomes a
-P0-P2 defect by itself: the affected unit stays unapproved until the evidence
-exists or the user explicitly accepts the limitation, and it is reported as
-unvalidated. P3/P4 are recorded as notes and never force repair cycles. One
-review round per delivery; no subjective reply loops.
+A P0-P2 defect can be sustained by a reproduction, a failing test, or an
+unambiguous static demonstration of the code or contract path; a failing test
+is not required in every case. State the nature and the limits of the evidence
+— suspicion never becomes a defect through model confidence. Required
+validation that is unavailable never becomes a P0-P2 defect by itself: the
+affected unit stays unapproved until the evidence exists or the user explicitly
+accepts the limitation, and it is reported as unvalidated.
+
+`APPROVED` requires green validation and zero proven P0-P2 blockers; `BLOCKED`
+requires a proven P0-P2 defect with observed evidence. P3/P4 are recorded as
+notes and never force repair cycles. One review round per delivery, with the
+repair loop re-reviewing only the corrected delta; no subjective reply loops. A legitimately partial or blocked close is not a
+blocking finding by itself: review the units actually delivered, report the
+unvalidated or pending ones as such, and never fabricate approval for them.
 
 ## Repair loop
 
