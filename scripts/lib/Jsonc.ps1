@@ -4,11 +4,14 @@
 #   objetos e arrays aninhados, literais true/false/null e numeros JSON.
 # Politica fail-closed: qualquer constructo fora deste subconjunto (string ou
 # comentario sem fechamento, literal nao suportado, chave "mcp" duplicada, valor
-# de "mcp" nao-objeto) lanca erro; o chamador preserva o arquivo e reporta.
-# Somente membros de topo do objeto "mcp" sao removidos, por spans, preservando
-# comentarios e todo o restante byte a byte; nenhuma quebra de linha e removida
-# (pode sobrar linha vazia ou virgula final, ambos validos em JSONC) e o conjunto
-# de chaves e reconferido apos cada remocao, com falha fechada em divergencia.
+# de "mcp" ou de "mcp.servers" nao-objeto) lanca erro; o chamador preserva o
+# arquivo e reporta.
+# Membros legados sao removidos nas duas camadas suportadas ("mcp.<nome>" e
+# "mcp.servers.<nome>"), por spans, preservando comentarios e todo o restante
+# byte a byte; nenhuma quebra de linha e removida (pode sobrar linha vazia ou
+# virgula final, ambos validos em JSONC) e o conjunto de chaves de cada camada e
+# reconferido apos cada remocao e ao final, com falha fechada em divergencia.
+# RemainingKeys agrega as chaves das duas camadas.
 # Funcoes autocontidas: sem dependencia de helpers do install.ps1.
 
 function Get-JsoncWs {
@@ -189,23 +192,23 @@ function Get-JsoncObjectKeys {
     return @(@(Get-JsoncObjectMembers -Text $Text -ObjectStart $ObjectStart) | ForEach-Object { $_.Key })
 }
 
-function Remove-JsoncMcpEntries {
-    param([string]$Text, [string[]]$Keys)
-    Test-JsoncSyntax -Text $Text
-    $rootStart = Get-JsoncWs -Text $Text -Index 0
-    if ($Text[$rootStart] -ne '{') { throw "raiz da config nao e um objeto JSON" }
-    $top = @(Get-JsoncObjectMembers -Text $Text -ObjectStart $rootStart)
-    $mcpMembers = @($top | Where-Object { $_.Key -ceq 'mcp' })
-    if ($mcpMembers.Count -eq 0) { return [pscustomobject]@{ Text = $Text; Removed = @(); RemainingKeys = @() } }
-    if ($mcpMembers.Count -gt 1) { throw "chave 'mcp' duplicada no topo da config" }
-    $mcpStart = $mcpMembers[0].ValueStart
-    if ($Text[$mcpStart] -ne '{') { throw "valor de 'mcp' nao e um objeto" }
-    $initialKeys = @(Get-JsoncObjectKeys -Text $Text -ObjectStart $mcpStart)
-    $expectedKeys = @($initialKeys | Where-Object { $Keys -cnotcontains $_ })
-    $removed = [System.Collections.Generic.List[string]]::new()
+function Get-JsoncMemberByKey {
+    param([string]$Text, [int]$ObjectStart, [string]$Key)
+    $members = @(Get-JsoncObjectMembers -Text $Text -ObjectStart $ObjectStart)
+    $found = @($members | Where-Object { $_.Key -ceq $Key })
+    if ($found.Count -eq 0) { return $null }
+    if ($found.Count -gt 1) { throw "chave '$Key' duplicada no objeto JSONC" }
+    return $found[0]
+}
+
+# Remove, por spans, os membros de $Keys do objeto em $ObjectStart (indice
+# estavel: toda edicao ocorre depois dele) e reconfere o conjunto de chaves
+# apos cada remocao. Acrescenta os nomes removidos em $Removed.
+function Remove-JsoncMemberKeysAt {
+    param([string]$Text, [int]$ObjectStart, [string[]]$Keys, $Removed)
     $result = $Text
     while ($true) {
-        $members = @(Get-JsoncObjectMembers -Text $result -ObjectStart $mcpStart)
+        $members = @(Get-JsoncObjectMembers -Text $result -ObjectStart $ObjectStart)
         $beforeKeys = @($members | ForEach-Object { $_.Key })
         $victim = $null
         foreach ($member in $members) {
@@ -227,8 +230,8 @@ function Remove-JsoncMcpEntries {
             $start = Get-JsoncLineIndentStart -Text $result -KeyStart $victim.KeyStart
             $result = $result.Substring(0, $start) + $result.Substring($victim.ValueEnd)
         }
-        $removed.Add($victim.Key)
-        $afterKeys = @(Get-JsoncObjectKeys -Text $result -ObjectStart $mcpStart)
+        $Removed.Add($victim.Key)
+        $afterKeys = @(Get-JsoncObjectKeys -Text $result -ObjectStart $ObjectStart)
         $expectedNow = [System.Collections.Generic.List[string]]::new()
         $skippedVictim = $false
         foreach ($key in $beforeKeys) {
@@ -239,18 +242,73 @@ function Remove-JsoncMcpEntries {
             throw "JSONC: conjunto de chaves divergiu apos a remocao (falha fechada)"
         }
     }
+    return $result
+}
+
+function Remove-JsoncMcpEntries {
+    param([string]$Text, [string[]]$Keys)
+    Test-JsoncSyntax -Text $Text
+    $rootStart = Get-JsoncWs -Text $Text -Index 0
+    if ($Text[$rootStart] -ne '{') { throw "raiz da config nao e um objeto JSON" }
+    $top = @(Get-JsoncObjectMembers -Text $Text -ObjectStart $rootStart)
+    $mcpMembers = @($top | Where-Object { $_.Key -ceq 'mcp' })
+    if ($mcpMembers.Count -eq 0) { return [pscustomobject]@{ Text = $Text; Removed = @(); RemainingKeys = @() } }
+    if ($mcpMembers.Count -gt 1) { throw "chave 'mcp' duplicada no topo da config" }
+    $mcpStart = $mcpMembers[0].ValueStart
+    if ($Text[$mcpStart] -ne '{') { throw "valor de 'mcp' nao e um objeto" }
+    $initialKeys = @(Get-JsoncObjectKeys -Text $Text -ObjectStart $mcpStart)
+    $serversMember = Get-JsoncMemberByKey -Text $Text -ObjectStart $mcpStart -Key 'servers'
+    $expectServers = $null -ne $serversMember
+    $initialServerKeys = @()
+    if ($expectServers) {
+        if ($Text[$serversMember.ValueStart] -ne '{') { throw "valor de 'mcp.servers' nao e um objeto" }
+        $initialServerKeys = @(Get-JsoncObjectKeys -Text $Text -ObjectStart $serversMember.ValueStart)
+    }
+    $expectedKeys = @($initialKeys | Where-Object { $Keys -cnotcontains $_ })
+    $expectedServerKeys = @($initialServerKeys | Where-Object { $Keys -cnotcontains $_ })
+    $removed = [System.Collections.Generic.List[string]]::new()
+    $result = $Text
+    # Camada 1: mcp.<nome> (o inicio do objeto 'mcp' permanece estavel).
+    $result = Remove-JsoncMemberKeysAt -Text $result -ObjectStart $mcpStart -Keys $Keys -Removed $removed
+    # Camada 2: mcp.servers.<nome> (recalculada sobre o texto ja editado).
+    if ($expectServers) {
+        $serversNow = Get-JsoncMemberByKey -Text $result -ObjectStart $mcpStart -Key 'servers'
+        if ($null -eq $serversNow) {
+            if ($Keys -ccontains 'servers') { $expectServers = $false }
+            else { throw "JSONC: 'mcp.servers' desapareceu durante a edicao (falha fechada)" }
+        } else {
+            if ($result[$serversNow.ValueStart] -ne '{') { throw "valor de 'mcp.servers' nao e um objeto" }
+            $result = Remove-JsoncMemberKeysAt -Text $result -ObjectStart $serversNow.ValueStart -Keys $Keys -Removed $removed
+        }
+    }
     Test-JsoncSyntax -Text $result
-    $finalMembers = @(Get-JsoncObjectMembers -Text $result -ObjectStart $mcpStart)
-    $finalKeys = @($finalMembers | ForEach-Object { $_.Key })
+    # Revalidacao final das duas camadas (fail-closed em divergencia).
+    $finalRootStart = Get-JsoncWs -Text $result -Index 0
+    $finalMcp = Get-JsoncMemberByKey -Text $result -ObjectStart $finalRootStart -Key 'mcp'
+    if ($null -eq $finalMcp) { throw "JSONC: chave 'mcp' ausente apos a edicao (falha fechada)" }
+    $finalMcpStart = $finalMcp.ValueStart
+    $finalKeys = @(Get-JsoncObjectKeys -Text $result -ObjectStart $finalMcpStart)
+    $finalServerKeys = @()
+    $finalServers = Get-JsoncMemberByKey -Text $result -ObjectStart $finalMcpStart -Key 'servers'
+    if ($null -ne $finalServers) {
+        if ($result[$finalServers.ValueStart] -ne '{') { throw "valor de 'mcp.servers' nao e um objeto" }
+        $finalServerKeys = @(Get-JsoncObjectKeys -Text $result -ObjectStart $finalServers.ValueStart)
+    }
     if (-not (Test-JsoncKeySequenceEqual -Expected $expectedKeys -Actual $finalKeys)) {
         throw "JSONC: conjunto final de chaves divergiu (falha fechada)"
     }
-    foreach ($member in $finalMembers) {
-        if ($Keys -ccontains $member.Key) { throw "chave legada persiste apos a edicao" }
+    if ($expectServers) {
+        if ($null -eq $finalServers) { throw "JSONC: 'mcp.servers' ausente apos a edicao (falha fechada)" }
+        if (-not (Test-JsoncKeySequenceEqual -Expected $expectedServerKeys -Actual $finalServerKeys)) {
+            throw "JSONC: conjunto final de chaves de 'mcp.servers' divergiu (falha fechada)"
+        }
+    }
+    foreach ($memberKey in @($finalKeys + $finalServerKeys)) {
+        if ($Keys -ccontains $memberKey) { throw "chave legada persiste apos a edicao" }
     }
     return [pscustomobject]@{
         Text          = $result
         Removed       = @($removed)
-        RemainingKeys = @($finalMembers | ForEach-Object { $_.Key })
+        RemainingKeys = @($finalKeys + $finalServerKeys)
     }
 }

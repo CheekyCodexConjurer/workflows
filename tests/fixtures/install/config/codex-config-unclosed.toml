@@ -1,0 +1,10 @@
+# personal header
+model = "gpt-personal"
+
+[mcp_servers.serena]
+command = "serena"
+
+[arrays]
+matrix = [
+  [1, 2],
+  [3, 4],

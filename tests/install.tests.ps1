@@ -73,7 +73,9 @@ function New-TestEnvironment {
 function Invoke-Install {
     param(
         [Parameter(Mandatory)][hashtable]$TestEnv,
-        [string]$OpenCodeConfig
+        [string]$OpenCodeConfig,
+        [string]$OpenCodeConfigPath,
+        [hashtable]$RootOverrides
     )
     $previous = $env:OPENCODE_CONFIG
     $previousErrorAction = $ErrorActionPreference
@@ -81,14 +83,27 @@ function Invoke-Install {
         $ErrorActionPreference = 'Continue'
         if ($PSBoundParameters.ContainsKey('OpenCodeConfig')) { $env:OPENCODE_CONFIG = $OpenCodeConfig }
         else { $env:OPENCODE_CONFIG = '' }
+        $roots = @{
+            RepoRoot     = $TestEnv.Repo
+            BackupRoot   = $TestEnv.Backup
+            SkillsRoot   = $TestEnv.Skills
+            CodexRoot    = $TestEnv.Codex
+            OpenCodeRoot = $TestEnv.OpenCode
+        }
+        if ($PSBoundParameters.ContainsKey('RootOverrides')) {
+            foreach ($rootKey in @($RootOverrides.Keys)) { $roots[$rootKey] = $RootOverrides[$rootKey] }
+        }
         $arguments = @(
             '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer,
-            '-RepoRoot', $TestEnv.Repo,
-            '-BackupRoot', $TestEnv.Backup,
-            '-SkillsRoot', $TestEnv.Skills,
-            '-CodexRoot', $TestEnv.Codex,
-            '-OpenCodeRoot', $TestEnv.OpenCode
+            '-RepoRoot', $roots['RepoRoot'],
+            '-BackupRoot', $roots['BackupRoot'],
+            '-SkillsRoot', $roots['SkillsRoot'],
+            '-CodexRoot', $roots['CodexRoot'],
+            '-OpenCodeRoot', $roots['OpenCodeRoot']
         )
+        if ($PSBoundParameters.ContainsKey('OpenCodeConfigPath')) {
+            $arguments += @('-OpenCodeConfigPath', $OpenCodeConfigPath)
+        }
         return Get-ChildOutput -Command 'powershell' -Arguments $arguments
     } finally {
         $env:OPENCODE_CONFIG = $previous
@@ -430,6 +445,48 @@ $tomlOrphanRun = Invoke-Install -TestEnv $tomlOrphanEnv
 Assert-Equal 1 $tomlOrphanRun.ExitCode 'TOML marcador orfao: exit code 1'
 Assert-Equal $tomlOrphanSha (Get-Sha (Join-Path $tomlOrphanEnv.Codex 'config.toml')) 'TOML marcador orfao: arquivo intacto'
 
+Write-Host '== TOML: delimitador sem fechamento e escape invalido preservados ==' -ForegroundColor Cyan
+foreach ($tomlCase in @(
+    @{ Fixture = 'codex-config-unclosed.toml'; Label = 'delimitador sem fechamento' },
+    @{ Fixture = 'codex-config-bad-escape.toml'; Label = 'escape invalido' }
+)) {
+    $caseEnv = New-TestEnvironment
+    New-Item -ItemType Directory -Force -Path $caseEnv.Codex | Out-Null
+    Copy-Item -LiteralPath (Join-Path $configRoot $tomlCase.Fixture) -Destination (Join-Path $caseEnv.Codex 'config.toml') -Force
+    $caseSha = Get-Sha (Join-Path $caseEnv.Codex 'config.toml')
+    $caseRun = Invoke-Install -TestEnv $caseEnv
+    Assert-Equal 1 $caseRun.ExitCode ("TOML " + $tomlCase.Label + ": exit code 1")
+    Assert-TextContains $caseRun.Output 'preservado' ("TOML " + $tomlCase.Label + ": problema reportado")
+    Assert-Equal $caseSha (Get-Sha (Join-Path $caseEnv.Codex 'config.toml')) ("TOML " + $tomlCase.Label + ": arquivo intacto")
+}
+$scanUnclosedThrew = $false
+try { $null = Get-TomlScan -Text ('matrix = [' + "`n" + '  [1, 2],' + "`n") } catch { $scanUnclosedThrew = $true }
+Assert-True $scanUnclosedThrew 'TOML: EOF com [ sem fechamento falha fechado'
+$scanStrayBracketThrew = $false
+try { $null = Get-TomlScan -Text ('y = 1 ]' + "`n") } catch { $scanStrayBracketThrew = $true }
+Assert-True $scanStrayBracketThrew 'TOML: ] sem abertura falha fechado'
+$scanStrayBraceThrew = $false
+try { $null = Get-TomlScan -Text ('}' + "`n") } catch { $scanStrayBraceThrew = $true }
+Assert-True $scanStrayBraceThrew 'TOML: } sem abertura falha fechado'
+$scanEscapeThrew = $false
+try { $null = Get-TomlScan -Text ('x = "a\qb"' + "`n") } catch { $scanEscapeThrew = $true }
+Assert-True $scanEscapeThrew 'TOML: escape invalido em string basica falha fechado'
+$scanMultilineEscapeThrew = $false
+try { $null = Get-TomlScan -Text ('doc = """' + "`n" + 'a\qb' + "`n" + '"""' + "`n") } catch { $scanMultilineEscapeThrew = $true }
+Assert-True $scanMultilineEscapeThrew 'TOML: escape invalido em string multilinha falha fechado'
+$scanEscapeOk = $true
+try { $null = Get-TomlScan -Text ('x = "a\u0065b\U00000066"' + "`n" + '[h]' + "`n" + 'arr = [' + "`n" + '  [1, 2],' + "`n" + ']' + "`n") } catch { $scanEscapeOk = $false }
+Assert-True $scanEscapeOk 'TOML: escapes validos e arrays multilinha continuam aceitos'
+$scanContinuationOk = $true
+try { $null = Get-TomlScan -Text ('doc = """' + "`n" + 'a \  ' + "`n" + '  b"""' + "`n") } catch { $scanContinuationOk = $false }
+Assert-True $scanContinuationOk 'TOML: continuacao de linha com espacos antes da quebra e aceita (TOML 1.0)'
+$scanContinuationEofThrew = $false
+try { $null = Get-TomlScan -Text ('doc = """a \  ' + "`n") } catch { $scanContinuationEofThrew = $true }
+Assert-True $scanContinuationEofThrew 'TOML: continuacao sem fechamento da string falha fechado'
+$scanContinuationNoNewlineThrew = $false
+try { $null = Get-TomlScan -Text ('doc = """a \  ') } catch { $scanContinuationNoNewlineThrew = $true }
+Assert-True $scanContinuationNoNewlineThrew 'TOML: barra invertida seguida de espacos e fim de arquivo falha fechado'
+
 Write-Host '== OpenCode: JSON e JSONC (comentarios, trailing commas) ==' -ForegroundColor Cyan
 $jsoncEnv = New-TestEnvironment
 New-Item -ItemType Directory -Force -Path $jsoncEnv.OpenCode | Out-Null
@@ -537,28 +594,99 @@ Assert-True (($commentLine.Count -eq 1) -and (-not $commentLine[0].Contains('kee
 $commentAgain = Remove-JsoncMcpEntries -Text $commentRemoved.Text -Keys @('serena')
 Assert-TextEquals $commentRemoved.Text $commentAgain.Text 'JSONC comentarios: segunda passada idempotente'
 
+Write-Host '== OpenCode V2: mcp.servers (duas camadas) e formato ambiguo ==' -ForegroundColor Cyan
+$v2Original = Read-Utf8 (Join-Path $configRoot 'opencode-v2.jsonc')
+$v2Edit = Remove-JsoncMcpEntries -Text $v2Original -Keys $legacyMcpKeys
+Assert-TextEquals (Read-Utf8 (Join-Path $configRoot 'opencode-v2.expected.jsonc')) $v2Edit.Text 'V2: resultado byte-identico ao esperado (mcp e mcp.servers)'
+Assert-True (($v2Edit.RemainingKeys -ccontains 'codegraph') -and ($v2Edit.RemainingKeys -ccontains 'my-personal')) 'V2: RemainingKeys agrega as duas camadas'
+Assert-True (($v2Edit.Removed -ccontains 'serena') -and ($v2Edit.Removed -ccontains 'deepseek-subagent')) 'V2: Removed cobre as duas camadas'
+
+$v2Env = New-TestEnvironment
+New-Item -ItemType Directory -Force -Path $v2Env.OpenCode | Out-Null
+Write-Utf8 (Join-Path $v2Env.OpenCode 'opencode.jsonc') $v2Original
+$v2Run = Invoke-Install -TestEnv $v2Env
+Assert-Equal 0 $v2Run.ExitCode 'V2: exit code 0'
+Assert-TextEquals (Read-Utf8 (Join-Path $configRoot 'opencode-v2.expected.jsonc')) (Read-Utf8 (Join-Path $v2Env.OpenCode 'opencode.jsonc')) 'V2: arquivo processado byte a byte'
+Assert-True (-not $v2Run.Output.Contains('CodeGraph nao configurado no OpenCode')) 'V2: codegraph sob mcp.servers reconhecido'
+$v2SecondRun = Invoke-Install -TestEnv $v2Env
+Assert-Equal 0 $v2SecondRun.ExitCode 'V2: segunda execucao exit code 0'
+Assert-TextEquals (Read-Utf8 (Join-Path $configRoot 'opencode-v2.expected.jsonc')) (Read-Utf8 (Join-Path $v2Env.OpenCode 'opencode.jsonc')) 'V2: idempotente'
+
+$v2AmbiguousEnv = New-TestEnvironment
+New-Item -ItemType Directory -Force -Path $v2AmbiguousEnv.OpenCode | Out-Null
+Copy-Item -LiteralPath (Join-Path $configRoot 'opencode-v2-ambiguous.jsonc') -Destination (Join-Path $v2AmbiguousEnv.OpenCode 'opencode.jsonc') -Force
+$v2AmbiguousSha = Get-Sha (Join-Path $v2AmbiguousEnv.OpenCode 'opencode.jsonc')
+$v2AmbiguousRun = Invoke-Install -TestEnv $v2AmbiguousEnv
+Assert-Equal 1 $v2AmbiguousRun.ExitCode 'V2 ambiguo: exit code 1'
+Assert-TextContains $v2AmbiguousRun.Output "valor de 'mcp.servers' nao e um objeto" 'V2 ambiguo: problema reportado'
+Assert-Equal $v2AmbiguousSha (Get-Sha (Join-Path $v2AmbiguousEnv.OpenCode 'opencode.jsonc')) 'V2 ambiguo: arquivo preservado'
+
+Write-Host '== OpenCodeConfigPath explicito: somente esse arquivo, precedencia total ==' -ForegroundColor Cyan
 $envConfigEnv = New-TestEnvironment
 New-Item -ItemType Directory -Force -Path $envConfigEnv.Codex | Out-Null
+New-Item -ItemType Directory -Force -Path $envConfigEnv.OpenCode | Out-Null
+$rootConfigPath = Join-Path $envConfigEnv.OpenCode 'opencode.jsonc'
+Write-Utf8 $rootConfigPath ('{"mcp":{"serena":{"type":"local","command":["serena"]},"my-personal":{"type":"local","command":["p"]}}}')
+$rootConfigSha = Get-Sha $rootConfigPath
 $customDir = Join-Path $envConfigEnv.Root 'custom-config'
 New-Item -ItemType Directory -Force -Path $customDir | Out-Null
 $customPath = Join-Path $customDir 'custom-opencode.json'
 Write-Utf8 $customPath ('{"mcp":{"serena":{"type":"local","command":["serena"]},"codegraph":{"type":"local","command":["codegraph","serve","--mcp"]}}}')
-$envConfigRun = Invoke-Install -TestEnv $envConfigEnv -OpenCodeConfig $customPath
-Assert-Equal 0 $envConfigRun.ExitCode 'OPENCODE_CONFIG: exit code 0'
+$envConfigRun = Invoke-Install -TestEnv $envConfigEnv -OpenCodeConfig $customPath -OpenCodeConfigPath $customPath
+Assert-Equal 0 $envConfigRun.ExitCode 'OpenCodeConfigPath: exit code 0'
 $customResult = Read-Utf8 $customPath
-Assert-TextEquals '{"mcp":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp"]}}}' $customResult 'OPENCODE_CONFIG: legado removido no caminho customizado'
+Assert-TextEquals '{"mcp":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp"]}}}' $customResult 'OpenCodeConfigPath: legado removido no caminho customizado'
+Assert-Equal $rootConfigSha (Get-Sha $rootConfigPath) 'OpenCodeConfigPath: arquivo do OpenCodeRoot intocado (somente o caminho explicito)'
+Assert-TextContains (Read-Utf8 $rootConfigPath) '"serena"' 'OpenCodeConfigPath: legado no root permanece (nao processado)'
 $customBackups = @(Get-ChildItem -LiteralPath $envConfigEnv.Backup -Recurse -File -ErrorAction SilentlyContinue)
-Assert-True ($customBackups.Count -ge 1) 'OPENCODE_CONFIG: backup criado para config externa'
+Assert-True ($customBackups.Count -ge 1) 'OpenCodeConfigPath: backup criado para config externa'
 $sanitizedBackups = @($customBackups | Where-Object { $_.FullName -match '_abs_' })
-Assert-True ($sanitizedBackups.Count -ge 1) 'OPENCODE_CONFIG: caminho externo mapeado para nome sanitizado sob o backup'
+Assert-True ($sanitizedBackups.Count -ge 1) 'OpenCodeConfigPath: caminho externo mapeado para nome sanitizado sob o backup'
 foreach ($backupFile in $customBackups) {
-    Assert-True ($backupFile.FullName.StartsWith($envConfigEnv.Backup, [StringComparison]::OrdinalIgnoreCase)) 'OPENCODE_CONFIG: backup contido no BackupRoot'
+    Assert-True ($backupFile.FullName.StartsWith($envConfigEnv.Backup, [StringComparison]::OrdinalIgnoreCase)) 'OpenCodeConfigPath: backup contido no BackupRoot'
 }
+
+Write-Host '== sentinela: OPENCODE_CONFIG herdada nao alcanca arquivo fora das raizes ==' -ForegroundColor Cyan
+$sentinelEnv = New-TestEnvironment
+New-Item -ItemType Directory -Force -Path $sentinelEnv.OpenCode | Out-Null
+$sentinelRoot = New-TestRoot -Name 'install-sentinel'
+$sentinelPath = Join-Path $sentinelRoot 'opencode-config.json'
+Write-Utf8 $sentinelPath '{"mcp":{"serena":{"type":"local","command":["serena"]},"codegraph":{"type":"local","command":["codegraph","serve","--mcp"]}}}'
+$sentinelSha = Get-Sha $sentinelPath
+$sentinelRootConfig = '{"mcp":{"serena":{"type":"local","command":["serena"]},"my-personal":{"type":"local","command":["p"]}}}'
+Write-Utf8 (Join-Path $sentinelEnv.OpenCode 'opencode.jsonc') $sentinelRootConfig
+$sentinelRun = Invoke-Install -TestEnv $sentinelEnv -OpenCodeConfig $sentinelPath
+Assert-Equal 0 $sentinelRun.ExitCode 'sentinela: exit code 0'
+Assert-Equal $sentinelSha (Get-Sha $sentinelPath) 'sentinela: arquivo apontado por OPENCODE_CONFIG permanece intacto'
+Assert-TextContains (Read-Utf8 $sentinelPath) '"serena"' 'sentinela: conteudo legado do arquivo sentinela nao foi tocado'
+$sentinelRootResult = Read-Utf8 (Join-Path $sentinelEnv.OpenCode 'opencode.jsonc')
+Assert-True (-not $sentinelRootResult.Contains('"serena"')) 'sentinela: arquivo do OpenCodeRoot temp processado (legado removido)'
+Assert-TextContains $sentinelRootResult '"my-personal"' 'sentinela: integracao pessoal do root temp preservada'
+
 $missingConfigEnv = New-TestEnvironment
 $missingConfigPath = Join-Path $missingConfigEnv.Root 'inexistente\opencode.json'
 $missingConfigRun = Invoke-Install -TestEnv $missingConfigEnv -OpenCodeConfig $missingConfigPath
-Assert-Equal 0 $missingConfigRun.ExitCode 'OPENCODE_CONFIG inexistente: exit code 0'
-Assert-TextContains $missingConfigRun.Output 'OPENCODE_CONFIG definido mas arquivo inexistente' 'OPENCODE_CONFIG inexistente: observacao reportada'
+Assert-Equal 0 $missingConfigRun.ExitCode 'OPENCODE_CONFIG ignorada com raiz explicita: exit code 0'
+Assert-True (-not $missingConfigRun.Output.Contains('OPENCODE_CONFIG definido mas arquivo inexistente')) 'OPENCODE_CONFIG ignorada com raiz explicita: nota de env nao emitida'
+
+Write-Host '== OPENCODE_CONFIG considerada somente sem raizes explicitas (HOME temp) ==' -ForegroundColor Cyan
+$homeEnv = New-TestEnvironment
+$fakeHome = New-TestRoot -Name 'install-home'
+$fakeHomeEnvConfig = Join-Path $fakeHome 'inexistente-config\opencode.json'
+$previousEnvConfig = $env:OPENCODE_CONFIG
+$previousFakeHome = $env:FAKE_HOME
+try {
+    $env:OPENCODE_CONFIG = $fakeHomeEnvConfig
+    $env:FAKE_HOME = $fakeHome
+    $homeCommand = "Set-Variable -Name HOME -Value `$env:FAKE_HOME -Force; & '$installer' -RepoRoot '$($homeEnv.Repo)' -BackupRoot '$($homeEnv.Backup)' -SkillsRoot '$($homeEnv.Skills)' -CodexRoot '$($homeEnv.Codex)'"
+    $homeRun = Get-ChildOutput -Command 'powershell' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $homeCommand)
+} finally {
+    $env:OPENCODE_CONFIG = $previousEnvConfig
+    $env:FAKE_HOME = $previousFakeHome
+}
+Assert-Equal 0 $homeRun.ExitCode 'HOME redirecionado: exit code 0'
+Assert-TextContains $homeRun.Output 'OPENCODE_CONFIG definido mas arquivo inexistente' 'HOME redirecionado: env considerada e nota emitida'
+Assert-FileExists (Join-Path $fakeHome '.config\opencode\AGENTS.md') 'HOME redirecionado: raiz default derivada do HOME temporario'
 
 Write-Host '== aliases legados vs provider DeepSeek e integracoes pessoais ==' -ForegroundColor Cyan
 $aliasEnv = New-TestEnvironment
@@ -602,7 +730,7 @@ Write-Host '== codegraph: comando customizado preservado exatamente ==' -Foregro
 $codegraphEnv = New-TestEnvironment
 New-Item -ItemType Directory -Force -Path $codegraphEnv.Codex | Out-Null
 New-Item -ItemType Directory -Force -Path $codegraphEnv.OpenCode | Out-Null
-$codegraphToml = '[mcp_servers.codegraph]' + "`n" + 'command = "C:\Tools\codegraph.exe"' + "`n" + 'args = ["serve", "--mcp", "--path=E:\Repo"]' + "`n" + "`n" + '[mcp_servers.codegraph.env]' + "`n" + 'CODEGRAPH_HOME = "E:\Repo\.codegraph"' + "`n"
+$codegraphToml = '[mcp_servers.codegraph]' + "`n" + 'command = "C:\\Tools\\codegraph.exe"' + "`n" + 'args = ["serve", "--mcp", "--path=E:\\Repo"]' + "`n" + "`n" + '[mcp_servers.codegraph.env]' + "`n" + 'CODEGRAPH_HOME = "E:\\Repo\\.codegraph"' + "`n"
 Write-Utf8 (Join-Path $codegraphEnv.Codex 'config.toml') $codegraphToml
 $codegraphJson = '{"mcp":{"codegraph":{"type":"local","command":["C:\\Tools\\codegraph.exe","serve","--mcp"],"environment":{"CODEGRAPH_HOME":"E:\\Repo\\.codegraph"},"enabled":true}}}'
 Write-Utf8 (Join-Path $codegraphEnv.OpenCode 'opencode.json') $codegraphJson
@@ -696,6 +824,21 @@ Assert-FileMissing $stateSkillFile 'state com procedencia: skill removida'
 Assert-FileMissing $stateDir 'state com procedencia: diretorio de estado legado removido'
 Assert-TextContains $stateRun.Output 'Skill legada removida' 'state com procedencia: mudanca reportada'
 
+Write-Host '== estado legado corrompido: diretorio e cache preservados ==' -ForegroundColor Cyan
+$corruptEnv = New-TestEnvironment
+$corruptStateDir = Join-Path $corruptEnv.Codex 'codex-workflows-kit'
+New-Item -ItemType Directory -Force -Path $corruptStateDir | Out-Null
+Write-Utf8 (Join-Path $corruptStateDir 'install-state.json') '{ "files": [ { "path": "x" }, '
+$corruptCacheDir = Join-Path $corruptEnv.Codex 'plugins\cache\codex-workflows-local'
+New-Item -ItemType Directory -Force -Path $corruptCacheDir | Out-Null
+Write-Utf8 (Join-Path $corruptCacheDir 'cache-marker.json') '{"kit":true}'
+$corruptRun = Invoke-Install -TestEnv $corruptEnv
+Assert-Equal 1 $corruptRun.ExitCode 'estado corrompido: exit code 1'
+Assert-TextContains $corruptRun.Output 'Estado legado ilegivel' 'estado corrompido: problema reportado'
+Assert-FileExists (Join-Path $corruptStateDir 'install-state.json') 'estado corrompido: arquivo de estado preservado'
+Assert-FileExists (Join-Path $corruptCacheDir 'cache-marker.json') 'estado corrompido: cache do kit preservado'
+Assert-TextContains $corruptRun.Output 'preservado para recuperacao' 'estado corrompido: nota de remocao pulada'
+
 Write-Host '== escopo: Gemini e outros apps intocados ==' -ForegroundColor Cyan
 $geminiEnv = New-TestEnvironment
 $geminiSkill = Join-Path $geminiEnv.Root 'gemini\config\skills\mcp-foundation\SKILL.md'
@@ -732,6 +875,48 @@ Assert-Equal 1 $preflightRun.ExitCode 'preflight: exit code 1'
 Assert-TextContains $preflightRun.Output 'AGENTS.md ausente no repositorio' 'preflight: erro claro na fonte'
 Assert-FileMissing (Join-Path $preflightEnv.Skills 'workflows\SKILL.md') 'preflight: nenhuma skill copiada'
 Assert-FileMissing (Join-Path $preflightEnv.Codex 'AGENTS.md') 'preflight: nenhum AGENTS.md criado'
+
+Write-Host '== preflight: sobreposicao de raizes falha antes de qualquer escrita ==' -ForegroundColor Cyan
+$overlapEnvA = New-TestEnvironment
+$overlapRunA = Invoke-Install -TestEnv $overlapEnvA -RootOverrides @{ BackupRoot = (Join-Path $overlapEnvA.Skills 'backups') }
+Assert-Equal 1 $overlapRunA.ExitCode 'overlap BackupRoot dentro de SkillsRoot: exit code 1'
+Assert-TextContains $overlapRunA.Output 'BackupRoot' 'overlap BackupRoot dentro de SkillsRoot: erro claro'
+Assert-FileMissing (Join-Path $overlapEnvA.Skills 'backups') 'overlap BackupRoot: nenhum diretorio de backup criado'
+Assert-FileMissing (Join-Path $overlapEnvA.Skills 'workflows\SKILL.md') 'overlap BackupRoot: nenhuma skill copiada'
+Assert-FileMissing (Join-Path $overlapEnvA.Codex 'AGENTS.md') 'overlap BackupRoot: nenhum AGENTS.md criado'
+
+$overlapEnvB = New-TestEnvironment
+$overlapRunB = Invoke-Install -TestEnv $overlapEnvB -RootOverrides @{ CodexRoot = (Join-Path $overlapEnvB.Repo 'nested-codex') }
+Assert-Equal 1 $overlapRunB.ExitCode 'overlap CodexRoot dentro de RepoRoot: exit code 1'
+Assert-TextContains $overlapRunB.Output 'RepoRoot' 'overlap CodexRoot dentro de RepoRoot: erro claro'
+Assert-FileMissing (Join-Path $overlapEnvB.Repo 'nested-codex') 'overlap CodexRoot: nenhum diretorio criado'
+Assert-FileMissing (Join-Path $overlapEnvB.Skills 'workflows\SKILL.md') 'overlap CodexRoot: nenhuma skill copiada'
+
+$overlapEnvC = New-TestEnvironment
+$overlapRunC = Invoke-Install -TestEnv $overlapEnvC -RootOverrides @{ BackupRoot = ($overlapEnvC.Skills.ToUpperInvariant() + '\') }
+Assert-Equal 1 $overlapRunC.ExitCode 'overlap com caixa e separador final diferentes: exit code 1'
+Assert-TextContains $overlapRunC.Output 'BackupRoot' 'overlap com caixa e separador final diferentes: erro claro'
+Assert-FileMissing (Join-Path $overlapEnvC.Skills 'workflows\SKILL.md') 'overlap com caixa diferente: nenhuma skill copiada'
+
+$overlapEnvD = New-TestEnvironment
+$overlapRunD = Invoke-Install -TestEnv $overlapEnvD -RootOverrides @{ SkillsRoot = (Join-Path $overlapEnvD.Repo 'skills-nested') }
+Assert-Equal 1 $overlapRunD.ExitCode 'SkillsRoot dentro de RepoRoot: exit code 1'
+Assert-TextContains $overlapRunD.Output 'RepoRoot' 'SkillsRoot dentro de RepoRoot: erro claro'
+Assert-FileMissing (Join-Path $overlapEnvD.Repo 'skills-nested') 'SkillsRoot dentro de RepoRoot: nenhum diretorio criado'
+Assert-FileMissing (Join-Path $overlapEnvD.Codex 'AGENTS.md') 'SkillsRoot dentro de RepoRoot: nenhum AGENTS.md criado'
+
+$overlapEnvE = New-TestEnvironment
+$overlapRunE = Invoke-Install -TestEnv $overlapEnvE -OpenCodeConfigPath 'relativo\opencode.json'
+Assert-Equal 1 $overlapRunE.ExitCode 'OpenCodeConfigPath relativo: exit code 1'
+Assert-TextContains $overlapRunE.Output 'OpenCodeConfigPath nao absoluto' 'OpenCodeConfigPath relativo: falha antes de qualquer escrita'
+Assert-FileMissing (Join-Path $overlapEnvE.Codex 'AGENTS.md') 'OpenCodeConfigPath relativo: nenhum AGENTS.md criado'
+
+$overlapEnvF = New-TestEnvironment
+$overlapRunF = Invoke-Install -TestEnv $overlapEnvF -OpenCodeConfigPath (Join-Path $overlapEnvF.Repo 'opencode-inline.jsonc')
+Assert-Equal 1 $overlapRunF.ExitCode 'OpenCodeConfigPath dentro de RepoRoot: exit code 1'
+Assert-TextContains $overlapRunF.Output 'OpenCodeConfigPath nao pode ser igual a nem estar dentro de RepoRoot' 'OpenCodeConfigPath dentro de RepoRoot: erro claro'
+Assert-FileMissing (Join-Path $overlapEnvF.Repo 'opencode-inline.jsonc') 'OpenCodeConfigPath dentro de RepoRoot: nenhum arquivo criado'
+Assert-FileMissing (Join-Path $overlapEnvF.Codex 'AGENTS.md') 'OpenCodeConfigPath dentro de RepoRoot: nenhum AGENTS.md criado'
 
 Write-Host '== configs nao-UTF8: falha fechada sem escrita ==' -ForegroundColor Cyan
 $binaryEnv = New-TestEnvironment

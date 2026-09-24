@@ -13,7 +13,8 @@
   de modelo, subagentes nativos e integracoes pessoais sao preservados; nunca executa
   push, init, index ou upgrade de MCP e nunca toca auth, dados ou configuracao pessoal
   nao relacionada. As raizes sao parametrizaveis para execucao isolada em diretorios
-  temporarios sem tocar o HOME real.
+  temporarios sem tocar o HOME real; -OpenCodeConfigPath aponta um arquivo explicito e
+  $env:OPENCODE_CONFIG so e honrado quando nenhuma raiz do OpenCode foi passada.
 #>
 [CmdletBinding()]
 param(
@@ -21,7 +22,8 @@ param(
     [string]$BackupRoot,
     [string]$SkillsRoot,
     [string]$CodexRoot,
-    [string]$OpenCodeRoot
+    [string]$OpenCodeRoot,
+    [string]$OpenCodeConfigPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +37,13 @@ if (-not $CodexRoot) {
     else { $CodexRoot = Join-Path $HOME '.codex'; $script:homeUsed = $true }
 }
 if (-not $OpenCodeRoot) { $OpenCodeRoot = Join-Path $HOME '.config\opencode'; $script:homeUsed = $true }
+
+# Precedencia da config do OpenCode: -OpenCodeConfigPath > -OpenCodeRoot explicito >
+# $env:OPENCODE_CONFIG + raiz default. A env so e considerada quando nenhuma raiz
+# foi passada na linha de comando (execucao de teste com raizes temporarias nao
+# pode alcancar configuracao real por variavel de ambiente herdada).
+$script:openCodeRootExplicit = $PSBoundParameters.ContainsKey('OpenCodeRoot')
+$script:openCodeConfigPathExplicit = -not [string]::IsNullOrWhiteSpace($OpenCodeConfigPath)
 
 $newSkills      = @('workflows', 'codegraph', 'evidence-first')
 $legacySkills   = @('mcp-foundation', 'context7-mcp', 'codebase-memory-mcp')
@@ -57,6 +66,7 @@ $script:problems     = [System.Collections.Generic.List[string]]::new()
 $script:managedPaths = @()
 $script:backupDir    = $null
 $script:usedBackup   = $false
+$script:legacyStateUnreadable = $false
 
 $libDir = Join-Path $PSScriptRoot 'lib'
 foreach ($libName in @('Toml.ps1', 'Jsonc.ps1')) {
@@ -357,9 +367,18 @@ function Update-AgentsFile {
 
 function Get-OpenCodeConfigPaths {
     $candidates = [System.Collections.Generic.List[string]]::new()
-    if ($env:OPENCODE_CONFIG) { $candidates.Add($env:OPENCODE_CONFIG) }
-    $candidates.Add((Join-Path $OpenCodeRoot 'opencode.jsonc'))
-    $candidates.Add((Join-Path $OpenCodeRoot 'opencode.json'))
+    if ($script:openCodeConfigPathExplicit) {
+        # Caminho explicito: somente esse arquivo e considerado.
+        $candidates.Add($OpenCodeConfigPath)
+    } elseif ($script:openCodeRootExplicit) {
+        # Raiz explicita: somente os arquivos dentro dela; nunca a env herdada.
+        $candidates.Add((Join-Path $OpenCodeRoot 'opencode.jsonc'))
+        $candidates.Add((Join-Path $OpenCodeRoot 'opencode.json'))
+    } else {
+        if ($env:OPENCODE_CONFIG) { $candidates.Add($env:OPENCODE_CONFIG) }
+        $candidates.Add((Join-Path $OpenCodeRoot 'opencode.jsonc'))
+        $candidates.Add((Join-Path $OpenCodeRoot 'opencode.json'))
+    }
     $existing = [System.Collections.Generic.List[string]]::new()
     foreach ($candidate in $candidates) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
@@ -438,6 +457,7 @@ function Sync-Skills {
 }
 
 function Get-LegacyManagedPaths {
+    $script:legacyStateUnreadable = $false
     $stateDir = Join-Path $CodexRoot 'codex-workflows-kit'
     if (-not (Test-Path -LiteralPath $stateDir -PathType Container)) { return @() }
     $paths = [System.Collections.Generic.List[string]]::new()
@@ -452,7 +472,10 @@ function Get-LegacyManagedPaths {
                 }
             }
         } catch {
-            Add-Problem "Estado legado ilegivel (nao removido nesta etapa): $($file.FullName)"
+            # Migracao parcial nao conclui: o diretorio de estado (e o cache do kit)
+            # fica preservado para recuperacao; a remocao e pulada depois.
+            $script:legacyStateUnreadable = $true
+            Add-Problem "Estado legado ilegivel: $($file.FullName). Remocao do estado pulada; diretorio preservado para recuperacao."
         }
     }
     return @($paths)
@@ -500,12 +523,21 @@ function Remove-LegacySkills {
 
 function Remove-LegacyCodexState {
     $stateDir = Join-Path $CodexRoot 'codex-workflows-kit'
+    $cacheDir = Join-Path $CodexRoot 'plugins\cache\codex-workflows-local'
+    if ($script:legacyStateUnreadable) {
+        if (Test-Path -LiteralPath $stateDir) {
+            Add-Note "Remocao do estado legado pulada (leitura/parse falhou); estado preservado para recuperacao: $stateDir"
+        }
+        if (Test-Path -LiteralPath $cacheDir) {
+            Add-Note "Remocao do cache legado pulada (estado ilegivel); cache preservado para recuperacao: $cacheDir"
+        }
+        return
+    }
     if (Test-Path -LiteralPath $stateDir) {
         Backup-Path $stateDir
         Remove-Item -LiteralPath $stateDir -Recurse -Force
         Add-Change "Estado legado removido: $stateDir"
     }
-    $cacheDir = Join-Path $CodexRoot 'plugins\cache\codex-workflows-local'
     if (Test-Path -LiteralPath $cacheDir) {
         $sizeMb = [math]::Round(((Get-ChildItem -LiteralPath $cacheDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
         if ($sizeMb -le 100) {
@@ -514,6 +546,81 @@ function Remove-LegacyCodexState {
             Add-Change "Cache legado removido: $cacheDir ($sizeMb MB)"
         } else {
             Add-Note "Cache legado grande ($sizeMb MB), preservado: $cacheDir"
+        }
+    }
+}
+
+function Get-TomlParserPython {
+    foreach ($candidate in @(@('py', '-3'), @('python'))) {
+        $exe = $candidate[0]
+        $prefix = @()
+        if ($candidate.Count -gt 1) { $prefix = @($candidate[1]) }
+        $command = $null
+        try {
+            $command = Get-Command -Name $exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        } catch {
+            continue
+        }
+        $probeArgs = $prefix + @('-c', 'import tomllib')
+        $probeExit = -1
+        $previousErrorAction = $ErrorActionPreference
+        try {
+            # stderr de processo nativo + EA Stop lanca NativeCommandError; aqui e so sonda.
+            $ErrorActionPreference = 'Continue'
+            $null = & $command.Source @probeArgs 2>$null
+            $probeExit = $LASTEXITCODE
+        } catch {
+            $probeExit = -1
+        } finally {
+            $ErrorActionPreference = $previousErrorAction
+        }
+        if ($probeExit -eq 0) { return [pscustomobject]@{ Exe = $command.Source; Prefix = $prefix } }
+    }
+    return $null
+}
+
+function Test-TomlWithPython {
+    param([string]$Path, [string]$Text)
+    $parser = Get-TomlParserPython
+    if ($null -eq $parser) {
+        Add-Note "Validacao completa do config.toml indisponivel: Python 3 com tomllib nao encontrado; escopo limitado ao scanner interno."
+        return
+    }
+    $tempToml = Join-Path ([IO.Path]::GetTempPath()) ('workflows-tomllib-' + [guid]::NewGuid().ToString('N') + '.toml')
+    $tempErr = "$tempToml.err"
+    try {
+        # BOM UTF-8 inicial e tolerado pelo scanner e preservado byte a byte no
+        # arquivo; na copia temporaria ele sai (tomllib o rejeita como statement).
+        $body = $Text
+        if ($body.Length -gt 0 -and [int]$body[0] -eq 0xFEFF) { $body = $body.Substring(1) }
+        Save-Text $tempToml $body
+        $prefix = @($parser.Prefix)
+        $pythonArgs = $prefix + @('-c', "import sys, tomllib; tomllib.load(open(sys.argv[1], 'rb'))", $tempToml)
+        $stdout = ''
+        $pythonExit = -1
+        $previousErrorAction = $ErrorActionPreference
+        try {
+            # stderr de processo nativo + EA Stop lanca NativeCommandError; stderr vai para arquivo.
+            $ErrorActionPreference = 'Continue'
+            $stdout = & $parser.Exe @pythonArgs 2>$tempErr | Out-String
+            $pythonExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previousErrorAction
+        }
+        if ($pythonExit -ne 0) {
+            $detail = ''
+            if (Test-Path -LiteralPath $tempErr) {
+                $lines = @((Get-Content -LiteralPath $tempErr -Raw -ErrorAction SilentlyContinue) -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
+                if ($lines.Count -gt 0) { $detail = $lines[$lines.Count - 1].Trim() }
+            }
+            if (-not $detail) { $detail = if ($stdout.Trim()) { $stdout.Trim() } else { 'tomllib.load falhou sem detalhe' } }
+            Add-Problem "config.toml invalido para parser confiavel (python/tomllib): $Path | $detail"
+        }
+    } catch {
+        Add-Problem "Validacao do config.toml via tomllib nao pode ser executada ($Path): $($_.Exception.Message)"
+    } finally {
+        foreach ($tmpFile in @($tempToml, $tempErr)) {
+            if (Test-Path -LiteralPath $tmpFile) { Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue }
         }
     }
 }
@@ -559,6 +666,8 @@ function Write-Validation {
             } catch {
                 Add-Problem "config.toml ilegivel/nao suportado: $($_.Exception.Message)"
             }
+            # Validacao completa opcional com parser confiavel (python/tomllib).
+            Test-TomlWithPython -Path $tomlPath -Text $toml
             if ($null -ne $scan) {
                 try {
                     $markerMap = Get-KitMarkerMap -Text $toml -LineIsCode $scan.LineIsCode
@@ -589,7 +698,7 @@ function Write-Validation {
             }
         }
     }
-    if ($env:OPENCODE_CONFIG -and -not (Test-Path -LiteralPath $env:OPENCODE_CONFIG -PathType Leaf)) {
+    if (-not $script:openCodeRootExplicit -and -not $script:openCodeConfigPathExplicit -and $env:OPENCODE_CONFIG -and -not (Test-Path -LiteralPath $env:OPENCODE_CONFIG -PathType Leaf)) {
         Add-Note "OPENCODE_CONFIG definido mas arquivo inexistente: $env:OPENCODE_CONFIG"
     }
     $codegraphSeen = $false
@@ -606,8 +715,35 @@ function Write-Validation {
             Add-Problem "Config do OpenCode ilegivel/nao suportada ($path): $($_.Exception.Message)"
         }
     }
-    if ($configCount -eq 0) { Add-Note "Nenhuma config do OpenCode encontrada em $OpenCodeRoot." }
+    if ($configCount -eq 0) {
+        if ($script:openCodeConfigPathExplicit) { Add-Note "Nenhuma config do OpenCode encontrada em $OpenCodeConfigPath." }
+        else { Add-Note "Nenhuma config do OpenCode encontrada em $OpenCodeRoot." }
+    }
     if (-not $codegraphSeen) { Add-Note 'CodeGraph nao configurado no OpenCode (auto-preparacao autorizada).' }
+}
+
+function Get-NormalizedFullPath {
+    param([string]$Path)
+    $full = [IO.Path]::GetFullPath($Path)
+    if ($full.Length -gt 3) { return $full.TrimEnd([char]'\') }
+    return $full
+}
+
+# Verdadeiro quando $Path e igual a $Root ou esta dentro dele (case-insensitive).
+function Test-PathInside {
+    param([string]$Path, [string]$Root)
+    $p = Get-NormalizedFullPath -Path $Path
+    $r = Get-NormalizedFullPath -Path $Root
+    if ($p.Equals($r, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $prefix = $r
+    if (-not $prefix.EndsWith('\')) { $prefix += '\' }
+    return $p.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+}
+
+# Verdadeiro quando os caminhos sao iguais ou um esta dentro do outro.
+function Test-PathOverlap {
+    param([string]$PathA, [string]$PathB)
+    return ((Test-PathInside -Path $PathA -Root $PathB) -or (Test-PathInside -Path $PathB -Root $PathA))
 }
 
 function Assert-Preflight {
@@ -617,6 +753,28 @@ function Assert-Preflight {
     foreach ($root in @($BackupRoot, $SkillsRoot, $CodexRoot, $OpenCodeRoot)) {
         if (-not [IO.Path]::IsPathRooted($root)) {
             throw "Raiz nao absoluta: $root"
+        }
+    }
+    if ($script:openCodeConfigPathExplicit -and -not [IO.Path]::IsPathRooted($OpenCodeConfigPath)) {
+        throw "OpenCodeConfigPath nao absoluto: $OpenCodeConfigPath"
+    }
+    # Caminho explicito e alvo de escrita: tambem nao pode cair dentro do repo.
+    if ($script:openCodeConfigPathExplicit -and (Test-PathInside -Path $OpenCodeConfigPath -Root $RepoRoot)) {
+        throw "OpenCodeConfigPath nao pode ser igual a nem estar dentro de RepoRoot: $OpenCodeConfigPath / $RepoRoot"
+    }
+    # Sobreposicao de raizes: falha antes de qualquer escrita (caminhos normalizados,
+    # comparacao case-insensitive; raiz de backup nunca dentro das raizes gerenciadas).
+    if (Test-PathOverlap -PathA $SkillsRoot -PathB $RepoRoot) {
+        throw "SkillsRoot e RepoRoot nao podem ser iguais nem estar um dentro do outro: $SkillsRoot / $RepoRoot"
+    }
+    foreach ($protected in @($RepoRoot, $SkillsRoot, $CodexRoot, $OpenCodeRoot)) {
+        if (Test-PathInside -Path $BackupRoot -Root $protected) {
+            throw "BackupRoot nao pode ser igual a nem estar dentro de $protected : $BackupRoot"
+        }
+    }
+    foreach ($nested in @($CodexRoot, $OpenCodeRoot)) {
+        if (Test-PathInside -Path $nested -Root $RepoRoot) {
+            throw "Raiz de configuracao nao pode ser igual a nem estar dentro de RepoRoot: $nested / $RepoRoot"
         }
     }
     $sourceAgents = Join-Path $RepoRoot 'AGENTS.md'

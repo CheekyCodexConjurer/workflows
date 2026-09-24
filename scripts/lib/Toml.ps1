@@ -7,10 +7,38 @@
 #   de inicio de linha, mas preservado byte a byte na escrita.
 # Get-TomlScan expoe Headers e LineIsCode (inicio de cada linha em estado 'code'),
 # usado pelo install.ps1 para so reconhecer marcadores de comentario fora de strings.
-# Politica fail-closed: qualquer constructo fora deste subconjunto (string ou
-# comentario sem fechamento, cabecalho/escape/segmento invalido) lanca erro; o
+# Politica fail-closed: qualquer constructo fora deste subconjunto (string,
+# comentario ou delimitador '['/'{' sem fechamento, ']'/'}' orfao, cabecalho,
+# escape ou segmento invalido) lanca erro; o
 # chamador preserva o arquivo e reporta. Nada e removido por aproximacao.
 # Funcoes autocontidas: sem dependencia de helpers do install.ps1.
+
+# Valida um escape de string basica TOML e devolve quantos caracteres ele ocupa.
+# Conjunto aceito (unico ponto de verdade, usado pelo leitor e pelo scanner):
+#   b t n f r \" \\ uXXXX UXXXXXXXX.
+# Com -AllowLineContinuation, '\' seguido de fim de linha e valido (string multilinha).
+function Get-TomlEscapeConsumed {
+    param([string]$Text, [int]$Index, [bool]$AllowLineContinuation = $false)
+    $n = $Text.Length
+    if (($Index + 1) -ge $n) { throw "TOML: escape incompleto" }
+    $e = $Text[$Index + 1]
+    if ($e -eq "`r" -or $e -eq "`n") {
+        if (-not $AllowLineContinuation) { throw "TOML: continuacao de linha invalida em string basica" }
+        if ($e -eq "`r" -and ($Index + 2) -lt $n -and $Text[$Index + 2] -eq "`n") { return 3 }
+        return 2
+    }
+    if ($e -ceq '"' -or $e -ceq '\' -or $e -ceq 'b' -or $e -ceq 't' -or $e -ceq 'n' -or $e -ceq 'f' -or $e -ceq 'r') { return 2 }
+    if ($e -ceq 'u' -or $e -ceq 'U') {
+        $width = 4
+        if ($e -ceq 'U') { $width = 8 }
+        if (($Index + 2 + $width) -gt $n) { throw "TOML: escape unicode incompleto" }
+        $hex = $Text.Substring($Index + 2, $width)
+        if ($hex -notmatch '^[0-9A-Fa-f]+$') { throw "TOML: escape unicode invalido" }
+        if ([Convert]::ToUInt32($hex, 16) -gt 0x10FFFF) { throw "TOML: code point invalido" }
+        return (2 + $width)
+    }
+    throw "TOML: escape invalido"
+}
 
 function Read-TomlBasicString {
     param([string]$Text, [int]$Index)
@@ -23,10 +51,8 @@ function Read-TomlBasicString {
             return [pscustomobject]@{ Value = $sb.ToString(); End = $i + 1 }
         }
         if ($c -eq '\') {
-            if (($i + 1) -ge $n) { throw "TOML: escape incompleto" }
+            $consumed = Get-TomlEscapeConsumed -Text $Text -Index $i
             $e = $Text[$i + 1]
-            if ($e -eq "`r" -or $e -eq "`n") { throw "TOML: continuacao de linha invalida em string basica" }
-            $consumed = 2
             if ($e -ceq '"') { [void]$sb.Append('"') }
             elseif ($e -ceq '\') { [void]$sb.Append('\') }
             elseif ($e -ceq 'b') { [void]$sb.Append([char]8) }
@@ -37,14 +63,10 @@ function Read-TomlBasicString {
             elseif ($e -ceq 'u' -or $e -ceq 'U') {
                 $width = 4
                 if ($e -ceq 'U') { $width = 8 }
-                if (($i + 1 + $width) -ge $n) { throw "TOML: escape unicode incompleto" }
                 $hex = $Text.Substring($i + 2, $width)
-                if ($hex -notmatch '^[0-9A-Fa-f]+$') { throw "TOML: escape unicode invalido" }
-                $code = [int][Convert]::ToInt32($hex, 16)
-                if ($code -gt 0x10FFFF) { throw "TOML: code point invalido" }
+                $code = [int][Convert]::ToUInt32($hex, 16)
                 [void]$sb.Append([char]::ConvertFromUtf32($code))
-                $consumed = 2 + $width
-            } else { throw "TOML: escape invalido" }
+            }
             $i += $consumed
             continue
         }
@@ -195,17 +217,17 @@ function Get-TomlScan {
                 continue
             }
             if ($c -eq '[' -or $c -eq '{') { $depth++ }
-            elseif (($c -eq ']' -or $c -eq '}') -and $depth -gt 0) { $depth-- }
+            elseif ($c -eq ']' -or $c -eq '}') {
+                if ($depth -le 0) { throw "TOML: ']' ou '}' sem abertura correspondente" }
+                $depth--
+            }
             $i++
             $atLineStart = $false
             continue
         }
         if ($state -eq 'basic') {
             if ($c -eq '\') {
-                if (($i + 1) -lt $n -and ($Text[$i + 1] -eq "`r" -or $Text[$i + 1] -eq "`n")) {
-                    throw "TOML: continuacao de linha invalida em string basica"
-                }
-                $i += 2
+                $i += (Get-TomlEscapeConsumed -Text $Text -Index $i)
                 continue
             }
             if ($c -eq '"') { $state = 'code'; $i++; continue }
@@ -221,8 +243,14 @@ function Get-TomlScan {
         }
         if ($state -eq 'mlbasic') {
             if ($c -eq '\') {
-                if (($i + 1) -lt $n -and ($Text[$i + 1] -eq "`r" -or $Text[$i + 1] -eq "`n")) {
-                    if ($Text[$i + 1] -eq "`r" -and ($i + 2) -lt $n -and $Text[$i + 2] -eq "`n") { $i += 3 } else { $i += 2 }
+                # 'Line ending backslash' (TOML 1.0): espacos/tabs entre o '\' e a
+                # quebra de linha fazem parte da continuacao e sao validos; sem
+                # isso, TOML valido era rejeitado e o arquivo preservado a toa.
+                $tail = $i + 1
+                while ($tail -lt $n -and ($Text[$tail] -eq ' ' -or $Text[$tail] -eq "`t")) { $tail++ }
+                if ($tail -lt $n -and ($Text[$tail] -eq "`r" -or $Text[$tail] -eq "`n")) {
+                    $i = $tail + 1
+                    if ($Text[$tail] -eq "`r" -and $i -lt $n -and $Text[$i] -eq "`n") { $i++ }
                     $lineStates.Add($false)
                     while ($i -lt $n -and ($Text[$i] -eq ' ' -or $Text[$i] -eq "`t" -or $Text[$i] -eq "`r" -or $Text[$i] -eq "`n")) {
                         if ($Text[$i] -eq "`r") {
@@ -235,7 +263,7 @@ function Get-TomlScan {
                     }
                     continue
                 }
-                $i += 2
+                $i += (Get-TomlEscapeConsumed -Text $Text -Index $i)
                 continue
             }
             if ($c -eq '"') {
@@ -283,6 +311,7 @@ function Get-TomlScan {
         }
     }
     if ($state -ne 'code') { throw "TOML: string multilinha sem fechamento" }
+    if ($depth -ne 0) { throw "TOML: '[' ou '{' sem fechamento no fim do arquivo" }
     return [pscustomobject]@{ Headers = @($headers); LineIsCode = @($lineStates) }
 }
 
