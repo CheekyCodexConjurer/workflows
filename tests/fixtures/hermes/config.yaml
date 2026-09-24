@@ -1,0 +1,23 @@
+# Fixture realista do config.yaml do Hermes: comentarios, estilo flow, chaves
+# nao relacionadas, uma entrada existente em skills.external_dirs e um servidor
+# MCP pessoal — tudo que o helper nao pode perder nem sobrescrever.
+model:
+  default: "deepseek/deepseek-v4.1-flash"   # modelo primario do fixture
+  provider: commandcode
+
+skills:
+  # Nudge de criacao de skills (valor nao relacionado, deve ser preservado).
+  creation_nudge_interval: 15
+  external_dirs: ['D:\shared\skills']
+
+platform_toolsets:
+  cli: [hermes-cli]
+  telegram: [hermes-telegram]
+
+approvals:
+  mode: smart        # smart | manual | off
+
+mcp_servers:
+  time:
+    command: uvx
+    args: ["mcp-server-time"]
