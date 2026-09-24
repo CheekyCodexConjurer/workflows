@@ -10,10 +10,11 @@
   substituição explícita; nunca troque de modo automaticamente.
 - Preserve mudanças existentes; sem reset, pull, merge, push, publicação ou ação
   destrutiva sem pedido explícito.
-- Delegue apenas com subagentes nativos do aplicativo, quando o modo permitir e
-  houver ganho material; frentes paralelas exigem independência e ausência de
-  conflito de escrita. Sem capacidade nativa, informe a limitação — não
-  substitua por MCP nem simule suporte.
+- Use subagentes nativos livremente quando ajudarem a terminar mais rápido e com
+  qualidade — ler, pesquisar, implementar, testar e revisar. Decida sozinho se,
+  quantos e o quê; sem autorização ou justificativa especial. As permissões vêm
+  do modo ativo (no-write = somente leitura) e dois agentes nunca devem editar
+  os mesmos arquivos sem coordenação.
 - Entrega de código exige validação determinística e revisão independente por um
   revisor não-autor; a checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.

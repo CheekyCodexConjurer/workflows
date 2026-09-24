@@ -17,16 +17,12 @@ never run automatically.
 - The series contains only owned changes: never pre-existing, staged, or
   other-front changes. Block without changing the index on ambiguous overlap,
   secrets, or generated/cache/local/ignored candidates.
-- Register the frozen target (`references/review.md`).
 - An independent review must yield an `APPROVED` verdict with zero blockers on
-  the matching frozen target before the first commit.
-- Commit gate: verify the exact target identity before staging; after staging
-  and immediately before commit, recompute the identity and require equality,
-  verify the staged path set is exactly the approved owned set, and verify
-  every staged blob equals the Git-normalized approved content. Follow-up
+  the integrated diff before the first commit (`references/review.md`).
+- Commit only the approved content: immediately before committing, confirm the
+  staged paths and content still match what the review approved. Follow-up
   fixes are new commits: no amend, reset, rebase, or rewrite; never push.
-- Blocked reviews use the consolidated repair policy in
-  `references/review.md`.
+- Blocked reviews use the repair loop in `references/review.md`.
 
 ## Preflight (`COMMIT`)
 

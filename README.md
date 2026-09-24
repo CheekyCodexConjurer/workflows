@@ -8,6 +8,15 @@ Adaptado do repositório `codex-workflows-prompt-pad` (MIT): o que era útil foi
 extraído e reescrito; o acoplamento com a origem foi removido. Este repositório
 funciona sozinho.
 
+## Subagentes
+
+Use subagentes nativos livremente quando ajudarem a concluir a tarefa mais
+rápido, dividir contexto ou melhorar a qualidade. Use quantos forem úteis, para
+leitura ou escrita, respeitando as permissões do modo ativo. Paralelize
+trabalho independente, evite edições conflitantes e mantenha a comunicação de
+delegação compacta. Não é necessária autorização nem justificativa especial
+para delegar.
+
 ## O que tem dentro
 
 ```text
@@ -21,8 +30,8 @@ funciona sozinho.
     │   ├── agents/openai.yaml    metadados opcionais de UI do Codex App
     │   └── references/
     │       ├── modes.md          notas de operação por modo
-    │       ├── delegation.md     delegação nativa e checklist de andamento
-    │       ├── review.md         validação, alvo congelado, revisão independente, reparo
+    │       ├── delegation.md     guia prático de subagentes e checklist
+    │       ├── review.md         validação, revisão independente, reparo e commit
     │       ├── commit.md         gate de commit e modo COMMIT
     │       └── research.md       RESEARCH.DEEP
     └── evidence-first/
@@ -30,8 +39,8 @@ funciona sozinho.
 ```
 
 Regra de manutenção: `SKILL.md` é a única fonte do contrato; cada referência
-cobre só o que a linha do modo não cobre; o `AGENTS.md` apenas aponta para a
-skill, sem repetir o contrato.
+cobre só o que a linha do modo não cobre; o `AGENTS.md` apenas resume a
+política essencial e aponta para a skill, sem duplicar o contrato.
 
 ## Instalação
 
@@ -86,10 +95,11 @@ repositório.
   substituição explícita; nunca troque de modo automaticamente.
 - Preserve mudanças existentes; sem reset, pull, merge, push, publicação ou ação
   destrutiva sem pedido explícito.
-- Delegue apenas com subagentes nativos do aplicativo, quando o modo permitir e
-  houver ganho material; frentes paralelas exigem independência e ausência de
-  conflito de escrita. Sem capacidade nativa, informe a limitação — não
-  substitua por MCP nem simule suporte.
+- Use subagentes nativos livremente quando ajudarem a terminar mais rápido e com
+  qualidade — ler, pesquisar, implementar, testar e revisar. Decida sozinho se,
+  quantos e o quê; sem autorização ou justificativa especial. As permissões vêm
+  do modo ativo (no-write = somente leitura) e dois agentes nunca devem editar
+  os mesmos arquivos sem coordenação.
 - Entrega de código exige validação determinística e revisão independente por um
   revisor não-autor; a checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
@@ -137,9 +147,9 @@ cada modo) está em `.agents/skills/workflows/SKILL.md`.
 | Metadados de UI | `agents/openai.yaml` (opcional) | ignorado |
 
 Em ambos os apps, a delegação usa somente os subagentes nativos do próprio
-aplicativo. A skill define quando delegar, o escopo permitido, o resultado
-esperado e como revisar; o aplicativo cuida da criação e do ciclo de vida dos
-seus subagentes.
+aplicativo, sem autorização ou justificativa especial: as permissões vêm do
+modo ativo e valem duas proteções — sem trabalho duplicado e sem edições
+conflitantes. O aplicativo cria e gerencia o ciclo de vida dos seus subagentes.
 
 ## Comportamento vs. permissão técnica
 
@@ -154,18 +164,13 @@ real, use as configurações de cada app:
 
 ## Validação
 
-Checagens estáticas feitas na migração: metadados das skills, existência das
-referências citadas, ausência de dependências do projeto antigo e cenários
-documentais de alinhamento, planejamento, implementação, delegação nativa e
-revisão. Descoberta offline confirmada nos dois apps:
-
-- OpenCode: `opencode debug skill` lista `workflows` e `evidence-first` a partir
-  de `.agents/skills/` deste repositório (executado, resultado estável).
-- Codex CLI: `codex debug prompt-input` lista as duas skills com source locator
-  local e inclui este `AGENTS.md` nas instruções (executado).
-
-Não foi executada uma sessão real com modelo (invocação de modo ponta a ponta)
-em nenhum dos apps.
+Checagens executadas: metadados das skills, existência das referências
+citadas, ausência de MCP ou provedor específico, permissões read/write
+limitadas pelo modo, paralelismo de escrita permitido sem conflito, ausência
+de número fixo de agentes e de autorização extra para delegar, revisão
+independente final preservada e links entre arquivos. Descoberta offline
+confirmada nos dois apps (OpenCode `opencode debug skill`; Codex CLI
+`codex debug prompt-input`); nenhuma sessão real com modelo foi executada.
 
 ## Limitações
 
