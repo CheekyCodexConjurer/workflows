@@ -7,8 +7,8 @@ unrelated worktree into one commit.
 ## Delivery commit gate
 
 Write modes (`DELIVER`, `BUG.FIX`, `DEBUG`) and manual `R.A.F.V` close with a
-validated, reviewed, scoped local commit series; never push. `R.A.F.V` is an explicitly requested separate mode,
-never run automatically.
+validated, reviewed, scoped local commit series; never push. `R.A.F.V` is an
+explicitly requested separate mode, never run automatically.
 
 - Record the baseline (status, staged and unstaged diffs, untracked files,
   merge/rebase state, branch, remotes, upstream) and the claim map/path
@@ -23,42 +23,112 @@ never run automatically.
   fixes are new commits: no amend, reset, rebase, or rewrite; never push.
 - Blocked reviews use the repair loop in `references/review.md`.
 
-## Preflight (`COMMIT`)
+## COMMIT
 
-`COMMIT` covers pre-existing or exceptional dirty worktrees and remains
-git-only: it never alters `.gitignore` and never touches anything outside the
-Git index.
+Git-only. `COMMIT` organizes the worktree into logical local commits and never
+discards work. It stays on Git inspection, semantic diff understanding,
+staging, and well-formed commits — no scripts, ledger, or metadata
+infrastructure.
 
-- Inspect status, staged diff, unstaged diff, untracked files, merge/rebase
-  state, current branch, remotes, and upstream before staging.
-- Classify all staged, unstaged, and untracked candidate paths and content.
-  Block without changing the index when a candidate looks secret, generated,
-  cache, or local, reporting the candidate path, category, and suggested rule.
-- Keep simple commits local. When classification has independent material
-  fronts, use a delegated read-only front before changing the index.
-- Preserve existing staged content as an explicit first unit in `COMMIT`;
-  never unstage or repartition it automatically. Write-mode delivery never
-  carries pre-existing staged content into its commit series.
+- With prior task context, the scope is that task's changes: commit them in
+  logical units and preserve unrelated pre-existing or staged changes.
+- Called isolated (`$workflows mode=COMMIT` with no prior task), the explicit
+  call is authorization to organize the entire worktree — staged, unstaged,
+  and untracked — without asking for a second confirmation. Reconstruct the
+  probable intent from diffs, imports, dependencies, tests, filenames,
+  documentation, related changes, and Git history; never invent intent when
+  the signals are insufficient.
 
-## Commit map
+A messy worktree is evidence, not garbage: it may come from another agent that
+implemented correctly and forgot to commit. Truly ambiguous changes are
+preserved and reported as pending, never discarded.
 
-Build an ordered `commit-map` before the first commit. Each unit has
-`{purpose, files/hunks, dependencies, title, context, validation, operator}`.
-Keep directly coupled implementation, tests, documentation, configuration, and
-ignore rules together. Split hunks only when they are independently
-understandable and reversible.
+### Logical units
 
-## Message and validation
+Split by intent, never by file and never by a fixed count. Each commit is a
+cohesive change with a clear intention that makes sense, reads, and (when
+reasonable) reverts on its own. Typical units: feature, bug fix, structural
+refactor, tests, documentation, configuration, `.gitignore`, artifact cleanup,
+migration, tooling. Keep code and tests together when they are one logical
+unit, split a file's hunks only when each part stands alone, and never join
+unrelated changes just to reduce the count. The question is always: do these
+changes belong to the same intention?
+
+### Flow
+
+```text
+INSPECT -> CLASSIFY -> ORGANIZE -> BUILD COMMIT MAP -> STAGE ONE LOGICAL UNIT
+-> VERIFY STAGED DIFF -> COMMIT WITH TITLE + BODY -> REPEAT -> FINAL STATUS
+```
+
+Build an internal commit map before the first commit: an ordered list of
+`{purpose, files/hunks, dependencies, title, body}`. It is internal guidance,
+not an approval gate.
+
+### Existing staging
+
+Staged content is not absolute authority. In an isolated `COMMIT`, reorganize
+staging as needed to build the logical units, as long as no content is lost,
+nothing is discarded, and everything stays traceable. With prior task context,
+preserve staged content that is clearly outside the task scope.
+
+### `.gitignore`
+
+In an isolated `COMMIT`, `.gitignore` may be updated only for clearly
+non-versionable files: caches, builds, logs, temporary files, local IDE files,
+generated artifacts, local runtime, and known transient files. Never add
+something just because it is inconvenient or unknown, and never hide code,
+important configuration, potentially needed files, unknown data, migrations,
+or files with legitimate changes. Never commit secrets or credentials and
+never hide them without analysis: block that unit and report it.
+
+### Safety
+
+`COMMIT` never runs reset, rebase, pull, merge, push, force-push, `git clean`,
+destructive checkout, amend of previous commits, or any action that discards
+changes or overwrites history. Never lose work to leave the tree clean:
+preserve everything that may be legitimate work.
+
+### Author
+
+Use the Git identity configured in the repository or environment
+(`git config user.name`, `git config user.email`). Never invent a name or
+email and never override `--author`. If no valid identity is configured, block
+before creating commits and report what is missing; never change the global
+Git configuration automatically. Do not add `Co-authored-by` for agents by
+default.
+
+### Message
 
 ```text
 type(scope): imperative summary
 
-Context: factual behavior and reason.
-Validation: checks run and result.
-Operator: <agent/app>
+What changed and why, in 1-4 lines. Include behavior, risk, or migration
+notes when they matter.
 ```
 
-Before each commit, verify the staged patch is clean and run unit-targeted
-validation. Run integrated validation after the series. Follow-up fixes are
-new commits; never amend, reset, rebase, force-push, or push without explicit
-authorization.
+Titles are short, specific, and intent-oriented, preferably Conventional
+Commits (`feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `build`, `ci`,
+`perf`) when that improves clarity, around 50-72 characters when possible.
+Never vague titles like "update files", "changes", or "misc", and never
+restate the title in the body.
+
+### Validation and close
+
+Before each commit: confirm the staged files and staged diff, that they belong
+to the same logical unit, that there are no secrets or accidental junk, and
+that the commit is not capturing unwanted external changes. Run quick,
+relevant tests when available; do not run giant suites just to organize
+commits. After the series, verify the final status and report the compact
+summary:
+
+```text
+4 commits created
+1. feat: simplify workflow modes (5 files)
+2. docs: update workflow documentation (3 files)
+3. chore: ignore local runtime artifacts (1 file)
+Worktree clean. Not pushed.
+```
+
+If the worktree cannot be fully clean because of ambiguous or blocked changes,
+report exactly what remained and why. Never push.

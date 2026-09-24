@@ -36,7 +36,7 @@ para delegar.
     │       ├── size.md           política de tamanho e modularidade
     │       ├── delegation.md     guia prático de subagentes e checklist
     │       ├── review.md         validação, revisão independente, reparo e commit
-    │       ├── commit.md         gate de commit e modo COMMIT
+    │       ├── commit.md         gate de commit e organização do COMMIT
     │       └── research.md       RESEARCH.DEEP
     └── evidence-first/
         └── SKILL.md              verificação de fatos antes de afirmar ou agir
@@ -122,7 +122,7 @@ $workflows mode=PLAN              planejamento automático
 $workflows mode=RESEARCH.DEEP     pesquisa profunda
 $workflows mode=DELIVER           entrega completa ponta a ponta
 $workflows mode=REVIEW            revisão sem escrita
-$workflows mode=COMMIT            organização Git e commit
+$workflows mode=COMMIT            organiza a worktree em commits locais
 $workflows mode=BUG.INV           investigação de bug sem edição
 $workflows mode=BUG.FIX           correção de bug + regressão
 $workflows mode=DEBUG             investigação + correção
@@ -139,6 +139,9 @@ $workflows mode=R.A.F.V           reparo manual + revalidação
   fases. Termina em commit local, nunca em push.
 - `REVIEW` cobre revisão de código e auditoria de qualidade (dívida e
   estrutura), sempre sem editar.
+- `COMMIT` organiza a worktree em commits locais: depois de uma tarefa, o
+  escopo é o trabalho dela; chamado isolado, organiza a worktree inteira.
+  Nunca faz push.
 - `ALINHAMENTO` é o estado implícito quando nenhum modo está ativo.
 
 A matriz completa (permissão e gate de conclusão de cada modo) está em

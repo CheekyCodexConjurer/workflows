@@ -122,17 +122,18 @@ notes are in `references/modes.md`.
 | `RESEARCH.DEEP` | no-write | research fronts joined with sourced evidence |
 | `DELIVER` | write | change implemented, tested, reviewed, and committed locally; never push |
 | `REVIEW` | no-write | proven findings |
-| `COMMIT` | git-only | commit evidence complete; never push |
+| `COMMIT` | git-only | worktree organized into logical local commits; never push |
 | `BUG.INV` | no-write | evidence-backed cause or hypotheses and the next action |
 | `BUG.FIX` | write | regression check passes; local commit series; never push |
 | `DEBUG` | write | functional gate, then clean gate; local commit series; never push |
 | `R.A.F.V` | write | repair batch revalidated; local commit series; never push |
 
-No-edit rows never change files. `COMMIT` touches only the Git index, never
-pushes, and is reserved for pre-existing or exceptional dirty worktrees.
-`DELIVER` is the only general implementation mode and closes with a validated,
-reviewed, scoped local commit series; never push. No reset, pull, merge, push,
-publication, or destructive action without an explicit request.
+No-write rows never change files. `COMMIT` organizes the worktree into logical
+local commits — a prior task's scope when one exists, the whole worktree when
+called isolated — and never pushes. `DELIVER` is the only general
+implementation mode and closes with a validated, reviewed, scoped local commit
+series; never push. No reset, pull, merge, push, publication, or destructive
+action without an explicit request.
 
 ## Delivery gate (write modes)
 
@@ -188,5 +189,5 @@ Open only when the mode or a gate requires it:
 - `references/size.md` — file-size and modularity policy for touched code
 - `references/delegation.md` — practical subagent guidance and the progress checklist
 - `references/review.md` — validation, independent review, repair loop, and commit gate
-- `references/commit.md` — delivery commit gate, `COMMIT` preflight, commit map, and message template
+- `references/commit.md` — delivery commit gate and `COMMIT` worktree organization, commit map, messages, and safety
 - `references/research.md` — `RESEARCH.DEEP` source ledger and output

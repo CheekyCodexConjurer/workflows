@@ -43,10 +43,11 @@ findings; size alone never blocks (`references/size.md`).
 
 ## COMMIT
 
-Git-only. Classify staged, unstaged, and untracked candidates; organize safe
-commits; preserve existing changes; block secrets, cache, or local files
-without changing the index; never alter `.gitignore`; never push. See
-`references/commit.md`.
+Git-only. Organizes the worktree into logical local commits: a prior task's
+scope when context exists, the whole worktree when called isolated (staged
+content may be reorganized there, and `.gitignore` may be updated for clearly
+non-versionable files). Block secrets instead of hiding them; preserve
+ambiguous work and report it as pending; never push. See `references/commit.md`.
 
 ## BUG.INV
 
