@@ -1,0 +1,54 @@
+#!/bin/sh
+# workflows: post-commit delivery sync (template).
+#
+# Installed by scripts/install-git-hooks.ps1 into <repo>/.git/hooks/post-commit.
+# Runs scripts/sync-delivery.ps1 in the background: the commit never waits for
+# the sync and never fails because of it. Logs (one file per run) go to
+# .local/sync/ inside the repository, which .gitignore already ignores.
+#
+# Always passes -SkipAhk: a git hook is not an interactive session, and the
+# Prompt Pad reload restarts a UI process (run scripts/sync-delivery.ps1 or
+# ahk/reload-prompt-pad.ps1 explicitly when you want that). The hook itself
+# never prompts and always exits 0.
+#
+# $WORKFLOWS_SYNC_ARGS may carry extra arguments for the sync (kept for
+# isolated local/CI runs, e.g. temporary -DistributionRoot/-CodexRoot/
+# -BackupRoot). Paths with spaces are not supported there; do not pass
+# -SkipAhk again (the hook already does).
+
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+SYNC_SCRIPT="$REPO_ROOT/scripts/sync-delivery.ps1"
+[ -f "$SYNC_SCRIPT" ] || exit 0
+command -v powershell.exe >/dev/null 2>&1 || exit 0
+
+LOG_DIR="$REPO_ROOT/.local/sync"
+mkdir -p "$LOG_DIR" 2>/dev/null
+LOG_FILE="$LOG_DIR/$(date +%Y%m%d-%H%M%S)-$$.log"
+LOCK_DIR="$LOG_DIR/.lock"
+
+# Best-effort lock: concurrent commits must not run two syncs over the same
+# distribution. A lock older than 10 minutes is considered stale.
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    if [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+        rmdir "$LOCK_DIR" 2>/dev/null
+        mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+    else
+        echo "[$(date +%Y-%m-%dT%H:%M:%S)] sync skipped: previous run still active" >> "$LOG_DIR/skipped.log"
+        exit 0
+    fi
+fi
+
+(
+    EXTRA_ARGS="${WORKFLOWS_SYNC_ARGS:-}"
+    echo "[$(date +%Y-%m-%dT%H:%M:%S)] post-commit sync start (repo $REPO_ROOT)"
+    if [ -n "$EXTRA_ARGS" ]; then
+        eval "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"\$SYNC_SCRIPT\" -SkipAhk $EXTRA_ARGS"
+    else
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$SYNC_SCRIPT" -SkipAhk
+    fi
+    SYNC_STATUS=$?
+    echo "[$(date +%Y-%m-%dT%H:%M:%S)] post-commit sync end (exit $SYNC_STATUS)"
+    rmdir "$LOCK_DIR" 2>/dev/null
+) >> "$LOG_FILE" 2>&1 &
+
+exit 0
