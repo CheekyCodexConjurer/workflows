@@ -4,7 +4,9 @@
 
 ; Workflows PromptPad
 ; Injeta o comando do modo no prompt ativo.
-; Ctrl+CapsLock+V anexa o texto do clipboard como .md de .local/prompts/.
+; Ctrl+CapsLock+V salva o texto do clipboard como .md em .local/prompts/ e tenta
+; colar o arquivo como FileDrop na janela de destino; se o foco mudar a colagem e
+; cancelada (sem roubar foco) e o status reporta apenas o que aconteceu.
 ; A lista de modos reflete .agents/skills/workflows/SKILL.md (fonte de verdade).
 ; Limites: sem backend, sem daemon, sem contagem fixa de agentes, sem hooks.
 
@@ -74,7 +76,14 @@ AttachClipboardPrompt() {
     result := PromptAttachment_Attach(A_ScriptDir . "\..\.local\prompts")
     switch result.status {
         case "ok":
-            message := "Prompt anexado`n" . result.fileName
+            message := "Prompt salvo; colagem enviada"
+            if result.HasProp("fileName")
+                message .= "`n" . result.fileName
+            if result.HasProp("warning")
+                message .= "`n" . result.warning
+            ShowStatus message
+        case "focus_changed":
+            message := "Prompt salvo; colagem cancelada"
             if result.HasProp("warning")
                 message .= "`n" . result.warning
             ShowStatus message
@@ -82,7 +91,15 @@ AttachClipboardPrompt() {
             ShowStatus "Clipboard não contém texto"
         case "busy":
             ShowStatus "Prompt attachment em andamento"
+        case "error":
+            if result.HasProp("filePath")
+                message := "Prompt salvo; falha na colagem"
+            else
+                message := "Falha ao salvar prompt"
+            if result.HasProp("warning")
+                message .= "`n" . result.warning
+            ShowStatus message
         default:
-            ShowStatus "Falha ao anexar prompt"
+            ShowStatus "Falha ao salvar prompt"
     }
 }

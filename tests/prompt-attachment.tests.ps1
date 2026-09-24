@@ -76,6 +76,17 @@ Assert-TextContains -Text $pad -Fragment 'CapsLock up::ToggleCapsLock()' -Messag
 Assert-TextContains -Text $pad -Fragment 'SetCapsLockState GetKeyState("CapsLock", "T") ? "Off" : "On"' -Message 'pad alterna o CapsLock explicitamente fora do combo'
 Assert-True (-not $pad.Contains('E:\Repositories\workflows')) 'pad sem caminho absoluto hardcoded'
 
+Assert-TextContains -Text $pad -Fragment 'case "focus_changed":' -Message 'pad trata o status focus_changed'
+Assert-TextContains -Text $pad -Fragment 'Prompt salvo; colagem enviada' -Message 'pad reporta sucesso como colagem enviada'
+Assert-TextContains -Text $pad -Fragment 'Prompt salvo; colagem cancelada' -Message 'pad reporta o cancelamento por foco honestamente'
+Assert-TextContains -Text $pad -Fragment 'Prompt salvo; falha na colagem' -Message 'pad reporta erro de colagem com o arquivo salvo'
+Assert-TextContains -Text $pad -Fragment 'Falha ao salvar prompt' -Message 'pad reporta erro sem arquivo salvo'
+Assert-TextContains -Text $pad -Fragment 'result.HasProp("filePath")' -Message 'pad decide a mensagem de erro pelo filePath retornado'
+$padWarningBranches = ([regex]::Matches($pad, 'result\.HasProp\("warning"\)')).Count
+Assert-True ($padWarningBranches -ge 3) 'pad anexa o aviso de clipboard em todos os ramos (ok/foco/erro)'
+Assert-True ($pad -notmatch '(?i)anexad') 'pad nunca afirma que o prompt foi anexado'
+Assert-True ($pad -notmatch '(?i)anexar') 'pad nao fala em anexar (o app pode ignorar o FileDrop)'
+
 Assert-TextContains -Text $lib -Fragment 'PromptAttachment_Attach' -Message 'lib expoe o orquestrador'
 Assert-TextContains -Text $lib -Fragment 'ClipboardAll()' -Message 'lib salva o clipboard completo'
 Assert-TextContains -Text $lib -Fragment 'A_Clipboard := saved' -Message 'lib restaura o clipboard completo'
@@ -86,6 +97,14 @@ Assert-TextContains -Text $lib -Fragment 'Critical "On"' -Message 'lib protege a
 Assert-True ($lib -notmatch '(?i)sqlite') 'lib sem banco'
 Assert-True ($lib -notmatch '(?i)\.json') 'lib sem metadata json'
 Assert-True (-not $lib.Contains('E:\Repositories')) 'lib sem caminho absoluto hardcoded'
+
+Assert-TextContains -Text $lib -Fragment 'PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0)' -Message 'lib expoe delay e janela de destino na assinatura'
+Assert-TextContains -Text $lib -Fragment 'WinExist("A")' -Message 'lib captura a janela ativa como destino padrao'
+Assert-TextContains -Text $lib -Fragment 'WinActive("ahk_id " targetHwnd)' -Message 'lib confirma o foco antes de colar'
+Assert-True (-not $lib.Contains('WinActivate')) 'lib nunca rouba foco (sem WinActivate)'
+Assert-TextContains -Text $lib -Fragment 'focus_changed' -Message 'lib retorna focus_changed sem colar'
+Assert-TextContains -Text $lib -Fragment 'GetClipboardSequenceNumber' -Message 'lib decide a restauracao pela sequencia do clipboard'
+Assert-TextContains -Text $lib -Fragment 'nao impede outros aplicativos' -Message 'lib documenta que Critical protege apenas as threads do script'
 
 Assert-TextContains -Text $readme -Fragment 'Ctrl + CapsLock + V' -Message 'README documenta o atalho'
 Assert-TextContains -Text $readme -Fragment '.local/prompts/' -Message 'README documenta o local dos prompts'
@@ -119,14 +138,18 @@ Assert-Equal 0 $harnessRun.ExitCode ("harness termina com codigo 0 ({0})" -f ($h
 Assert-FileExists -Path $harnessResults -Message 'harness produziu o arquivo de resultados'
 
 $harness = Read-CheckResults -Path $harnessResults
-Assert-True ($harness.Checks.Count -ge 45) ("harness executou a matriz completa ({0} checks)" -f $harness.Checks.Count)
+Assert-True ($harness.Checks.Count -ge 60) ("harness executou a matriz completa ({0} checks)" -f $harness.Checks.Count)
 Assert-AllChecksPass -Checks $harness.Checks -Context 'harness'
 
 foreach ($name in @(
     'basic_file_created', 'basic_drop_path', 'basic_clipboard_restored', 'basic_file_persists',
     'unicode_status', 'crlf_status', 'lf_status', 'unique_distinct', 'nested_dir',
     'notext_hdrop_no_paste', 'notext_empty_status', 'rich_custom_restored',
-    'fail_clipboard_kept', 'reentry_files', 'user_clipboard_restored'
+    'fail_clipboard_kept', 'reentry_files', 'user_clipboard_restored',
+    'focus_wrong_status', 'focus_wrong_no_paste', 'focus_wrong_file_kept',
+    'focus_wrong_clipboard_text', 'focus_wrong_no_drop',
+    'focus_bogus_status', 'focus_bogus_no_paste', 'focus_bogus_clipboard_kept',
+    'explicit_target_status', 'explicit_target_paste', 'explicit_target_drop', 'explicit_target_clipboard'
 )) {
     Assert-True ($harness.Checks.ContainsKey($name)) ("harness inclui o check {0}" -f $name)
 }
@@ -166,6 +189,12 @@ foreach ($case in @('basic', 'unicode', 'crlf', 'lf')) {
 
 Write-Host '== prompt_attachment_driver =='
 
+$driverSource = Get-Content -LiteralPath $driverPath -Raw -Encoding UTF8
+Assert-TextContains -Text $driverSource -Fragment 'SetScrollLockState "Off"' -Message 'driver normaliza o ScrollLock antes do fluxo off'
+Assert-TextContains -Text $driverSource -Fragment 'SetScrollLockState scrollOriginal' -Message 'driver restaura o ScrollLock original'
+Assert-TextContains -Text $driverSource -Fragment 'SetCapsLockState capsOriginal' -Message 'driver restaura o CapsLock original'
+Assert-TextContains -Text $driverSource -Fragment 'RunExternalUpdateFlow()' -Message 'driver inclui o cenario de atualizacao externa do clipboard'
+
 $padProcs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'AutoHotkey%'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($padPath.ToLowerInvariant()) })
 if ($padProcs.Count -eq 0) {
@@ -182,7 +211,8 @@ else {
     foreach ($name in @(
         'off_file_created', 'off_drop_path', 'off_clipboard_restored', 'off_caps_unchanged',
         'on_file_created', 'on_drop_path', 'on_clipboard_restored', 'on_caps_unchanged',
-        'capslock_alone_toggles'
+        'capslock_alone_toggles',
+        'external_drop_seen', 'external_file_kept', 'external_file_content', 'external_clipboard_preserved'
     )) {
         Assert-True ($driver.Checks.ContainsKey($name)) ("driver inclui o check {0}" -f $name)
     }

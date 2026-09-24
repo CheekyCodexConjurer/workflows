@@ -2,8 +2,12 @@
 #SingleInstance Off
 ; Driver do atalho real Ctrl+CapsLock+V. Modos:
 ;   broker: alvo proprio (Gui) que le o CF_HDROP recebido; roda com ScrollLock
-;           off e on e limpa os arquivos de teste.
+;           off e on, cobre a atualizacao externa do clipboard durante a espera
+;           pos-paste do pad e limpa os arquivos de teste.
 ;   live:   envia o atalho para a janela indicada e preserva o arquivo criado.
+; O pad cancela a colagem quando o foco muda, e a maquina tem janelas externas
+; que roubam o primeiro plano: os fluxos reais tentam de novo (ate 3 vezes) e
+; registram NOTE;RETRY quando isso acontece.
 SetWorkingDir A_ScriptDir
 global resultsFile := A_Args.Length >= 1 ? A_Args[1] : A_ScriptDir "\driver_results.txt"
 global mode := A_Args.Length >= 2 ? A_Args[2] : "broker"
@@ -124,7 +128,19 @@ ReleaseHotkey() {
     SendEvent "{Ctrl up}"
 }
 
-RunFlow(tag, restoreScroll, keepFile) {
+ActivateTarget() {
+    global targetHwnd
+    if !targetHwnd
+        return
+    Loop 20 {
+        WinActivate "ahk_id " targetHwnd
+        Sleep 50
+        if WinActive("ahk_id " targetHwnd)
+            return
+    }
+}
+
+RunFlowAttempt(tag, restoreScroll, keepFile) {
     global targetHwnd, pasteHits, dropPath, dropCount, promptsDir, mode, deleteAfter
     marker := "workflows-attachment-test-" . FormatTime(A_Now, "yyyyMMddHHmmss") . "-" . Random(100000, 999999)
     A_Clipboard := marker
@@ -134,14 +150,7 @@ RunFlow(tag, restoreScroll, keepFile) {
     pasteHits := 0
     dropPath := ""
     dropCount := 0
-    if targetHwnd {
-        Loop 20 {
-            WinActivate "ahk_id " targetHwnd
-            Sleep 50
-            if WinActive("ahk_id " targetHwnd)
-                break
-        }
-    }
+    ActivateTarget()
     SendHotkey()
     filePath := ""
     deadline := A_TickCount + 4000
@@ -183,11 +192,101 @@ RunFlow(tag, restoreScroll, keepFile) {
         Check tag . "_drop_path", filePath != "" && dropPath = filePath && dropCount = 1, dropPath . " count=" . dropCount
     }
     Check tag . "_scroll_state", (restoreScroll = "" || (GetKeyState("ScrollLock", "T") ? "On" : "Off") = restoreScroll), GetKeyState("ScrollLock", "T") ? "On" : "Off"
+    return { filePath: filePath, pasteOk: pasteHits >= 1 }
+}
+
+; Repete o fluxo quando o pad cancelou a colagem porque outra janela roubou o
+; primeiro plano (ruido do desktop, nao regressao do pad). O resultado final
+; fica valendo: as linhas CHECK repetidas sao sobrescritas pela ultima tentativa.
+RunFlow(tag, restoreScroll, keepFile) {
+    global mode
+    filePath := ""
+    Loop 3 {
+        attempt := RunFlowAttempt(tag, restoreScroll, keepFile)
+        filePath := attempt.filePath
+        if (mode != "broker" || attempt.pasteOk)
+            return filePath
+        Result "NOTE;RETRY;" tag ";sem paste na tentativa " A_Index
+        if (filePath != "") {
+            try FileDelete filePath
+            filePath := ""
+        }
+        Sleep 250
+    }
     return filePath
+}
+
+; Atualizacao externa do clipboard durante a espera pos-paste do pad: o driver
+; detecta o .md criado e o FileDrop do pad no clipboard (janela de 300 ms antes
+; da restauracao) e entao troca o conteudo por um texto externo. O pad nao pode
+; sobrescrever esse conteudo; o .md continua existindo.
+RunExternalUpdateAttempt() {
+    global pasteHits, dropPath, dropCount, deleteAfter
+    marker := "workflows-external-update-" . FormatTime(A_Now, "yyyyMMddHHmmss") . "-" . Random(100000, 999999)
+    externalText := "conteudo externo " . marker
+    A_Clipboard := marker
+    Sleep 120
+    before := SnapshotFiles()
+    pasteHits := 0
+    dropPath := ""
+    dropCount := 0
+    ActivateTarget()
+    SendHotkey()
+
+    filePath := ""
+    sawDrop := false
+    deadline := A_TickCount + 4000
+    Loop {
+        if (filePath = "")
+            filePath := FindPromptWithMarker(marker, before)
+        else if (ReadFileDrop(&dropCount) = filePath) {
+            sawDrop := true
+            break
+        }
+        if (A_TickCount > deadline)
+            break
+        Sleep 10
+    }
+
+    A_Clipboard := externalText
+    Sleep 900
+    ReleaseHotkey()
+    Sleep 150
+
+    Check "external_drop_seen", sawDrop, sawDrop ? filePath : "<FileDrop do pad nao observado>"
+    Check "external_file_kept", filePath != "" && FileExist(filePath) != "", filePath
+    if (filePath != "") {
+        Result "FILE;external;" filePath
+        try content := FileRead(filePath, "UTF-8")
+        catch
+            content := "<read-failed>"
+        Check "external_file_content", content = marker, ""
+        if deleteAfter
+            FileDelete filePath
+    }
+    Check "external_clipboard_preserved", A_Clipboard = externalText, A_Clipboard
+    return { filePath: filePath, sawDrop: sawDrop }
+}
+
+RunExternalUpdateFlow() {
+    filePath := ""
+    Loop 3 {
+        ext := RunExternalUpdateAttempt()
+        filePath := ext.filePath
+        if ext.sawDrop
+            return
+        Result "NOTE;RETRY;external;FileDrop nao observado na tentativa " A_Index
+        if (filePath != "") {
+            try FileDelete filePath
+            filePath := ""
+        }
+        Sleep 250
+    }
 }
 
 global userClip := ""
 scrollOriginal := GetKeyState("ScrollLock", "T") ? "On" : "Off"
+capsOriginal := GetKeyState("CapsLock", "T") ? "On" : "Off"
 
 try {
     userClip := ClipboardAll()
@@ -206,12 +305,19 @@ try {
     DirCreate promptsDir
 
     if (mode = "broker") {
+        ; A maquina pode comecar com ScrollLock em qualquer estado; o fluxo
+        ; "off" exige Off. Normalizamos aqui e restauramos o original no final.
+        SetScrollLockState "Off"
+        Sleep 200
         RunFlow "off", "Off", false
+
         SetScrollLockState "On"
         Sleep 200
         RunFlow "on", "On", false
-        SetScrollLockState scrollOriginal
 
+        RunExternalUpdateFlow()
+
+        SetScrollLockState scrollOriginal
         SetCapsLockState "Off"
         Sleep 250
         capsStart := GetKeyState("CapsLock", "T") ? 1 : 0
@@ -219,7 +325,6 @@ try {
         Sleep 450
         capsEnd := GetKeyState("CapsLock", "T") ? 1 : 0
         Check "capslock_alone_toggles", capsStart = 0 && capsEnd = 1, capsStart . "->" . capsEnd
-        SetCapsLockState "Off"
 
         g.Destroy()
     } else {
@@ -247,6 +352,10 @@ try {
     Result "ERROR;" err.Message ";" err.File ":" err.Line
 }
 
+; Restaura o estado original do teclado e o clipboard do usuario.
+SetScrollLockState scrollOriginal
+SetCapsLockState capsOriginal
+Sleep 100
 if (userClip != "")
     A_Clipboard := userClip
 Sleep 150

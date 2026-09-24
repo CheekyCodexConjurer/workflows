@@ -1,44 +1,89 @@
 ; PromptAttachment: transforma o texto atual do clipboard em um .md local e o
-; entrega como FileDrop (CF_HDROP) para a janela ativa, restaurando o clipboard
-; original. Os arquivos ficam em .local/prompts/; sem banco, index ou metadata.
+; entrega como FileDrop (CF_HDROP) para a janela de destino capturada no inicio.
+; O clipboard original so volta quando a sequencia do clipboard prova que o
+; conteudo atual ainda e o nosso; alteracoes externas sao preservadas. Sem
+; ativar janelas: se o foco mudar antes do paste, nada e colado e o arquivo fica.
+; Os arquivos ficam em .local/prompts/; sem banco, index ou metadata.
 
-PromptAttachment_Attach(promptsDir, restoreDelayMs := 300) {
+PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0) {
     static busy := false
     if busy
         return { status: "busy" }
     busy := true
+    ; Critical "On" serializa apenas as threads deste script (protecao de
+    ; reentrada); nao impede outros aplicativos de alterar o clipboard: a
+    ; propriedade do conteudo e verificada por GetClipboardSequenceNumber.
     Critical "On"
     saved := ""
+    filePath := ""
+    seqBeforeSet := 0
+    seqAfterSet := 0
     try {
+        if !targetHwnd
+            targetHwnd := WinExist("A")
         text := PromptAttachment_ClipboardText()
         if (text = "")
             return { status: "notext" }
         saved := ClipboardAll()
+        seqBeforeSet := DllCall("GetClipboardSequenceNumber", "UInt")
         filePath := PromptAttachment_SaveText(text, promptsDir)
-        PromptAttachment_SetClipboardFileDrop(filePath)
-        Send "^v"
-        Sleep restoreDelayMs
-        restored := true
+        if (!targetHwnd || !WinActive("ahk_id " targetHwnd)) {
+            result := { status: "focus_changed", filePath: filePath, fileName: PromptAttachment_FileName(filePath) }
+            PromptAttachment_NoteRestore(result, PromptAttachment_RestoreClipboard(saved, seqBeforeSet, 0))
+            return result
+        }
         try
-            A_Clipboard := saved
-        catch
-            restored := false
-        if !restored
-            return { status: "ok", filePath: filePath, fileName: PromptAttachment_FileName(filePath), warning: "Clipboard original nao restaurado" }
-        saved := ""
-        return { status: "ok", filePath: filePath, fileName: PromptAttachment_FileName(filePath) }
+            PromptAttachment_SetClipboardFileDrop(filePath)
+        finally
+            seqAfterSet := DllCall("GetClipboardSequenceNumber", "UInt")
+        Send "^v"
+        Sleep delayMs
+        result := { status: "ok", filePath: filePath, fileName: PromptAttachment_FileName(filePath) }
+        PromptAttachment_NoteRestore(result, PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqAfterSet))
+        return result
     }
     catch as err {
-        if (saved != "") {
-            try
-                A_Clipboard := saved
+        result := { status: "error", error: err.Message }
+        if (filePath != "") {
+            result.filePath := filePath
+            result.fileName := PromptAttachment_FileName(filePath)
         }
-        return { status: "error", error: err.Message }
+        PromptAttachment_NoteRestore(result, PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqAfterSet))
+        return result
     }
     finally {
         busy := false
         Critical "Off"
     }
+}
+
+; Restaura o clipboard salvo apenas quando a sequencia prova que o conteudo
+; atual ainda e o nosso (seqAfterSet) ou que nada mudou desde o backup quando
+; nunca setamos (seqBeforeSet). Retorna "restored", "skipped" (um aplicativo
+; externo assumiu o clipboard e ele foi preservado) ou "failed".
+PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqAfterSet) {
+    if (saved = "")
+        return "skipped"
+    current := DllCall("GetClipboardSequenceNumber", "UInt")
+    if (seqAfterSet != 0) {
+        if (current != seqAfterSet)
+            return "skipped"
+    } else if (seqBeforeSet != 0 && current != seqBeforeSet) {
+        return "skipped"
+    }
+    try {
+        A_Clipboard := saved
+        return "restored"
+    }
+    return "failed"
+}
+
+PromptAttachment_NoteRestore(result, restore) {
+    if (restore = "skipped")
+        result.warning := "Clipboard alterado por outro aplicativo; original nao restaurado"
+    else if (restore = "failed")
+        result.warning := "Clipboard original nao restaurado"
+    return result
 }
 
 PromptAttachment_ClipboardText() {

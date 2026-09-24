@@ -300,6 +300,59 @@ Check "reentry_files", CountFiles(promptsDir) - before = expected, CountFiles(pr
 Check "reentry_distinct", reentryStatus != "ok" || (reentryPath != "" && reentryPath != r.filePath), reentryPath
 Check "reentry_clipboard", A_Clipboard = "reentrada", A_Clipboard
 
+; --- focus changed: explicit target that is not the active window -> no paste ---
+other := Gui("+AlwaysOnTop")
+other.Move(420, 220)
+other.Show("w220 h60 NoActivate")
+wrongHwnd := other.Hwnd
+focusText := "foco mudou"
+A_Clipboard := focusText
+Sleep 100
+before := CountFiles(promptsDir)
+pasteHits := 0
+dropPath := ""
+dropCount := 0
+FocusTarget()
+r := PromptAttachment_Attach(promptsDir, 120, wrongHwnd)
+Check "focus_wrong_status", r.status = "focus_changed", r.status
+Check "focus_wrong_no_paste", pasteHits = 0, pasteHits
+Check "focus_wrong_file_kept", r.HasProp("filePath") && FileExist(r.filePath) != "", r.HasProp("filePath") ? r.filePath : "<sem filePath>"
+Check "focus_wrong_file_created", CountFiles(promptsDir) - before = 1, CountFiles(promptsDir)
+Check "focus_wrong_clipboard_text", A_Clipboard = focusText, A_Clipboard
+focusDropCount := 0
+ReadFileDrop(&focusDropCount)
+Check "focus_wrong_no_drop", focusDropCount = 0, focusDropCount
+other.Destroy()
+
+; --- focus changed: bogus hwnd -> no paste, file kept, clipboard intact ---
+A_Clipboard := focusText
+Sleep 100
+before := CountFiles(promptsDir)
+pasteHits := 0
+dropPath := ""
+dropCount := 0
+FocusTarget()
+r := PromptAttachment_Attach(promptsDir, 120, 123456789)
+Check "focus_bogus_status", r.status = "focus_changed", r.status
+Check "focus_bogus_no_paste", pasteHits = 0, pasteHits
+Check "focus_bogus_file_kept", r.HasProp("filePath") && FileExist(r.filePath) != "", r.HasProp("filePath") ? r.filePath : "<sem filePath>"
+Check "focus_bogus_clipboard_kept", A_Clipboard = focusText, A_Clipboard
+
+; --- explicit target hwnd (the active window) -> paste delivered ---
+explicitText := "alvo explicito"
+A_Clipboard := explicitText
+Sleep 100
+pasteHits := 0
+dropPath := ""
+dropCount := 0
+FocusTarget()
+r := PromptAttachment_Attach(promptsDir, 300, targetHwnd)
+Check "explicit_target_status", r.status = "ok", r.status
+Check "explicit_target_paste", pasteHits >= 1, pasteHits
+Check "explicit_target_drop", r.status = "ok" && dropPath = r.filePath && dropCount = 1, dropPath . " count=" . dropCount
+Check "explicit_target_file", r.HasProp("filePath") && FileExist(r.filePath) != "", r.HasProp("filePath") ? r.filePath : "<sem filePath>"
+Check "explicit_target_clipboard", A_Clipboard = explicitText, A_Clipboard
+
 ; --- final restore of the user clipboard ---
 A_Clipboard := userClip
 Sleep 150
