@@ -1,0 +1,25 @@
+{
+  // personal comment kept
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "deepseek": {
+      "options": { "apiKey": "{env:DEEPSEEK_API_KEY}" }
+    }
+  },
+  // mcp block below: remove only the legacy kit entries
+  "mcp": {
+    /* legacy entries */
+    "context7": { "type": "remote", "url": "https://mcp.context7.com/mcp" },
+    "serena": { "type": "local", "command": ["serena", "mcp"] },
+    "codebase-memory-mcp": { "type": "local", "command": ["cbm.exe"] },
+    "deepseek-subagent": { "type": "local", "command": ["deepseek-subagent"] },
+    "subagents": { "type": "local", "command": ["subagents"] },
+    "my-personal": { "type": "local", "command": ["mytool"] },
+    "codegraph": {
+      "type": "local",
+      "command": ["C:\\Tools\\codegraph.exe", "serve", "--mcp", "--index=E:\\Repo"],
+      "environment": { "CODEGRAPH_HOME": "E:\\Repo\\.codegraph" },
+      "enabled": true,
+    },
+  },
+}
