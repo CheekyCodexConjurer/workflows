@@ -20,6 +20,9 @@ Write-Host '== bug_inv_temp_environment_permission_consistency =='
 Assert-TextContains $skill 'No-write rows never change product files, the Git state, real user data, or' 'SKILL.md: regra principal define no-write sem tocar produto/Git/dados/estado'
 Assert-TextContains $skill 'The mode permission binds the main agent and every' 'SKILL.md: permissao vale para agente principal e subagentes'
 Assert-TextContains $skill 'two explicit exceptions exist: the pre-authorized CodeGraph' 'SKILL.md: excecao 1 (preparacao CodeGraph)'
+Assert-TextContains $skill 'The CodeGraph carve-out is the only' 'SKILL.md: carve-out de Git e unico e explicitamente delimitado'
+Assert-TextContains $skill 'restricted to that path, never deleting files, and never any other Git state' 'SKILL.md: carve-out restrito a .gitignore + untrack do .codegraph'
+Assert-TextContains $skill 'Git state only in the two steps that keep' 'SKILL.md: contrato descreve os dois passos de Git permitidos'
 Assert-TextContains $skill 'only in `BUG.INV`, disposable temporary' 'SKILL.md: excecao 2 (BUG.INV em ambiente temporario descartavel)'
 Assert-TextContains $skill 'never authorizes editing' 'SKILL.md: excecao nao autoriza edicao de codigo'
 Assert-TextContains $skill 'staging, committing, or destructive use of real data' 'SKILL.md: excecao nao autoriza staging/commit/dado real destrutivo'
@@ -48,6 +51,7 @@ Assert-TextContains $brain 'behavioral contract' 'brain.md: limites do host decl
 
 $codegraph = Get-Content -LiteralPath $codegraphPath -Raw -Encoding UTF8
 Assert-TextContains $codegraph 'except the consultative `BRAIN`' 'codegraph: preparacao exceto no BRAIN'
+Assert-TextContains $codegraph 'entry are the only Git-state steps' 'codegraph: untrack restrito ao caminho .codegraph'
 
 Assert-TextContains $modes '## BRAIN' 'modes.md: modo BRAIN documentado'
 Assert-TextContains $modes 'references/brain.md' 'modes.md: BRAIN aponta para a referencia detalhada'

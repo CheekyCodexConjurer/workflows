@@ -77,7 +77,9 @@ when possible. Never block the workflow because CodeGraph failed.
 - Never add broad patterns such as `*.sqlite` or `*.db`; ignore the CodeGraph
   artifacts specifically.
 - If `.codegraph/` is already tracked by Git, stop versioning it without
-  deleting the local files (`git rm -r --cached .codegraph`).
+  deleting the local files (`git rm -r --cached .codegraph`, restricted to that
+  path). This untrack and the `.gitignore` entry are the only Git-state steps
+  allowed in no-write modes; nothing else is staged or committed by it.
 - The `.gitignore` change and the untrack can enter the next authorized commit
   normally.
 

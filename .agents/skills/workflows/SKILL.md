@@ -42,9 +42,11 @@ requires it.
 - CodeGraph-first structural exploration is the default; preparing and
   maintaining it is pre-authorized auxiliary infrastructure, not a product
   edit. Even in `ALINHAMENTO` and no-write modes, the agent may create or
-  update `.codegraph/`, run the appropriate `init`/`index`/`sync`, and update
-  `.gitignore` only to keep `.codegraph/` ignored (including untracking it
-  without deleting files). This exception never authorizes application-code
+  update `.codegraph/`, run the appropriate `init`/`index`/`sync`, and touch
+  the Git state only in the two steps that keep `.codegraph/` out of the
+  worktree: its entry in `.gitignore` and `git rm -r --cached .codegraph`,
+  restricted to that path and never deleting the local files. This exception
+  never authorizes application-code
   edits, commits, unrelated configuration changes, dependency updates, or a
   wider mode permission; see the `codegraph` skill. `BRAIN` is the single
   exception to this preparation exception: it consults an existing index only
@@ -150,7 +152,10 @@ No-write rows never change product files, the Git state, real user data, or
 persistent project state. The mode permission binds the main agent and every
 subagent; two explicit exceptions exist: the pre-authorized CodeGraph
 preparation (Contract) and, only in `BUG.INV`, disposable temporary
-environments for diagnostic execution. An exception never authorizes editing
+environments for diagnostic execution. The CodeGraph carve-out is the only
+Git-state exception: exactly `.gitignore` and `git rm -r --cached .codegraph`,
+restricted to that path, never deleting files, and never any other Git state.
+An exception never authorizes editing
 product code, staging, committing, or destructive use of real data. `BRAIN` is
 the strictest no-write row: its restrictions prevail over the operational
 exceptions of the other modes, and it alone never inherits the pre-authorized
