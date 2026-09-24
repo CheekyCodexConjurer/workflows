@@ -120,19 +120,19 @@ function Get-SafeBackupLeaf {
 
 function Get-BackupRelativePath {
     param([string]$FullPath)
-    $bases = [System.Collections.Generic.List[string]]::new()
-    foreach ($base in @($SkillsRoot, $CodexRoot, $OpenCodeRoot)) {
-        if ($base) { $bases.Add([IO.Path]::GetFullPath($base).TrimEnd('\')) }
-    }
-    if ($script:homeUsed) { $bases.Add([IO.Path]::GetFullPath($HOME).TrimEnd('\')) }
-    foreach ($base in $bases) {
-        if ($FullPath.Equals($base, [StringComparison]::OrdinalIgnoreCase)) {
-            return (Split-Path -Leaf $FullPath)
+    $roots = [System.Collections.Generic.List[object]]::new()
+    if ($SkillsRoot) { $roots.Add([pscustomobject]@{ Label = 'skills'; Path = [IO.Path]::GetFullPath($SkillsRoot).TrimEnd('\') }) }
+    if ($CodexRoot) { $roots.Add([pscustomobject]@{ Label = 'codex'; Path = [IO.Path]::GetFullPath($CodexRoot).TrimEnd('\') }) }
+    if ($OpenCodeRoot) { $roots.Add([pscustomobject]@{ Label = 'opencode'; Path = [IO.Path]::GetFullPath($OpenCodeRoot).TrimEnd('\') }) }
+    if ($script:homeUsed) { $roots.Add([pscustomobject]@{ Label = 'home'; Path = [IO.Path]::GetFullPath($HOME).TrimEnd('\') }) }
+    foreach ($root in $roots) {
+        if ($FullPath.Equals($root.Path, [StringComparison]::OrdinalIgnoreCase)) {
+            return (Join-Path $root.Label (Split-Path -Leaf $FullPath))
         }
-        $prefix = $base + '\'
+        $prefix = $root.Path + '\'
         if ($FullPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
             $relative = $FullPath.Substring($prefix.Length)
-            if ($relative -notmatch '(^|\\)\.\.(\\|$)') { return $relative }
+            if ($relative -notmatch '(^|\\)\.\.(\\|$)') { return (Join-Path $root.Label $relative) }
         }
     }
     return (Get-SafeBackupLeaf -FullPath $FullPath)
@@ -151,6 +151,14 @@ function Backup-Path {
     $backupFull = [IO.Path]::GetFullPath($script:backupDir).TrimEnd('\') + '\'
     if (-not [IO.Path]::GetFullPath($target).StartsWith($backupFull, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Caminho de backup fora da raiz de backup: $target"
+    }
+    if (Test-Path -LiteralPath $target) {
+        if ((Test-Path -LiteralPath $Path -PathType Container) -and (Test-Path -LiteralPath $target -PathType Container)) {
+            if (Test-TreeEqual -Source $Path -Target $target) { return }
+        } elseif ((Test-Path -LiteralPath $Path -PathType Leaf) -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+            if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash) { return }
+        }
+        throw "Colisao de backup (destino existente com conteudo diferente): $target"
     }
     $parent = Split-Path -Parent $target
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {

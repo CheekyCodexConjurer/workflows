@@ -501,8 +501,8 @@ $backupRun1 = Invoke-Install -TestEnv $backupEnv
 Assert-Equal 0 $backupRun1.ExitCode 'backup: primeira execucao exit code 0'
 $backupDirs1 = @(Get-ChildItem -LiteralPath $backupEnv.Backup -Directory -ErrorAction SilentlyContinue)
 Assert-Equal 1 $backupDirs1.Count 'backup: exatamente um diretorio de execucao'
-$backedAgents = Join-Path $backupDirs1[0].FullName 'AGENTS.md'
-Assert-FileExists $backedAgents 'backup: AGENTS.md presente'
+$backedAgents = Join-Path $backupDirs1[0].FullName 'codex\AGENTS.md'
+Assert-FileExists $backedAgents 'backup: AGENTS.md presente sob a origem codex'
 Assert-TextEquals $backupOriginal (Read-Utf8 $backedAgents) 'backup: conteudo original verificado'
 Add-Content -LiteralPath (Join-Path $backupEnv.Codex 'AGENTS.md') -Value 'mudanca posterior' -Encoding UTF8
 $backupRun2 = Invoke-Install -TestEnv $backupEnv
@@ -513,6 +513,38 @@ foreach ($dir in $backupDirs2) {
     Assert-True ($dir.FullName.StartsWith($backupEnv.Backup, [StringComparison]::OrdinalIgnoreCase)) 'backup: caminho sob o BackupRoot'
 
 }
+
+Write-Host '== backup: Codex e OpenCode na mesma execucao (sem colisao) ==' -ForegroundColor Cyan
+$sameRunEnv = New-TestEnvironment
+$codexPersonal = '# CODEX PESSOAL' + "`n" + 'conteudo codex unico' + "`n"
+$openCodePersonal = '# OPENCODE PESSOAL' + "`n" + 'conteudo opencode unico' + "`n"
+New-AgentsFile -CodexRoot $sameRunEnv.Codex -Text $codexPersonal
+New-AgentsFile -CodexRoot $sameRunEnv.OpenCode -Text $openCodePersonal
+$sameRun = Invoke-Install -TestEnv $sameRunEnv
+Assert-Equal 0 $sameRun.ExitCode 'backup same-run: exit code 0'
+$sameRunBackupDirs = @(Get-ChildItem -LiteralPath $sameRunEnv.Backup -Directory -ErrorAction SilentlyContinue)
+Assert-Equal 1 $sameRunBackupDirs.Count 'backup same-run: um diretorio de execucao'
+$codexBackup = Join-Path $sameRunBackupDirs[0].FullName 'codex\AGENTS.md'
+$openCodeBackup = Join-Path $sameRunBackupDirs[0].FullName 'opencode\AGENTS.md'
+Assert-FileExists $codexBackup 'backup same-run: copia do Codex existe apos o run inteiro'
+Assert-FileExists $openCodeBackup 'backup same-run: copia do OpenCode existe apos o run inteiro'
+Assert-TextEquals $codexPersonal (Read-Utf8 $codexBackup) 'backup same-run: conteudo do Codex correto'
+Assert-TextEquals $openCodePersonal (Read-Utf8 $openCodeBackup) 'backup same-run: conteudo do OpenCode correto'
+Assert-FileMissing (Join-Path $sameRunBackupDirs[0].FullName 'AGENTS.md') 'backup same-run: sem colisao na raiz do backup'
+
+$previousBackupDir = $script:backupDir
+$collisionRoot = Join-Path $functionRoot 'backup-collision'
+$script:backupDir = $collisionRoot
+$collisionSource = Join-Path $functionRoot 'collision-source.txt'
+Write-Utf8 $collisionSource 'versao A'
+Backup-Path $collisionSource
+Write-Utf8 $collisionSource 'versao B'
+$collisionThrew = $false
+try { Backup-Path $collisionSource } catch { $collisionThrew = $true }
+Assert-True $collisionThrew 'backup: colisao com conteudo diferente falha fechado'
+$collisionFiles = @(Get-ChildItem -LiteralPath $collisionRoot -Recurse -File)
+Assert-Equal 1 $collisionFiles.Count 'backup: colisao nao cria copia extra'
+$script:backupDir = $previousBackupDir
 
 Write-Host '== skills legadas: remocao somente com procedencia ==' -ForegroundColor Cyan
 $unprovenEnv = New-TestEnvironment
