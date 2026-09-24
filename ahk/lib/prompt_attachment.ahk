@@ -1,9 +1,13 @@
-; PromptAttachment: transforma o texto atual do clipboard em um .md local e o
-; entrega como FileDrop (CF_HDROP) para a janela de destino capturada no inicio.
-; O clipboard original so volta quando a sequencia do clipboard prova que o
-; conteudo atual ainda e o nosso; alteracoes externas sao preservadas. Sem
-; ativar janelas: se o foco mudar antes do paste, nada e colado e o arquivo fica.
-; Os arquivos ficam em .local/prompts/; sem banco, index ou metadata.
+; PromptAttachment: transforma o texto atual do clipboard em um .md local e
+; coloca SOMENTE o caminho absoluto do arquivo no clipboard como texto puro
+; (CF_UNICODETEXT), seguido de Ctrl+V; o usuario escreve o contexto a mao e o
+; atalho so insere o caminho. A janela de destino e conferida antes da
+; preparacao do clipboard e de novo imediatamente antes do paste: se o foco
+; mudar, a colagem e cancelada sem roubar foco e o arquivo permanece. O
+; clipboard original so volta com COMPROVACAO de que o conteudo atual ainda e o
+; nosso (sequencia lida no caminho de sucesso da escrita); alteracoes externas
+; sao preservadas. Os arquivos ficam em .local/prompts/; sem banco, index ou
+; metadata.
 
 PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0) {
     static busy := false
@@ -17,7 +21,8 @@ PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0) {
     saved := ""
     filePath := ""
     seqBeforeSet := 0
-    seqAfterSet := 0
+    seqOwned := 0
+    seqAfterWrite := 0
     try {
         if !targetHwnd
             targetHwnd := WinExist("A")
@@ -27,19 +32,25 @@ PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0) {
         saved := ClipboardAll()
         seqBeforeSet := DllCall("GetClipboardSequenceNumber", "UInt")
         filePath := PromptAttachment_SaveText(text, promptsDir)
-        if (!targetHwnd || !WinActive("ahk_id " targetHwnd)) {
-            result := { status: "focus_changed", filePath: filePath, fileName: PromptAttachment_FileName(filePath) }
+        if !PromptAttachment_TargetStillActive(targetHwnd) {
+            result := { status: "focus_changed", stage: "before_prepare", filePath: filePath, fileName: PromptAttachment_FileName(filePath) }
             PromptAttachment_NoteRestore(result, PromptAttachment_RestoreClipboard(saved, seqBeforeSet, 0))
             return result
         }
-        try
-            PromptAttachment_SetClipboardFileDrop(filePath)
-        finally
-            seqAfterSet := DllCall("GetClipboardSequenceNumber", "UInt")
+        ; seqOwned e a UNICA prova de propriedade e so existe quando o
+        ; SetClipboardData gravou de fato (o finally da escrita nao pode marcar
+        ; conteudo alheio como nosso); seqAfterWrite registra ate onde a
+        ; operacao chegou quando a escrita falha.
+        seqOwned := PromptAttachment_SetClipboardText(filePath, 0, &seqAfterWrite)
+        if !PromptAttachment_TargetStillActive(targetHwnd) {
+            result := { status: "focus_changed", stage: "before_paste", filePath: filePath, fileName: PromptAttachment_FileName(filePath) }
+            PromptAttachment_NoteRestore(result, PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqOwned))
+            return result
+        }
         Send "^v"
         Sleep delayMs
         result := { status: "ok", filePath: filePath, fileName: PromptAttachment_FileName(filePath) }
-        PromptAttachment_NoteRestore(result, PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqAfterSet))
+        PromptAttachment_NoteRestore(result, PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqOwned))
         return result
     }
     catch as err {
@@ -48,7 +59,7 @@ PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0) {
             result.filePath := filePath
             result.fileName := PromptAttachment_FileName(filePath)
         }
-        PromptAttachment_NoteRestore(result, PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqAfterSet))
+        PromptAttachment_NoteRestore(result, PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqOwned, seqAfterWrite))
         return result
     }
     finally {
@@ -57,16 +68,31 @@ PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0) {
     }
 }
 
-; Restaura o clipboard salvo apenas quando a sequencia prova que o conteudo
-; atual ainda e o nosso (seqAfterSet) ou que nada mudou desde o backup quando
-; nunca setamos (seqBeforeSet). Retorna "restored", "skipped" (um aplicativo
-; externo assumiu o clipboard e ele foi preservado) ou "failed".
-PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqAfterSet) {
+; Confere se a janela de destino continua ativa. Chamada duas vezes no fluxo:
+; antes da preparacao do clipboard (stage "before_prepare") e imediatamente
+; antes do Ctrl+V (stage "before_paste"), porque a preparacao pode demorar.
+PromptAttachment_TargetStillActive(targetHwnd) {
+    return targetHwnd && WinActive("ahk_id " targetHwnd)
+}
+
+; Restaura o clipboard salvo apenas com prova de que o conteudo atual ainda
+; pertence a operacao:
+;   seqOwned != 0      escrita nossa concluida -> restaura se a sequencia nao
+;                      mudou desde entao;
+;   seqAfterWrite != 0 o clipboard chegou a ser esvaziado por nos e a escrita
+;                      falhou -> restaura se nada externo apareceu depois;
+;   ambos 0            nada foi tocado -> restaura se nada mudou desde o backup.
+; Qualquer outra sequencia significa que outro aplicativo assumiu o clipboard:
+; o conteudo externo e preservado e a restauracao e reportada como "skipped".
+PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqOwned, seqAfterWrite := 0) {
     if (saved = "")
         return "skipped"
     current := DllCall("GetClipboardSequenceNumber", "UInt")
-    if (seqAfterSet != 0) {
-        if (current != seqAfterSet)
+    if (seqOwned != 0) {
+        if (current != seqOwned)
+            return "skipped"
+    } else if (seqAfterWrite != 0) {
+        if (current != seqAfterWrite)
             return "skipped"
     } else if (seqBeforeSet != 0 && current != seqBeforeSet) {
         return "skipped"
@@ -100,8 +126,9 @@ PromptAttachment_SaveText(text, promptsDir) {
     promptsDir := PromptAttachment_NormalizePath(promptsDir)
     filePath := PromptAttachment_UniquePromptPath(promptsDir)
     file := FileOpen(filePath, "w", "UTF-8-RAW")
-    try
+    try {
         file.Write(text)
+    }
     catch as err {
         file.Close()
         try FileDelete filePath
@@ -136,11 +163,15 @@ PromptAttachment_LocalMilliseconds() {
     return NumGet(st, 14, "ushort")
 }
 
-PromptAttachment_SetClipboardFileDrop(filePath, ownerHwnd := 0) {
+; Grava o caminho como texto puro (CF_UNICODETEXT) e devolve a sequencia do
+; clipboard lida logo apos a escrita fechar; em falha sempre lanca e
+; seqAfterWrite recebe a sequencia observada (0 quando o clipboard nem chegou a
+; ser aberto/esvaziado). Sem CF_HDROP: o usuario cola apenas o caminho.
+PromptAttachment_SetClipboardText(text, ownerHwnd := 0, &seqAfterWrite := 0) {
+    seqAfterWrite := 0
     if !ownerHwnd
         ownerHwnd := A_ScriptHwnd
-    size := 20 + StrPut(filePath, "UTF-16") * 2 + 2
-    hMem := DllCall("GlobalAlloc", "uint", 0x42, "uptr", size, "ptr")
+    hMem := DllCall("GlobalAlloc", "uint", 0x42, "uptr", StrPut(text, "UTF-16") * 2, "ptr")
     if !hMem
         throw Error("GlobalAlloc falhou")
     pMem := DllCall("GlobalLock", "ptr", hMem, "ptr")
@@ -148,21 +179,27 @@ PromptAttachment_SetClipboardFileDrop(filePath, ownerHwnd := 0) {
         DllCall("GlobalFree", "ptr", hMem)
         throw Error("GlobalLock falhou")
     }
-    NumPut("uint", 20, "int", 0, "int", 0, "int", 0, "int", 1, pMem)
-    StrPut(filePath, pMem + 20, "UTF-16")
+    StrPut(text, pMem, "UTF-16")
     DllCall("GlobalUnlock", "ptr", hMem)
 
     if !PromptAttachment_OpenClipboard(ownerHwnd) {
         DllCall("GlobalFree", "ptr", hMem)
         throw Error("OpenClipboard falhou")
     }
-    DllCall("EmptyClipboard")
-    ok := DllCall("SetClipboardData", "uint", 15, "ptr", hMem, "ptr")
-    DllCall("CloseClipboard")
+    ok := 0
+    try {
+        DllCall("EmptyClipboard")
+        ok := DllCall("SetClipboardData", "uint", 13, "ptr", hMem, "ptr")
+    }
+    finally {
+        DllCall("CloseClipboard")
+        seqAfterWrite := DllCall("GetClipboardSequenceNumber", "UInt")
+    }
     if !ok {
         DllCall("GlobalFree", "ptr", hMem)
         throw Error("SetClipboardData falhou")
     }
+    return seqAfterWrite
 }
 
 PromptAttachment_OpenClipboard(ownerHwnd) {

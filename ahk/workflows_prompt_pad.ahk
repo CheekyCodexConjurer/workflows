@@ -4,9 +4,10 @@
 
 ; Workflows PromptPad
 ; Injeta o comando do modo no prompt ativo.
-; Ctrl+CapsLock+V salva o texto do clipboard como .md em .local/prompts/ e tenta
-; colar o arquivo como FileDrop na janela de destino; se o foco mudar a colagem e
-; cancelada (sem roubar foco) e o status reporta apenas o que aconteceu.
+; Ctrl+CapsLock+V salva o texto do clipboard como .md em .local/prompts/ e cola
+; SOMENTE o caminho absoluto do arquivo como texto puro na janela de destino; se
+; o foco mudar antes do Ctrl+V a colagem e cancelada (sem roubar foco) e o status
+; reporta apenas o que aconteceu.
 ; A lista de modos reflete .agents/skills/workflows/SKILL.md (fonte de verdade).
 ; Limites: sem backend, sem daemon, sem contagem fixa de agentes, sem hooks.
 
@@ -76,14 +77,17 @@ AttachClipboardPrompt() {
     result := PromptAttachment_Attach(A_ScriptDir . "\..\.local\prompts")
     switch result.status {
         case "ok":
-            message := "Prompt salvo; colagem enviada"
+            message := "Prompt salvo; colagem do caminho enviada"
             if result.HasProp("fileName")
                 message .= "`n" . result.fileName
             if result.HasProp("warning")
                 message .= "`n" . result.warning
             ShowStatus message
         case "focus_changed":
-            message := "Prompt salvo; colagem cancelada"
+            if result.HasProp("stage") && result.stage = "before_paste"
+                message := "Prompt salvo; colagem cancelada antes do Ctrl+V"
+            else
+                message := "Prompt salvo; colagem cancelada"
             if result.HasProp("warning")
                 message .= "`n" . result.warning
             ShowStatus message

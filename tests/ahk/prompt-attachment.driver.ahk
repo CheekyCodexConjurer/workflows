@@ -1,25 +1,30 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Off
 ; Driver do atalho real Ctrl+CapsLock+V. Modos:
-;   broker: alvo proprio (Gui) que le o CF_HDROP recebido; roda com ScrollLock
-;           off e on, cobre a atualizacao externa do clipboard durante a espera
+;   broker: alvo proprio (Gui) que observa o TEXTO colado no clipboard (o
+;           caminho absoluto do .md, sem CF_HDROP); roda com ScrollLock off e
+;           on, cobre a atualizacao externa do clipboard durante a espera
 ;           pos-paste do pad e limpa os arquivos de teste.
 ;   live:   envia o atalho para a janela indicada e preserva o arquivo criado.
 ; O pad cancela a colagem quando o foco muda, e a maquina tem janelas externas
 ; que roubam o primeiro plano: os fluxos reais tentam de novo (ate 3 vezes) e
 ; registram NOTE;RETRY quando isso acontece.
+; Argumentos: resultsFile, mode, liveTitle, [promptsDir], [tecla do atalho].
+; Os dois ultimos existem para validar o driver contra um pad temporario fora
+; da suite; sem eles o pad do repositorio e a tecla "v".
 SetWorkingDir A_ScriptDir
 global resultsFile := A_Args.Length >= 1 ? A_Args[1] : A_ScriptDir "\driver_results.txt"
 global mode := A_Args.Length >= 2 ? A_Args[2] : "broker"
 global liveTitle := A_Args.Length >= 3 ? A_Args[3] : ""
+global promptsDir := A_Args.Length >= 4 && A_Args[4] != "" ? A_Args[4] : A_ScriptDir . "\..\..\.local\prompts"
+global hotkeyKey := A_Args.Length >= 5 && A_Args[5] != "" ? A_Args[5] : "v"
 global deleteAfter := mode = "broker"
-global promptsDir := A_ScriptDir . "\..\..\.local\prompts"
 global passCount := 0
 global failCount := 0
 global targetHwnd := 0
 global pasteHits := 0
-global dropPath := ""
-global dropCount := 0
+global pasteText := ""
+global pasteHadDrop := false
 
 try FileDelete resultsFile
 
@@ -39,33 +44,16 @@ Check(name, cond, detail := "") {
     }
 }
 
-ReadFileDrop(&count) {
-    count := 0
-    if !DllCall("IsClipboardFormatAvailable", "uint", 15)
-        return ""
-    if !DllCall("OpenClipboard", "ptr", 0)
-        return ""
-    h := DllCall("GetClipboardData", "uint", 15, "ptr")
-    path := ""
-    if h {
-        count := DllCall("shell32\DragQueryFileW", "ptr", h, "uint", 0xFFFFFFFF, "ptr", 0, "uint", 0)
-        if (count >= 1) {
-            buf := Buffer(4096, 0)
-            DllCall("shell32\DragQueryFileW", "ptr", h, "uint", 0, "ptr", buf, "uint", 2048)
-            path := StrGet(buf, "UTF-16")
-        }
-    }
-    DllCall("CloseClipboard")
-    return path
-}
-
+; Observa o ^v enviado pelo pad: registra o texto exato do clipboard e se o
+; formato FileDrop (15) estava presente (nao deve estar).
 HandleKey(wParam, lParam, msg, hwnd) {
-    global pasteHits, dropPath, dropCount
+    global pasteHits, pasteText, pasteHadDrop
     try {
         if (wParam = 0x56) {
             if GetKeyState("Ctrl") {
                 pasteHits += 1
-                dropPath := ReadFileDrop(&dropCount)
+                pasteText := A_Clipboard
+                pasteHadDrop := DllCall("IsClipboardFormatAvailable", "uint", 15) ? true : false
             }
             return 1
         }
@@ -115,11 +103,12 @@ WaitClipboardRestored(text, timeoutMs) {
 }
 
 SendHotkey() {
+    global hotkeyKey
     SendEvent "{Ctrl down}"
     Sleep 150
     SendEvent "{CapsLock down}"
     Sleep 150
-    SendEvent "{v down}{v up}"
+    SendEvent "{" . hotkeyKey . " down}{" . hotkeyKey . " up}"
 }
 
 ReleaseHotkey() {
@@ -140,33 +129,40 @@ ActivateTarget() {
     }
 }
 
+; Aguarda o pad publicar o caminho no clipboard (prova de que a colagem foi
+; preparada como TEXTO puro) e conclui quando o alvo ja existe.
+WaitPathOnClipboard(filePath, timeoutMs) {
+    deadline := A_TickCount + timeoutMs
+    while (A_TickCount < deadline) {
+        if (filePath != "" && A_Clipboard = filePath)
+            return true
+        Sleep 10
+    }
+    return false
+}
+
 RunFlowAttempt(tag, restoreScroll, keepFile) {
-    global targetHwnd, pasteHits, dropPath, dropCount, promptsDir, mode, deleteAfter
+    global targetHwnd, pasteHits, pasteText, pasteHadDrop, promptsDir, mode, deleteAfter
     marker := "workflows-attachment-test-" . FormatTime(A_Now, "yyyyMMddHHmmss") . "-" . Random(100000, 999999)
     A_Clipboard := marker
     Sleep 120
     capsBefore := GetKeyState("CapsLock", "T") ? 1 : 0
     before := SnapshotFiles()
     pasteHits := 0
-    dropPath := ""
-    dropCount := 0
+    pasteText := ""
+    pasteHadDrop := false
     ActivateTarget()
     SendHotkey()
     filePath := ""
     deadline := A_TickCount + 4000
-    Loop {
+    while (filePath = "" && A_TickCount < deadline) {
         filePath := FindPromptWithMarker(marker, before)
-        if (filePath != "")
-            break
-        if (A_TickCount > deadline)
-            break
-        Sleep 50
+        if (filePath = "")
+            Sleep 10
     }
-    if (mode = "broker") {
-        dropDeadline := A_TickCount + 2000
-        while (dropPath = "" && A_TickCount < dropDeadline)
-            Sleep 50
-    }
+    pathSeen := false
+    if (mode = "broker" && filePath != "")
+        pathSeen := WaitPathOnClipboard(filePath, 1500)
     Sleep 400
     ReleaseHotkey()
     Sleep 200
@@ -188,11 +184,14 @@ RunFlowAttempt(tag, restoreScroll, keepFile) {
     Check tag . "_clipboard_restored", restored, A_Clipboard
     Check tag . "_caps_unchanged", capsBefore = capsAfter, capsBefore . "->" . capsAfter
     if (mode = "broker") {
+        Check tag . "_path_seen", pathSeen, filePath
         Check tag . "_paste_received", pasteHits >= 1, pasteHits
-        Check tag . "_drop_path", filePath != "" && dropPath = filePath && dropCount = 1, dropPath . " count=" . dropCount
+        Check tag . "_paste_text", filePath != "" && pasteText = filePath, pasteText
+        Check tag . "_no_filedrop", !pasteHadDrop, pasteHadDrop
     }
     Check tag . "_scroll_state", (restoreScroll = "" || (GetKeyState("ScrollLock", "T") ? "On" : "Off") = restoreScroll), GetKeyState("ScrollLock", "T") ? "On" : "Off"
-    return { filePath: filePath, pasteOk: pasteHits >= 1 }
+    pasteOk := mode != "broker" || (filePath != "" && pasteText = filePath)
+    return { filePath: filePath, pasteOk: pasteOk }
 }
 
 ; Repete o fluxo quando o pad cancelou a colagem porque outra janela roubou o
@@ -206,7 +205,7 @@ RunFlow(tag, restoreScroll, keepFile) {
         filePath := attempt.filePath
         if (mode != "broker" || attempt.pasteOk)
             return filePath
-        Result "NOTE;RETRY;" tag ";sem paste na tentativa " A_Index
+        Result "NOTE;RETRY;" tag ";colagem do caminho nao observada na tentativa " A_Index
         if (filePath != "") {
             try FileDelete filePath
             filePath := ""
@@ -217,30 +216,30 @@ RunFlow(tag, restoreScroll, keepFile) {
 }
 
 ; Atualizacao externa do clipboard durante a espera pos-paste do pad: o driver
-; detecta o .md criado e o FileDrop do pad no clipboard (janela de 300 ms antes
-; da restauracao) e entao troca o conteudo por um texto externo. O pad nao pode
-; sobrescrever esse conteudo; o .md continua existindo.
+; detecta o .md criado e o caminho publicado no clipboard (janela de 300 ms
+; antes da restauracao) e entao troca o conteudo por um texto externo. O pad
+; nao pode sobrescrever esse conteudo; o .md continua existindo.
 RunExternalUpdateAttempt() {
-    global pasteHits, dropPath, dropCount, deleteAfter
+    global pasteHits, pasteText, pasteHadDrop, deleteAfter
     marker := "workflows-external-update-" . FormatTime(A_Now, "yyyyMMddHHmmss") . "-" . Random(100000, 999999)
     externalText := "conteudo externo " . marker
     A_Clipboard := marker
     Sleep 120
     before := SnapshotFiles()
     pasteHits := 0
-    dropPath := ""
-    dropCount := 0
+    pasteText := ""
+    pasteHadDrop := false
     ActivateTarget()
     SendHotkey()
 
     filePath := ""
-    sawDrop := false
+    sawPath := false
     deadline := A_TickCount + 4000
     Loop {
         if (filePath = "")
             filePath := FindPromptWithMarker(marker, before)
-        else if (ReadFileDrop(&dropCount) = filePath) {
-            sawDrop := true
+        else if (A_Clipboard = filePath) {
+            sawPath := true
             break
         }
         if (A_TickCount > deadline)
@@ -253,7 +252,7 @@ RunExternalUpdateAttempt() {
     ReleaseHotkey()
     Sleep 150
 
-    Check "external_drop_seen", sawDrop, sawDrop ? filePath : "<FileDrop do pad nao observado>"
+    Check "external_path_seen", sawPath, sawPath ? filePath : "<caminho do pad nao observado no clipboard>"
     Check "external_file_kept", filePath != "" && FileExist(filePath) != "", filePath
     if (filePath != "") {
         Result "FILE;external;" filePath
@@ -265,7 +264,7 @@ RunExternalUpdateAttempt() {
             FileDelete filePath
     }
     Check "external_clipboard_preserved", A_Clipboard = externalText, A_Clipboard
-    return { filePath: filePath, sawDrop: sawDrop }
+    return { filePath: filePath, sawPath: sawPath }
 }
 
 RunExternalUpdateFlow() {
@@ -273,9 +272,9 @@ RunExternalUpdateFlow() {
     Loop 3 {
         ext := RunExternalUpdateAttempt()
         filePath := ext.filePath
-        if ext.sawDrop
+        if ext.sawPath
             return
-        Result "NOTE;RETRY;external;FileDrop nao observado na tentativa " A_Index
+        Result "NOTE;RETRY;external;caminho do pad nao observado no clipboard na tentativa " A_Index
         if (filePath != "") {
             try FileDelete filePath
             filePath := ""
