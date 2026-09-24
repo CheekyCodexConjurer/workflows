@@ -152,10 +152,18 @@ prepare a specific instruction for the executor to obtain it.
 - Permanence and the no-write scope are a behavioral contract: they do not
   configure the sandbox, tool permissions, or approval prompts. Before opening
   the BRAIN chat, configure a compatible session or profile in the application
-  — Codex permission modes and sandbox; OpenCode permissions — and consider
-  subagent and browser-tool permissions, not only the main agent. Never expose
-  an unrestricted shell as if it were read-only, and never trust a command-name
-  list alone to guarantee absence of writes.
+  — Codex permission modes and sandbox; OpenCode permissions; on Hermes Agent,
+  a dedicated profile (`hermes -p <name>`) with the toolsets you want — and
+  consider subagent and browser-tool permissions, not only the main agent. Never
+  expose an unrestricted shell as if it were read-only, and never trust a
+  command-name list alone to guarantee absence of writes.
+- Hermes Agent has no native read-only profile: `skills.write_approval` stages
+  skill writes only, while terminal, browser, MCP servers, and every other tool
+  of the selected toolset remain available to the main agent and to children.
+  The isolated profile above is a documented option the user creates, never
+  something this skill configures or switches to; BRAIN itself never prepares
+  CodeGraph, never writes, and asks the executor for any state-changing
+  evidence.
 - Do not build a router, daemon, orchestration plugin, or session manager to
   enforce this rule, and do not route models automatically: the user chooses
   the model for the consultative chat and executes in another chat.

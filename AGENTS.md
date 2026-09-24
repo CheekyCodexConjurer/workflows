@@ -1,8 +1,9 @@
 # workflows — Regras do Projeto
 
 - Carregue a skill `workflows` quando um prompt invocar `$workflows mode=<MODE>`
-  (no Codex, `$workflows` seleciona a skill; no OpenCode, carregue-a pela
-  ferramenta nativa de skills) e siga o contrato do modo.
+  (no Codex, `$workflows` seleciona a skill; no OpenCode e no Hermes Agent,
+  carregue-a pela ferramenta nativa de skills — no Hermes, `/workflows mode=...`
+  também invoca) e siga o contrato do modo.
 - Sem modo ativo, vigora `ALINHAMENTO`: somente leitura, sem criar/editar/apagar
   arquivos, sem testes/builds, sem Git, sem metadados ou estado local (exceto a
   preparação do CodeGraph, já autorizada); inspeção do repositório só quando a

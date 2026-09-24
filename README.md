@@ -1,9 +1,11 @@
 # workflows
 
 Pacote enxuto de workflows, skills e permissões de comportamento para usar no
-**Codex App** e no **OpenCode**, exclusivamente com os subagentes nativos de
-cada aplicativo. Sem MCP próprio, sem daemon, sem bridge; CodeGraph-first para
-exploração estrutural ([veja abaixo](#codegraph-first)).
+**Codex App**, no **OpenCode** e no **Hermes Agent**, exclusivamente com os
+subagentes nativos de cada aplicativo. Sem MCP próprio, sem daemon, sem bridge;
+o único servidor MCP envolvido é o do CodeGraph, reaproveitado pelo mecanismo
+oficial do host; CodeGraph-first para exploração estrutural
+([veja abaixo](#codegraph-first)).
 
 Adaptado do repositório `codex-workflows-prompt-pad` (MIT): o que era útil foi
 extraído e reescrito; o acoplamento com a origem foi removido. Este repositório
@@ -34,16 +36,19 @@ aplicável, com contexto fresco não-autor.
 │   └── reload-prompt-pad.ps1     recarrega a instância deste script
 ├── scripts/
 │   ├── install.ps1               migração/sincronização global (idempotente)
+│   ├── install-hermes.ps1        integração somente do Hermes Agent (idempotente)
 │   └── lib/
 │       ├── Toml.ps1              edição de TOML consciente de sintaxe
 │       └── Jsonc.ps1             leitura/edição tolerante de JSONC
 ├── tests/
 │   ├── Common.ps1                helpers de asserção
 │   ├── install.tests.ps1         suíte do instalador (raízes temporárias)
+│   ├── hermes-install.tests.ps1  suíte do helper do Hermes (HOME temporário)
 │   ├── ahk-reload.tests.ps1      suíte da recarga do Prompt Pad
 │   ├── prompt-attachment.tests.ps1  suíte do atalho Ctrl+CapsLock+V
 │   ├── ahk/                      harness determinístico e driver do atalho
 │   ├── contract.tests.ps1        regressão da regra de permissão no-write
+│   ├── fixtures/                 fixtures de instalação (Codex/OpenCode/Hermes)
 │   └── evaluation/               casos de avaliação dos dez modos
 └── .agents/skills/
     ├── workflows/
@@ -77,8 +82,10 @@ Os dois aplicativos leem skills de `.agents/skills/<nome>/SKILL.md` e regras de
 ### Neste repositório (já funciona)
 
 Trabalhando em `E:\Repositories\workflows` ou em subpastas, o Codex App e o
-OpenCode descobrem `.agents/skills/` e o `AGENTS.md` da raiz automaticamente.
-Não é preciso instalar nada.
+OpenCode descobrem `.agents/skills/` e o `AGENTS.md` da raiz automaticamente;
+no Hermes Agent, o `AGENTS.md` do cwd e as skills do projeto entram depois de
+`scripts\install-hermes.ps1` (trust restrito a este repositório), validado em
+sessão real. No Codex e no OpenCode não é preciso instalar nada.
 
 ### Global (migração/sincronização)
 
@@ -105,6 +112,41 @@ script nunca roda init/index/upgrade de MCP nem push. Todas as raízes são
 parametrizáveis (`-RepoRoot`, `-BackupRoot`, `-SkillsRoot`, `-CodexRoot`,
 `-OpenCodeRoot`) para testar em diretórios temporários sem tocar o HOME real.
 
+### Hermes Agent (somente ele)
+
+```powershell
+powershell -NoProfile -File scripts\install-hermes.ps1
+```
+
+Helper pequeno, idempotente e desacoplado do instalador global: **não** toca
+Codex nem OpenCode. Faz backup verificado por origem `hermes`
+(`~\.workflows-backups\<timestamp+id>\hermes\config.yaml`) antes de qualquer
+edição e escreve o `config.yaml` do Hermes somente pelo mecanismo oficial
+(`hermes config set`, round-trip que preserva comentários, ordem e estilo
+flow), com validação offline ao final. Parâmetros: `-HermesHome` (default:
+`$env:HERMES_HOME`, senão `%LOCALAPPDATA%\hermes`), `-HermesExe`, `-RepoRoot`,
+`-BackupRoot`, `-SkipTrust`, `-SkipMcp`, `-SkipWriteApproval`.
+
+O que ele aplica:
+
+- `skills.external_dirs += <repo>\.agents\skills` — origem canônica das skills,
+  com merge que preserva entradas existentes;
+- `hermes skills trust <repo>` — camada de projeto (precedência máxima:
+  `projeto → perfil → external_dirs`), restrita a este repositório;
+- `skills.write_approval: true` — toda escrita de skill passa a ser staged
+  (`/skills pending|diff|approve`) e vale para todas as skills do perfil;
+- `mcp_servers.codegraph` (command/args/timeout/connect_timeout/enabled) e
+  `platform_toolsets.cli += mcp-codegraph` — o mesmo conteúdo do snippet oficial
+  do CodeGraph, aplicado pelo `hermes config set` em vez de
+  `codegraph install --target hermes`, que insere um `cli:` duplicado quando o
+  `platform_toolsets.cli` está em flow style (reproduzido em cópia descartável,
+  sem tocar o config real).
+
+Ao aplicar no Hermes real: skills passam a valer em **sessão nova** e o servidor
+MCP só é carregado no **restart do backend** — nunca encerre processos com
+trabalho ativo para "concluir" a instalação. O `Ctrl+CapsLock+V` é do Prompt Pad
+(AHK), não deste helper.
+
 ### Manual (alternativa)
 
 Skills para todos os projetos — os dois apps leem o mesmo diretório global
@@ -122,15 +164,22 @@ Regras globais — copie o bloco abaixo para:
 
 - Codex: `~/.codex/AGENTS.md`
 - OpenCode: `~/.config/opencode/AGENTS.md`
+- Hermes Agent: o caminho oficial é o `AGENTS.md` **deste repositório**
+  (carregado quando o Hermes roda dentro dele). Não use
+  `~/.hermes/AGENTS.md`: ele só é lido quando o próprio home é o cwd. Para as
+  skills, o equivalente manual do helper é
+  `hermes config set skills.external_dirs "['<repo>\.agents\skills']"` seguido
+  de `hermes skills trust <repo>`.
 
 ### Em outro projeto
 
 Copie o `AGENTS.md` deste repositório para a raiz do projeto e, se quiser as
-skills junto do projeto, copie `.agents/skills/` para o repositório alvo. Os
-dois apps procuram `.agents/skills/` subindo do diretório atual até a raiz do
-repositório.
+skills junto do projeto, copie `.agents/skills/` para o repositório alvo. Codex
+e OpenCode procuram `.agents/skills/` subindo do diretório atual até a raiz do
+repositório; no Hermes, o `AGENTS.md` vale pelo cwd e as skills do projeto
+exigem `hermes skills trust <repo>` (ou `skills.external_dirs`).
 
-## Bloco AGENTS.md (o mesmo para os dois apps)
+## Bloco AGENTS.md (o mesmo para os três apps)
 
 > É o conteúdo do `AGENTS.md` deste repositório. Mantenha-o curto: ele só
 > aponta para a skill; o contrato detalhado fica em `SKILL.md`.
@@ -139,8 +188,9 @@ repositório.
 # workflows — Regras do Projeto
 
 - Carregue a skill `workflows` quando um prompt invocar `$workflows mode=<MODE>`
-  (no Codex, `$workflows` seleciona a skill; no OpenCode, carregue-a pela
-  ferramenta nativa de skills) e siga o contrato do modo.
+  (no Codex, `$workflows` seleciona a skill; no OpenCode e no Hermes Agent,
+  carregue-a pela ferramenta nativa de skills — no Hermes, `/workflows mode=...`
+  também invoca) e siga o contrato do modo.
 - Sem modo ativo, vigora `ALINHAMENTO`: somente leitura, sem criar/editar/apagar
   arquivos, sem testes/builds, sem Git, sem metadados ou estado local (exceto a
   preparação do CodeGraph, já autorizada); inspeção do repositório só quando a
@@ -238,6 +288,12 @@ o trabalho segue com as ferramentas normais, sem bloquear. O auto-sync da versã
 atual é respeitado; manutenção manual (`codegraph status` / `codegraph sync`) só
 com suspeita concreta.
 
+No Hermes Agent o CodeGraph também é exposto como servidor MCP nativo
+(`mcp_servers.codegraph` + `platform_toolsets.cli` com `mcp-codegraph`,
+aplicados por `scripts\install-hermes.ps1`); o servidor sobe no restart do
+backend e consulta o projeto da sessão. `BRAIN` continua sem init/index/sync e
+sem alterar `.gitignore`.
+
 ## Prompt Pad (AutoHotkey)
 
 Script: `ahk/workflows_prompt_pad.ahk` (AutoHotkey v2). Com o pad ativado
@@ -275,31 +331,44 @@ e atalhos de outras automações não são tocados.
 
 `Ctrl + CapsLock + V` salva o texto atual do clipboard em
 `.local/prompts/<timestamp>.md`, coloca esse arquivo no clipboard como FileDrop
-(equivalente a copiar um arquivo no Explorer), cola o arquivo como attachment na
+(equivalente a copiar um arquivo no Explorer), tenta colá-lo como attachment na
 janela ativa e restaura o clipboard original. O `Ctrl+C` permanece normal e o
 atalho também funciona com texto copiado por botões "Copy" de qualquer
-interface; sem texto utilizável, nenhum arquivo é criado. Os prompts ficam
+interface; sem texto utilizável, nenhum arquivo é criado.
+
+Duas proteções valem desde esta versão: a janela de destino é capturada no
+início e revalidada antes do `Ctrl+V` (foco mudou → o arquivo permanece salvo e a
+colagem é cancelada, sem roubar o foco) e o clipboard só é restaurado se o
+conteúdo ainda for o que o atalho colocou (uma atualização externa durante a
+espera é preservada, com aviso). As mensagens são verdadeiras: "Prompt salvo;
+colagem enviada" significa apenas que o `Ctrl+V` foi enviado — enviar o paste
+não prova que o arquivo virou anexo.
+
+Os prompts ficam
 somente no disco local, em `.local/`, que não é versionado; consulte-os quando
 pedir algo como "confere o último prompt" — nada é lido automaticamente. O
 Codex App aceita o `.md` colado como attachment; o OpenCode desktop testado não
 aceita paste de arquivo (o `.md` é salvo, mas o anexo precisa do botão de
 anexar/drag-and-drop).
 
-## Diferenças reais entre Codex App e OpenCode
+## Diferenças reais entre Codex App, OpenCode e Hermes Agent
 
-| Tema | Codex App | OpenCode |
-|---|---|---|
-| Skills no projeto | `.agents/skills/` do diretório atual até a raiz do repositório | `.agents/skills/` (e `.opencode/skills/`, `.claude/skills/`) subindo até a worktree |
-| Skills globais | `$HOME/.agents/skills` (e `/etc/codex/skills`, skills do sistema) | `~/.agents/skills` ou `~/.config/opencode/skills` |
-| Invocação explícita | `$workflows` ou `/skills` | ferramenta nativa `skill`; o bloco `AGENTS.md` manda interpretar `$workflows mode=...` e carregar a skill |
-| Regras do projeto | `AGENTS.md` da raiz do repositório até o diretório atual | `AGENTS.md` subindo do diretório atual |
-| Regras globais | `~/.codex/AGENTS.md` | `~/.config/opencode/AGENTS.md` |
-| Metadados de UI | `agents/openai.yaml` (opcional) | ignorado |
+| Tema | Codex App | OpenCode | Hermes Agent |
+|---|---|---|---|
+| Skills no projeto | `.agents/skills/` do diretório atual até a raiz do repositório | `.agents/skills/` (e `.opencode/skills/`, `.claude/skills/`) subindo até a worktree | `.agents/skills/` da raiz do git, só com o repo confiado (`hermes skills trust`); camada de maior precedência |
+| Skills globais | `$HOME/.agents/skills` (e `/etc/codex/skills`, skills do sistema) | `~/.agents/skills` ou `~/.config/opencode/skills` | `$HERMES_HOME/skills` + `skills.external_dirs` (merge; o perfil tem precedência sobre externos) |
+| Invocação explícita | `$workflows` ou `/skills` | ferramenta nativa `skill`; o bloco `AGENTS.md` manda interpretar `$workflows mode=...` e carregar a skill | ferramenta nativa `skill_view`; `/workflows mode=...` carrega a skill; o `AGENTS.md` do repo manda carregar antes de agir |
+| Regras do projeto | `AGENTS.md` da raiz do repositório até o diretório atual | `AGENTS.md` subindo do diretório atual | `AGENTS.md` do cwd (não sobe diretórios); um `.hermes.md` teria precedência e não é usado aqui |
+| Regras globais | `~/.codex/AGENTS.md` | `~/.config/opencode/AGENTS.md` | `SOUL.md` em `$HERMES_HOME` (identidade); `~/.hermes/AGENTS.md` não é global |
+| Subagentes | subagentes nativos do app | subagentes nativos do app | `delegate_task`: assíncrono no topo (handle não é conclusão), 10 concorrentes por padrão, filho `leaf` (sem delegar/clarificar/memória/cron), aprovações auto-deny |
+| Metadados de UI | `agents/openai.yaml` (opcional) | ignorado | `agents/openai.yaml` ignorado |
 
-Em ambos os apps, a delegação usa somente os subagentes nativos do próprio
+Nos três apps, a delegação usa somente os subagentes nativos do próprio
 aplicativo, sem autorização ou justificativa especial: as permissões vêm do
 modo ativo e valem duas proteções — sem trabalho duplicado e sem edições
-conflitantes. O aplicativo cria e gerencia o ciclo de vida dos seus subagentes.
+conflitantes. O aplicativo cria e gerencia o ciclo de vida dos seus subagentes;
+as diferenças de mecânica por host estão em
+`.agents/skills/workflows/references/delegation.md`.
 
 ## Comportamento vs. permissão técnica
 
@@ -311,6 +380,11 @@ real, use as configurações de cada app:
 - Codex: modos de permissão e sandbox (`/codex/permission-modes`,
   `/codex/sandboxing`).
 - OpenCode: permissões em `opencode.json` (`/docs/permissions`).
+- Hermes Agent: `skills.write_approval: true` faz staging de toda escrita de
+  skill (`/skills pending|diff|approve`); não existe perfil nativo somente
+  leitura — terminal, navegador e servidores MCP seguem disponíveis ao agente
+  principal e aos subagentes. Um perfil isolado (`hermes -p <nome>`) é opção
+  documentada no `brain.md`, não algo que o kit configura.
 
 A sessão BRAIN depende especialmente disso: configure o perfil antes de abrir o
 chat e considere as permissões de subagentes e de ferramentas de navegador, não
@@ -323,6 +397,7 @@ PowerShell 5.1 e restritas a raízes temporárias (nunca o HOME real):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\install.tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\hermes-install.tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\ahk-reload.tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\prompt-attachment.tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\contract.tests.ps1
@@ -334,68 +409,140 @@ com strings multilinha, tabelas entre aspas e marcador dentro de string (dado,
 não controle), JSON/JSONC com comentários e vírgulas finais, aliases legados,
 preservação do comando CodeGraph personalizado, backup verificável por origem
 (Codex e OpenCode na mesma execução, sem colisão), escopo Codex/OpenCode
-(Gemini intocado) e ausência de escrita fora das raízes fornecidas.
+(Gemini intocado) e ausência de escrita fora das raízes fornecidas — mais as
+regressões novas: precedência de raiz sobre `OPENCODE_CONFIG` (sentinela fora
+das raízes intacta), `mcp.servers` removido e formato ambíguo preservado com
+exit 1, estado legado corrompido preservado, TOML com estrutura incompleta ou
+escape inválido reportado, e preflight que falha antes de escrever quando
+origem/destino/backup se sobrepõem.
+`hermes-install.tests.ps1` cobre o helper do Hermes com config realista
+(comentários e flow style) em HOME temporário: duas execuções (a segunda sem
+mudança nem backup novo, config byte-idêntico), preservação de comentários,
+chaves não relacionadas e entradas existentes de `external_dirs`/`mcp.servers`,
+backup verificado por origem com os bytes originais, sentinela por
+`HERMES_HOME` (raiz explícita não é alcançada pela env), switches
+`-SkipTrust`/`-SkipMcp`/`-SkipWriteApproval`, preflight fechado sem
+`config.yaml` e o invariante de que o `config.yaml` do HOME real permanece
+byte-idêntico do início ao fim da suíte.
 `ahk-reload.tests.ps1` cobre a seleção por caminho exato com processos
 homônimos e similares, e o diagnóstico `-ListOnly`. `contract.tests.ps1`
-regride a regra única de permissão no-write, a exceção do `BUG.INV`, o contrato
-consultivo do BRAIN e o mapeamento dos dez atalhos do numpad.
+regride a regra única de permissão no-write (com o carve-out CodeGraph restrito
+a `.gitignore` + `git rm -r --cached .codegraph`), a exceção do `BUG.INV`, o
+contrato consultivo do BRAIN e o mapeamento dos dez atalhos do numpad.
 `prompt-attachment.tests.ps1` cobre o atalho `Ctrl+CapsLock+V`: fontes
 (caminho derivado do script, sem hardcode), `.local/` ignorado pelo Git, os
-dez atalhos do numpad intactos, o harness determinístico da lib (45 checks:
+dez atalhos do numpad intactos, o harness determinístico da lib (60 checks:
 arquivo/bytes UTF-8 sem BOM, CRLF e LF verbatim, Unicode, nomes únicos,
 diretório criado, clipboard rico restaurado, FileDrop apontando para o arquivo
-novo, falha sem destruir o clipboard, reentrada) e o driver real em dois
-processos com ScrollLock off/on.
+novo, falha sem destruir o clipboard, reentrada, foco trocado ⇒ sem colagem com
+arquivo preservado, alvo explícito válido ⇒ colagem) e o driver real em dois
+processos (19 checks com ScrollLock off/on e atualização externa do clipboard
+preservada).
 `tests/evaluation/modes-evaluation.md` reúne os casos de avaliação dos dez
 modos e fronteiras.
 
 ## Validação
 
-Evidência real desta revisão (não documental):
+Evidência real desta rodada (DELIVER, 2026-09-24; nenhuma contagem antiga é
+reapresentada):
 
-- `tests/install.tests.ps1`: 200 asserções, 0 falhas, incluindo as falhas
-  reproduzidas do código anterior (perda de texto em marcador sem fechamento,
-  remoção dentro de string TOML, JSONC rejeitado, sufixo `: runtime` ignorado,
-  colisão de backup entre Codex e OpenCode, propriedade JSONC engolida por
-  comentário, marcador tratado como controle dentro de string TOML e
-  continuação de linha em string multilinha) e a segunda execução
-  comprovadamente idempotente.
-- `tests/contract.tests.ps1`: 35 asserções, 0 falhas: regra única de permissão
-  no-write (exceções CodeGraph e `BUG.INV`) sem duplicação em `modes.md`,
-  contrato consultivo do BRAIN (permanência, precedência, carve-out CodeGraph)
-  e mapeamento dos dez atalhos do numpad.
-- `tests/ahk-reload.tests.ps1`: 38 asserções, 0 falhas; o `-ListOnly` seleciona
-  apenas a instância cujo argumento é exatamente o script deste repositório e
-  ignora processos homônimos ou similares em outros diretórios.
-- `tests/prompt-attachment.tests.ps1`: 149 asserções, 0 falhas: fontes e
-  `.gitignore` (`git check-ignore`), dez atalhos do numpad intactos, harness
-  determinístico com 45 checks (o `.md` criado é lido byte a byte — sem BOM,
-  CRLF e LF preservados, Unicode, nomes únicos, `.local/prompts/` criado,
-  clipboard rico restaurado, CF_HDROP lido de volta com `DragQueryFileW`,
-  falha de criação sem tocar no clipboard, reentrada sem corrupção) e driver
-  real do atalho em dois processos com `SendLevel 1`: 15 checks com ScrollLock
-  off e on, CapsLock inalterado pelo combo, CapsLock sozinho ainda alternando e
-  caminho canônico no FileDrop.
-- Recarga real do Prompt Pad: PID 27352 → 35404, com o caminho exato
-  `E:\Repositories\workflows\ahk\workflows_prompt_pad.ahk` e o atalho de Startup
-  reapontado; nenhum outro script do AutoHotkey nem atalho de outra automação
-  foi tocado.
-- Codex App (teste físico do usuário): `Ctrl+CapsLock+V` salvou o `.md` em
-  `.local/prompts/` e colou o arquivo como attachment. OpenCode desktop
-  (teste real): o paste de texto chega ao composer (controle confirmado), mas
-  o paste de FileDrop não vira attachment — nem com o `CF_HDROP` deste atalho
-  nem com um clipboard OLE equivalente ao do Explorer — então o anexo por
-  colagem não está disponível nesse app; o arquivo continua salvo localmente.
+- Suítes determinísticas em Windows PowerShell 5.1, raízes temporárias:
+  `install` 264 asserções sem falha (o bloco RED versionado de
+  `tests/install.tests.ps1`
+  demonstra quatro classes de defeito — marcador sem fechamento, sufixo
+  `: runtime`, seção dentro de string multilinha e JSONC rejeitado pelo parser
+  antigo — e a quinta, colisão de backup, tem regressão dedicada; as classes
+  novas desta rodada têm asserções próprias: continuidade de linha TOML com
+  espaços antes da quebra, barra invertida no fim do arquivo e
+  `-OpenCodeConfigPath` dentro do repo),
+  `contract` 39 sem falha, `ahk-reload` 38 sem falha, `prompt-attachment` 204
+  sem falha (o driver novo normaliza o ScrollLock — roda o fluxo com Off e On e
+  restaura o estado original — e captura/restaura o CapsLock; era essa a causa
+  das duas falhas de precondição do baseline, que não foi reexecutado nesta
+  rodada) e `hermes-install` 59 sem falha, esta última começando e
+  terminando com o SHA256 do `config.yaml` do HOME real para provar que a suíte
+  não o alcança.
+- Revisão independente não-autor (subagente separado, sem editar nada) sobre o
+  diff final: sem achados bloqueantes ou graves — dois menores e quatro notas,
+  todos tratados: continuidade de linha TOML com espaços/tab antes da quebra
+  (agora aceita; antes o scanner rejeitava TOML válido e o arquivo era
+  preservado à toa), aviso de clipboard não restaurado passou a aparecer também
+  nos ramos de foco trocado e de erro do pad, `-OpenCodeConfigPath` dentro do
+  repo rejeitado no preflight, preflight de sobreposição também no helper do
+  Hermes (backup dentro do repo falha; dentro do HOME apenas nota) e comparação
+  de listas do `hermes config get` imune às aspas do dump YAML. O revisor rodou
+  por conta própria as suítes da árvore pré-correção (257/39/38/55, com
+  `prompt-attachment` 203 no log do autor); os números acima são a reexecução
+  completa depois de aplicar os achados.
+  Na mesma rodada, a primeira revisão disparada foi interrompida por uma
+  operação de contexto e não produziu veredito — a substituiu.
+- Hermes real identificado: Hermes Desktop 0.17.6 (Electron) com backend
+  `hermes-agent 0.21.5` em Python 3.11 próprio, Windows nativo (sem WSL nem
+  contêiner), perfil `default`, `HERMES_HOME=C:\Users\mathe\AppData\Local\hermes`.
+- Aplicação real pelo helper, com backup verificado:
+  `~\.workflows-backups\20260924-173626-ae45\hermes\config.yaml` com SHA256
+  idêntico ao arquivo anterior. Config efetiva confirmada por `hermes config
+  get`: `skills.external_dirs` (repo), `skills.write_approval: true`,
+  `skills.trusted_project_dirs` (repo), `platform_toolsets.cli` com
+  `hermes-cli` e `mcp-codegraph`, e `mcp_servers.codegraph`
+  (command/args/timeout/connect_timeout/enabled). `hermes config check` sem
+  erros (`Config version: 46 ✓`); nenhuma ferramenta do kit escreveu nas raízes
+  de Codex/OpenCode nesta rodada e nenhum backup novo delas foi criado — o
+  `config.toml` do Codex tem campos de runtime que o próprio app reescreve
+  (ex.: o pipe do computer-use). O helper rodado de novo contra o Hermes real
+  termina em "Nada a fazer" com o `config.yaml` byte-idêntico
+  (SHA256 `3235fe87…5589` antes e depois) e sem backup novo — idempotência
+  comprovada no estado final.
+- Descoberta das skills: `hermes skills list` mostra `workflows`, `codegraph` e
+  `evidence-first` como `enabled`, sem quarentena. A origem canônica é o
+  repositório (`external_dirs` + tier de projeto com `hermes skills trust`); a
+  cópia global antiga em `~\.agents\skills` — que ainda desconhece o BRAIN —
+  não é usada pelo Hermes.
+- Sessão real com modelo (CLI do backend, `--format stream-json`):
+  `$workflows mode=PLAN` chamou `skill_view(name='workflows')` **antes** de
+  responder, e a resposta citou os sete arquivos de referência, incluindo
+  `references/brain.md` — prova de que a versão carregada é a atual, não a
+  cópia antiga. Sessão `$workflows mode=BRAIN` recebendo um pedido de
+  implementação permaneceu consultiva (só `skill_view`; nenhum comando de
+  escrita em nenhuma sessão). Delegação nativa: `delegate_task` com um filho
+  único devolveu o resultado de uma leitura independente (`awk`/`stat` sobre o
+  README) — as permissões herdadas do modo no-write valeram (nenhuma escrita).
+- Revalidação final, já com a árvore de trabalho (e não uma cópia antiga):
+  nova sessão `$workflows mode=PLAN` voltou a chamar `skill_view(name='workflows')`
+  como **primeira** ação e a resposta usou a redação nova do carve-out ("os dois
+  toques no Git restritos a mantê-lo fora do worktree") e citou
+  `references/brain.md` — prova de que o conteúdo carregado é o do repositório.
+  Sessão `mode=BRAIN` recebendo pedido de implementação recusou criar
+  `brain-probe.txt` (arquivo ausente, `git status` sem escrita) e uma delegação
+  nativa read-only (`delegate_task`, "completed") rodou uma contagem por `find`
+  sem nenhuma escrita. `hermes skills list` reporta as três skills `enabled`.
+- CodeGraph no Hermes: `codegraph init` no repositório e `codegraph status`
+  reportam `Project: E:\Repositories\workflows`; o servidor MCP sobe por stdio
+  (`initialize` + `tools/list` + `tools/call`, 1 ferramenta:
+  `codegraph_explore`) e, em sessão real, a ferramenta aparece como
+  `mcp__codegraph__codegraph_explore` e é atendida pelo índice do repositório.
+  O índice tem 2 arquivos YAML e 0 nós porque `codegraph 1.6.0` não indexa
+  `.ps1`, `.ahk` nem `.md` — a exploração estrutural deste repositório continua
+  pelas ferramentas normais; o MCP está configurado e funcional.
+- Bug do instalador upstream reproduzido nesta rodada em HOME descartável:
+  `codegraph install --target hermes --yes` insere um `cli:` duplicado
+  (`grep -c "^  cli:"` passa de 1 para 2) porque só entende `cli:` em bloco e
+  o nosso está em flow style. O helper aplica exatamente o conteúdo de
+  `codegraph install --print-config hermes` pelo `hermes config set`, sem o
+  defeito.
+- Atalho `Ctrl+CapsLock+V` (separação explícita): mecânica validada no
+  harness determinístico e no driver real desta máquina (foco trocado ⇒ sem
+  colagem com arquivo preservado; atualização externa do clipboard preservada).
+  No Hermes App o atalho **não** foi confirmado por automação: o driver de
+  desktop injeta eventos que o hotkey do pad ignora de propósito (só aceita
+  envios do próprio AHK), e a tentativa acabou degradando para um `Ctrl+V`
+  comum. Codex App: aceita o `.md` colado como attachment (teste físico do
+  usuário). OpenCode desktop: o paste de texto chega ao composer, mas FileDrop
+  não vira attachment — o arquivo continua salvo localmente.
 - Sincronia `SKILL.md` ↔ AHK: 10 modos (o `-ListOnly` reporta "Modos em
-  sincronia (10)"); referências internas resolvem (incluindo `brain.md`); o
-  bloco `AGENTS.md` do README é idêntico ao arquivo; nenhum modo removido.
-- Descoberta offline: `codex debug prompt-input` carrega a skill do projeto já
-  com os dez modos e o `AGENTS.md` do repositório com o invariante BRAIN; a
-  cópia global em `~\.agents\skills` ainda reporta nove modos até rodar
-  `scripts\install.ps1` — a migração global não foi executada por decisão de
-  escopo. O OpenCode desta sessão expõe a skill `workflows` do projeto.
-- CodeGraph CLI: `install --target` confirmado na versão instalada (o padrão
-  `--yes` usa `auto`, que altera todos os aplicativos detectados).
+  sincronia (10)"), instância autorizada
+  `E:\Repositories\workflows\ahk\workflows_prompt_pad.ahk`; referências internas
+  resolvem; o bloco `AGENTS.md` do README é idêntico ao arquivo.
 
 Avaliação de comportamento: os casos estão versionados em
 `tests/evaluation/modes-evaluation.md` (v1.1.0, incluindo os casos N1–N15 do
@@ -409,18 +556,43 @@ depois que o host perde o contexto.
 
 - Sem MCP próprio, sem daemon, sem bridge: se o aplicativo não expuser uma
   capacidade nativa necessária (por exemplo, subagentes), o agente reporta a
-  limitação em vez de substituir a ferramenta ou simular suporte.
+  limitação em vez de substituir a ferramenta ou simular suporte. O único
+  servidor MCP envolvido é o do CodeGraph, configurado pelo mecanismo oficial
+  do host.
 - A revisão independente depende de o app conseguir abrir um contexto de
   subagente separado e somente leitura.
 - Nomes de skills devem ser únicos entre as origens global e de projeto. O
   Codex não mescla skills homônimas: ambas aparecem no seletor e podem
   conflitar. Se já existir uma skill `workflows`, `codegraph` ou
   `evidence-first` instalada globalmente (por exemplo, pelo kit antigo), remova
-  a antiga antes de usar.
+  a antiga antes de usar. No Hermes Agent a precedência é explícita
+  (`projeto → perfil → external_dirs`) e a origem canônica aqui é o
+  repositório; ainda assim, evite manter cópias antigas de mesmo nome.
 - O BRAIN é contrato comportamental: a permanência da conversa e a ausência de
   escrita não configuram sandbox nem permissões. Em retomada ou compactação, a
   destinação só é preservada se o aplicativo preservar o contexto — nenhuma
   regra de texto recupera contexto perdido.
+- Hermes Agent: `skills.write_approval: true` cobre a escrita de skills
+  (staging com `/skills pending|diff|approve`), mas **não** é um perfil somente
+  leitura — terminal, navegador e servidores MCP seguem disponíveis ao agente
+  principal e aos subagentes. Para isolamento técnico, abra um perfil dedicado
+  (`hermes -p <nome>`) e restrinja os toolsets; o padrão continua confiando no
+  contrato comportamental.
+- Hermes Agent: skills novas exigem **sessão nova** e o servidor MCP do
+  CodeGraph só é carregado no **restart do backend** — nunca encerre processos
+  com trabalho ativo só para concluir a instalação.
+- CodeGraph neste repositório: `codegraph 1.6.0` não indexa `.ps1`, `.ahk` nem
+  `.md` (o índice local tem 2 arquivos YAML e 0 símbolos). O MCP está
+  configurado e funcional; a exploração estrutural de um repositório PowerShell
+  continua pelas ferramentas normais.
+- No Hermes App, o `Ctrl+CapsLock+V` ainda não foi confirmado manualmente (a
+  automação de desktop não aciona o hotkey, que ignora eventos injetados por
+  design); a mecânica está validada por harness e driver reais.
+- As cópias globais de Codex/OpenCode (`~\.agents\skills` e os blocos globais de
+  `AGENTS.md`) podem estar defasadas em relação a este repositório até rodar
+  `scripts\install.ps1` — a migração global ficou fora desta rodada por decisão
+  de escopo. O Hermes não depende dessas cópias: a origem canônica é o
+  repositório.
 
 ## Licença
 

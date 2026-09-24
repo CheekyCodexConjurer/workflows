@@ -51,6 +51,38 @@ For structural questions, answer directly with CodeGraph instead of delegating
 a file-reading exploration; when a subagent must explore, tell it to use
 CodeGraph first.
 
+## Host differences (report only what the host really exposes)
+
+Codex, OpenCode, and Hermes Agent expose native subagents with different
+mechanics; the rules above are host-independent, the mechanics are not. State
+the host limitation instead of simulating a missing capability.
+
+Hermes Agent (`delegate_task`), verified on the installed version:
+
+- **Asynchronous at the top level**: the call returns a handle immediately; a
+  handle is not completion. The result re-enters the conversation as a new
+  message when the whole batch finishes (independent completions are opt-in).
+  Finish what does not depend on the children, then end the turn; never poll or
+  present a started task as done.
+- **The child receives only `goal` + `context`** plus the workspace's project
+  context files (`AGENTS.md` chain); `SOUL.md` is not inherited. Pass every
+  needed fact explicitly.
+- **Toolsets are inherited; there is no per-child read-only mode.** In no-write
+  modes the read-only rule stays behavioral and binds every child. Children
+  (`leaf` role) cannot delegate further, ask clarifications, write memory, or
+  manage cron jobs.
+- **Approvals inside children are auto-denied** unless the user enables
+  `delegation.subagent_auto_approve`; never design a child that must wait for an
+  approval.
+- **Concurrency**: up to 10 parallel children by default
+  (`delegation.max_concurrent_children`, no ceiling); `worktree_isolation` is
+  off by default and stays off unless its behavior is evaluated.
+- **Not durable**: a background child is process-local and is lost if the parent
+  process exits. Work that must outlive the session belongs to a cron job or a
+  tracked background process started in the parent.
+- Independent review opens a fresh non-author child; the guardian of the
+  delivery remains the main agent.
+
 ## Progress checklist
 
 Keep one short, visible checklist per task when it helps the user follow along.
