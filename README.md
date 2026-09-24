@@ -154,7 +154,7 @@ $workflows mode=COMMIT            organiza a worktree em commits locais
 $workflows mode=BUG.INV           investigação de bug sem edição
 $workflows mode=BUG.FIX           correção de bug + regressão
 $workflows mode=DEBUG             investigação + correção
-$workflows mode=R.A.F.V           reparo manual + revalidação
+$workflows mode=AUDIT.FIX         auditoria ampla + correção
 ```
 
 - `PLAN` decide sozinho a profundidade: pode ser uma inspeção curta e a próxima
@@ -170,6 +170,11 @@ $workflows mode=R.A.F.V           reparo manual + revalidação
 - `COMMIT` organiza a worktree em commits locais: depois de uma tarefa, o
   escopo é o trabalho dela; chamado isolado, organiza a worktree inteira.
   Nunca faz push.
+- `AUDIT.FIX` é uma auditoria ampla e autônoma, com escrita e somente por
+  invocação explícita: prioriza por risco, comprova defeitos P0/P1/P2, corrige,
+  valida e encerra com cobertura e pendências explícitas. Trabalha com orçamento
+  finito e pode encerrar como parcial; nunca começa sozinha depois de `REVIEW`
+  ou `DELIVER`.
 - `ALINHAMENTO` é o estado implícito quando nenhum modo está ativo.
 
 A matriz completa (permissão e gate de conclusão de cada modo) está em
@@ -211,7 +216,7 @@ ativo. `ScrollLock` alterna o pad; o script inicia desligado.
 | `Numpad4` | `$workflows mode=BUG.INV` |
 | `Numpad5` | `$workflows mode=BUG.FIX` |
 | `Numpad6` | `$workflows mode=DEBUG` |
-| `Numpad7` | `$workflows mode=R.A.F.V` |
+| `Numpad7` | `$workflows mode=AUDIT.FIX` |
 | `Numpad9` | `$workflows mode=RESEARCH.DEEP` |
 
 Atualização/recarga, depois de editar o script (ou quando os modos mudarem):
@@ -256,14 +261,20 @@ real, use as configurações de cada app:
 ## Validação
 
 Checagens executadas: nove modos oficiais sem aliases antigos em nenhum
-arquivo; `ALINHAMENTO` implícito; permissões no-write/write/git-only; `PLAN`
-absorvendo profundidade e rework; `DELIVER` absorvendo toda a implementação;
-subagentes simples; gates de revisão e commit coerentes; referências internas
-íntegras; sincronia entre o `SKILL.md` e o script AHK conferida pela rotina de
-recarga. Prompt Pad recarregado e testado de ponta a ponta (Numpad0 -> PLAN e
-Numpad9 -> RESEARCH.DEEP injetados numa janela de teste); descoberta de skills
-confirmada offline nos dois apps (OpenCode `opencode debug skill`; Codex CLI
-`codex debug prompt-input`); nenhuma sessão real com modelo foi executada.
+arquivo; `AUDIT.FIX` definido como auditoria ampla com escrita e invocação
+explícita, orçamento finito e encerramento parcial permitido; `ALINHAMENTO`
+implícito; permissões no-write/write/git-only; `PLAN` absorvendo
+profundidade e rework; `DELIVER` absorvendo toda a implementação; subagentes
+simples; gates de revisão e commit coerentes; distinção entre defeito
+comprovado, suspeita e validação indisponível; referências internas íntegras;
+sincronia entre o `SKILL.md` e o script AHK conferida pela rotina de recarga.
+Prompt Pad recarregado pela rotina segura (somente a instância deste script
+reiniciada a partir dele e confirmada ativa; mapeamento `Numpad7 -> AUDIT.FIX`
+verificado no arquivo, sem injeção de tecla de ponta a ponta nesta rodada);
+descoberta
+de skills confirmada offline nos dois apps (OpenCode `opencode debug skill`;
+Codex CLI `codex debug prompt-input`); nenhuma sessão real com modelo foi
+executada.
 
 ## Limitações
 
