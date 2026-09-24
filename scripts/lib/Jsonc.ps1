@@ -6,7 +6,9 @@
 # comentario sem fechamento, literal nao suportado, chave "mcp" duplicada, valor
 # de "mcp" nao-objeto) lanca erro; o chamador preserva o arquivo e reporta.
 # Somente membros de topo do objeto "mcp" sao removidos, por spans, preservando
-# comentarios e todo o restante byte a byte.
+# comentarios e todo o restante byte a byte; nenhuma quebra de linha e removida
+# (pode sobrar linha vazia ou virgula final, ambos validos em JSONC) e o conjunto
+# de chaves e reconferido apos cada remocao, com falha fechada em divergencia.
 # Funcoes autocontidas: sem dependencia de helpers do install.ps1.
 
 function Get-JsoncWs {
@@ -164,6 +166,29 @@ function Get-JsoncObjectMembers {
     return @($members)
 }
 
+function Get-JsoncLineIndentStart {
+    param([string]$Text, [int]$KeyStart)
+    $start = $KeyStart
+    while ($start -gt 0 -and ($Text[$start - 1] -eq ' ' -or $Text[$start - 1] -eq "`t")) { $start-- }
+    return $start
+}
+
+function Test-JsoncKeySequenceEqual {
+    param($Expected, $Actual)
+    $expectedList = @($Expected)
+    $actualList = @($Actual)
+    if ($expectedList.Count -ne $actualList.Count) { return $false }
+    for ($i = 0; $i -lt $expectedList.Count; $i++) {
+        if ($expectedList[$i] -cne $actualList[$i]) { return $false }
+    }
+    return $true
+}
+
+function Get-JsoncObjectKeys {
+    param([string]$Text, [int]$ObjectStart)
+    return @(@(Get-JsoncObjectMembers -Text $Text -ObjectStart $ObjectStart) | ForEach-Object { $_.Key })
+}
+
 function Remove-JsoncMcpEntries {
     param([string]$Text, [string[]]$Keys)
     Test-JsoncSyntax -Text $Text
@@ -175,36 +200,51 @@ function Remove-JsoncMcpEntries {
     if ($mcpMembers.Count -gt 1) { throw "chave 'mcp' duplicada no topo da config" }
     $mcpStart = $mcpMembers[0].ValueStart
     if ($Text[$mcpStart] -ne '{') { throw "valor de 'mcp' nao e um objeto" }
+    $initialKeys = @(Get-JsoncObjectKeys -Text $Text -ObjectStart $mcpStart)
+    $expectedKeys = @($initialKeys | Where-Object { $Keys -cnotcontains $_ })
     $removed = [System.Collections.Generic.List[string]]::new()
     $result = $Text
     while ($true) {
         $members = @(Get-JsoncObjectMembers -Text $result -ObjectStart $mcpStart)
+        $beforeKeys = @($members | ForEach-Object { $_.Key })
         $victim = $null
         foreach ($member in $members) {
             if ($Keys -ccontains $member.Key) { $victim = $member; break }
         }
         if ($null -eq $victim) { break }
         if ($victim.CommaAfter -ge 0) {
-            $start = $victim.KeyStart
-            while ($start -gt 0 -and ($result[$start - 1] -eq ' ' -or $result[$start - 1] -eq "`t")) { $start-- }
-            if ($start -gt 0 -and ($result[$start - 1] -eq "`n" -or $result[$start - 1] -eq "`r")) {
-                if ($result[$start - 1] -eq "`n" -and $start -gt 1 -and $result[$start - 2] -eq "`r") { $start -= 2 } else { $start-- }
-            }
+            $start = Get-JsoncLineIndentStart -Text $result -KeyStart $victim.KeyStart
             $result = $result.Substring(0, $start) + $result.Substring($victim.CommaAfter + 1)
         } elseif ($victim.CommaBefore -ge 0) {
             $between = $result.Substring($victim.CommaBefore + 1, $victim.KeyStart - $victim.CommaBefore - 1)
-            if ($between.Contains('/')) {
-                $result = $result.Substring(0, $victim.KeyStart) + $result.Substring($victim.ValueEnd)
+            if ($between.IndexOf("`n") -ge 0 -or $between.IndexOf("`r") -ge 0 -or $between.IndexOf('/') -ge 0) {
+                $start = Get-JsoncLineIndentStart -Text $result -KeyStart $victim.KeyStart
+                $result = $result.Substring(0, $start) + $result.Substring($victim.ValueEnd)
             } else {
                 $result = $result.Substring(0, $victim.CommaBefore) + $result.Substring($victim.ValueEnd)
             }
         } else {
-            $result = $result.Substring(0, $victim.KeyStart) + $result.Substring($victim.ValueEnd)
+            $start = Get-JsoncLineIndentStart -Text $result -KeyStart $victim.KeyStart
+            $result = $result.Substring(0, $start) + $result.Substring($victim.ValueEnd)
         }
         $removed.Add($victim.Key)
+        $afterKeys = @(Get-JsoncObjectKeys -Text $result -ObjectStart $mcpStart)
+        $expectedNow = [System.Collections.Generic.List[string]]::new()
+        $skippedVictim = $false
+        foreach ($key in $beforeKeys) {
+            if (-not $skippedVictim -and $key -ceq $victim.Key) { $skippedVictim = $true; continue }
+            $expectedNow.Add($key)
+        }
+        if (-not (Test-JsoncKeySequenceEqual -Expected @($expectedNow) -Actual $afterKeys)) {
+            throw "JSONC: conjunto de chaves divergiu apos a remocao (falha fechada)"
+        }
     }
     Test-JsoncSyntax -Text $result
     $finalMembers = @(Get-JsoncObjectMembers -Text $result -ObjectStart $mcpStart)
+    $finalKeys = @($finalMembers | ForEach-Object { $_.Key })
+    if (-not (Test-JsoncKeySequenceEqual -Expected $expectedKeys -Actual $finalKeys)) {
+        throw "JSONC: conjunto final de chaves divergiu (falha fechada)"
+    }
     foreach ($member in $finalMembers) {
         if ($Keys -ccontains $member.Key) { throw "chave legada persiste apos a edicao" }
     }

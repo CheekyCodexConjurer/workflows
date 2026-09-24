@@ -333,6 +333,69 @@ Assert-Equal 0 $bomPersonalRun.ExitCode 'TOML com BOM e conteudo pessoal: exit c
 Assert-Equal $bomPersonalSha (Get-Sha (Join-Path $bomPersonalEnv.Codex 'config.toml')) 'TOML com BOM e conteudo pessoal: arquivo intacto'
 Assert-True ((Read-Utf8 (Join-Path $bomPersonalEnv.Codex 'config.toml'))[0] -eq [char]0xFEFF) 'TOML com BOM e conteudo pessoal: BOM preservado'
 
+Write-Host '== TOML: marcador do kit dentro de string multilinha e dado ==' -ForegroundColor Cyan
+$docBlock = 'doc = """' + "`n" + '# BEGIN CODEX-WORKFLOWS-KIT: runtime' + "`n" + 'texto [mcp_servers.serena] literal' + "`n" + '# END CODEX-WORKFLOWS-KIT: runtime' + "`n" + '"""'
+$literalBlock = "literal = '''" + "`n" + '# BEGIN CODEX-WORKFLOWS-KIT: features' + "`n" + '# END CODEX-WORKFLOWS-KIT: features' + "`n" + "'''"
+$tomlStringText = '[notes]' + "`n" + $docBlock + "`n" + $literalBlock + "`n" + "`n" +
+    '# BEGIN CODEX-WORKFLOWS-KIT: backend mcp_servers.serena' + "`n" + '[mcp_servers.serena]' + "`n" + 'command = "serena"' + "`n" + '# END CODEX-WORKFLOWS-KIT: backend mcp_servers.serena' + "`n" + "`n" +
+    '[keep]' + "`n" + 'y = 1' + "`n"
+$tomlStringEnv = New-TestEnvironment
+New-Item -ItemType Directory -Force -Path $tomlStringEnv.Codex | Out-Null
+Write-Utf8 (Join-Path $tomlStringEnv.Codex 'config.toml') $tomlStringText
+$tomlStringRun = Invoke-Install -TestEnv $tomlStringEnv
+Assert-Equal 0 $tomlStringRun.ExitCode 'TOML string markers: exit code 0'
+$tomlStringResult = Read-Utf8 (Join-Path $tomlStringEnv.Codex 'config.toml')
+Assert-True ($tomlStringResult.Contains($docBlock)) 'TOML string markers: string basica multilinha byte-identica'
+Assert-True ($tomlStringResult.Contains($literalBlock)) 'TOML string markers: string literal multilinha byte-identica'
+Assert-True (-not $tomlStringResult.Contains('backend mcp_servers.serena')) 'TOML string markers: bloco real fora de string removido'
+Assert-True (-not $tomlStringResult.Contains('command = "serena"')) 'TOML string markers: secao alvo removida'
+Assert-True ($tomlStringResult.Contains('[keep]') -and $tomlStringResult.Contains('y = 1')) 'TOML string markers: conteudo pessoal preservado'
+
+$markerInsideOnlyText = '[notes]' + "`n" + 'doc = """' + "`n" + '# BEGIN CODEX-WORKFLOWS-KIT: runtime' + "`n" + '"""' + "`n"
+$markerInsideOnlyEnv = New-TestEnvironment
+New-Item -ItemType Directory -Force -Path $markerInsideOnlyEnv.Codex | Out-Null
+Write-Utf8 (Join-Path $markerInsideOnlyEnv.Codex 'config.toml') $markerInsideOnlyText
+$markerInsideOnlySha = Get-Sha (Join-Path $markerInsideOnlyEnv.Codex 'config.toml')
+$markerInsideOnlyRun = Invoke-Install -TestEnv $markerInsideOnlyEnv
+Assert-Equal 0 $markerInsideOnlyRun.ExitCode 'TOML marcador incompleto dentro de string: sem erro estrutural'
+Assert-True (-not $markerInsideOnlyRun.Output.Contains('Marcador do kit presente')) 'TOML marcador incompleto dentro de string: sem falso positivo'
+Assert-Equal $markerInsideOnlySha (Get-Sha (Join-Path $markerInsideOnlyEnv.Codex 'config.toml')) 'TOML marcador incompleto dentro de string: arquivo intacto'
+
+$continuationA = 'doc = """x\' + "`n" + '# BEGIN CODEX-WORKFLOWS-KIT: fake # """' + "`n" + 'real = 1' + "`n"
+$continuationEnvA = New-TestEnvironment
+New-Item -ItemType Directory -Force -Path $continuationEnvA.Codex | Out-Null
+Write-Utf8 (Join-Path $continuationEnvA.Codex 'config.toml') $continuationA
+$continuationRunA = Invoke-Install -TestEnv $continuationEnvA
+Assert-Equal 0 $continuationRunA.ExitCode 'TOML continuacao LF: config valido processado sem erro estrutural'
+Assert-True (-not $continuationRunA.Output.Contains('Marcador')) 'TOML continuacao LF: linha falsa nao tratada como marcador'
+Assert-TextEquals $continuationA (Read-Utf8 (Join-Path $continuationEnvA.Codex 'config.toml')) 'TOML continuacao LF: string byte-identica'
+
+$continuationB = 'doc = """x\' + "`n" + '# BEGIN CODEX-WORKFLOWS-KIT: runtime' + "`n" + '# END CODEX-WORKFLOWS-KIT: runtime' + "`n" + '"""' + "`n" + 'real = 1' + "`n"
+$continuationEnvB = New-TestEnvironment
+New-Item -ItemType Directory -Force -Path $continuationEnvB.Codex | Out-Null
+Write-Utf8 (Join-Path $continuationEnvB.Codex 'config.toml') $continuationB
+$continuationRunB = Invoke-Install -TestEnv $continuationEnvB
+Assert-Equal 0 $continuationRunB.ExitCode 'TOML continuacao LF com par: config valido processado'
+Assert-TextEquals $continuationB (Read-Utf8 (Join-Path $continuationEnvB.Codex 'config.toml')) 'TOML continuacao LF com par: marcadores dentro da string ficam como dado'
+
+$continuationC = 'doc = """x\' + "`n" + '"""' + "`n" + '# BEGIN CODEX-WORKFLOWS-KIT: runtime' + "`n" + '# END CODEX-WORKFLOWS-KIT: runtime'
+$continuationEnvC = New-TestEnvironment
+New-Item -ItemType Directory -Force -Path $continuationEnvC.Codex | Out-Null
+Write-Utf8 (Join-Path $continuationEnvC.Codex 'config.toml') $continuationC
+$continuationRunC = Invoke-Install -TestEnv $continuationEnvC
+Assert-Equal 0 $continuationRunC.ExitCode 'TOML continuacao LF marcador final: exit code 0'
+$continuationResultC = Read-Utf8 (Join-Path $continuationEnvC.Codex 'config.toml')
+Assert-True (-not $continuationResultC.Contains('CODEX-WORKFLOWS-KIT')) 'TOML continuacao LF marcador final sem newline: reconhecido e removido'
+Assert-True ($continuationResultC.Contains('doc = """x\' + "`n" + '"""')) 'TOML continuacao LF marcador final: string preservada'
+
+$continuationD = 'doc = """x\' + "`r`n" + '# BEGIN CODEX-WORKFLOWS-KIT: fake # """' + "`r`n" + 'real = 1' + "`r`n"
+$continuationEnvD = New-TestEnvironment
+New-Item -ItemType Directory -Force -Path $continuationEnvD.Codex | Out-Null
+Write-Utf8 (Join-Path $continuationEnvD.Codex 'config.toml') $continuationD
+$continuationRunD = Invoke-Install -TestEnv $continuationEnvD
+Assert-Equal 0 $continuationRunD.ExitCode 'TOML continuacao CRLF: consistente com LF'
+Assert-TextEquals $continuationD (Read-Utf8 (Join-Path $continuationEnvD.Codex 'config.toml')) 'TOML continuacao CRLF: string byte-identica'
+
 $tomlInvalidEnv = New-TestEnvironment
 New-Item -ItemType Directory -Force -Path $tomlInvalidEnv.Codex | Out-Null
 Copy-Item -LiteralPath (Join-Path $configRoot 'codex-config-invalid.toml') -Destination (Join-Path $tomlInvalidEnv.Codex 'config.toml') -Force
@@ -418,6 +481,61 @@ Assert-True (-not $commentResult.Text.Contains('serena')) 'JSONC: ultima entrada
 $unsupportedThrew = $false
 try { $null = Remove-JsoncMcpEntries -Text ('{ "mcp": {}, "n": +1 }') -Keys $legacyMcpKeys } catch { $unsupportedThrew = $true }
 Assert-True $unsupportedThrew 'JSONC: literal nao suportado falha fechado'
+
+Write-Host '== JSONC: comentario de linha nao engole propriedade seguinte ==' -ForegroundColor Cyan
+function Get-JsoncMcpKeys {
+    param([string]$Text)
+    $rootStart = Get-JsoncWs -Text $Text -Index 0
+    $top = @(Get-JsoncObjectMembers -Text $Text -ObjectStart $rootStart)
+    $mcp = @($top | Where-Object { $_.Key -ceq 'mcp' })[0]
+    return @(@(Get-JsoncObjectMembers -Text $Text -ObjectStart $mcp.ValueStart) | ForEach-Object { $_.Key })
+}
+
+$reportShapeLf = '{"mcp": {' + "`n" + ' // comentario' + "`n" + ' "serena": {}, "personal-tool": {}' + "`n" + ' }}'
+$reportLf = Remove-JsoncMcpEntries -Text $reportShapeLf -Keys @('serena')
+$reportLfKeys = @(Get-JsoncMcpKeys -Text $reportLf.Text)
+Assert-True ($reportLfKeys -ccontains 'personal-tool') 'JSONC report LF: personal-tool continua ativo'
+Assert-True ($reportLfKeys -cnotcontains 'serena') 'JSONC report LF: serena removida'
+Assert-TextContains $reportLf.Text '// comentario' 'JSONC report LF: comentario preservado'
+Assert-True ($reportLf.Text.IndexOf('// comentario') -lt $reportLf.Text.IndexOf('"personal-tool"')) 'JSONC report LF: comentario segue antes da propriedade'
+
+$reportShapeCrlf = '{"mcp": {' + "`n" + ' // comentario' + "`r`n" + ' "serena": {}, "personal-tool": {}' + "`r`n" + ' }}'
+$reportCrlf = Remove-JsoncMcpEntries -Text $reportShapeCrlf -Keys @('serena')
+$reportCrlfKeys = @(Get-JsoncMcpKeys -Text $reportCrlf.Text)
+Assert-True ($reportCrlfKeys -ccontains 'personal-tool') 'JSONC report CRLF: personal-tool continua ativo'
+Assert-TextContains $reportCrlf.Text '// comentario' 'JSONC report CRLF: comentario preservado'
+
+$sharedLineShape = '{"mcp": {"serena": {}, // c' + "`n" + '"personal-tool": {}}}'
+$sharedLine = Remove-JsoncMcpEntries -Text $sharedLineShape -Keys @('serena')
+$sharedLineKeys = @(Get-JsoncMcpKeys -Text $sharedLine.Text)
+Assert-True ($sharedLineKeys -ccontains 'personal-tool') 'JSONC comentario apos virgula: personal-tool continua ativo'
+Assert-TextContains $sharedLine.Text '// c' 'JSONC comentario apos virgula: comentario preservado'
+
+$middleVariant = '{' + "`n" + ' "mcp": {' + "`n" + ' "keep": 1,' + "`n" + ' // comentario' + "`n" + ' "serena": {}, "personal-tool": {}' + "`n" + ' }' + "`n" + '}'
+$middleVariantResult = Remove-JsoncMcpEntries -Text $middleVariant -Keys @('serena')
+$middleVariantKeys = @(Get-JsoncMcpKeys -Text $middleVariantResult.Text)
+Assert-True (($middleVariantKeys -ccontains 'keep') -and ($middleVariantKeys -ccontains 'personal-tool')) 'JSONC vÃ­tima do meio: keep e personal-tool ativos'
+Assert-TextContains $middleVariantResult.Text '// comentario' 'JSONC vÃ­tima do meio: comentario preservado'
+
+$orderShape = '{"mcp":{"aaa":1,"serena":{"x":1},"bbb":2,"context7":{"y":2},"ccc":3}}'
+$orderResult = Remove-JsoncMcpEntries -Text $orderShape -Keys @('serena', 'context7')
+$orderKeys = @(Get-JsoncMcpKeys -Text $orderResult.Text)
+Assert-True (($orderKeys -join ',') -ceq 'aaa,bbb,ccc') 'JSONC primeira/meio: membros e ordem preservados'
+$orderAgain = Remove-JsoncMcpEntries -Text $orderResult.Text -Keys @('serena', 'context7')
+Assert-TextEquals $orderResult.Text $orderAgain.Text 'JSONC primeira/meio: segunda passada idempotente'
+
+$commentShape = '{' + "`n" + '  "mcp": {' + "`n" + '    /* antes */' + "`n" + '    "serena": { "a": 1 }, // depois' + "`n" + '    "keep": { "b": 2 } /* fim */' + "`n" + '  }' + "`n" + '}'
+$commentRemoved = Remove-JsoncMcpEntries -Text $commentShape -Keys @('serena')
+$commentRemovedKeys = @(Get-JsoncMcpKeys -Text $commentRemoved.Text)
+Assert-True ($commentRemovedKeys -ccontains 'keep') 'JSONC comentarios: keep continua ativo'
+Assert-TextContains $commentRemoved.Text '/* antes */' 'JSONC comentarios: comentario de bloco antes preservado'
+Assert-TextContains $commentRemoved.Text '/* fim */' 'JSONC comentarios: comentario de bloco depois preservado'
+Assert-TextContains $commentRemoved.Text '// depois' 'JSONC comentarios: comentario de linha depois preservado'
+$commentLines = @($commentRemoved.Text -split "`n")
+$commentLine = @($commentLines | Where-Object { $_.Contains('// depois') })
+Assert-True (($commentLine.Count -eq 1) -and (-not $commentLine[0].Contains('keep'))) 'JSONC comentarios: comentario nao foi movido para a propriedade seguinte'
+$commentAgain = Remove-JsoncMcpEntries -Text $commentRemoved.Text -Keys @('serena')
+Assert-TextEquals $commentRemoved.Text $commentAgain.Text 'JSONC comentarios: segunda passada idempotente'
 
 $envConfigEnv = New-TestEnvironment
 New-Item -ItemType Directory -Force -Path $envConfigEnv.Codex | Out-Null

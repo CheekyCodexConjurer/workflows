@@ -218,11 +218,12 @@ function Get-LineSpans {
 }
 
 function Get-KitMarkerMap {
-    param([string]$Text)
+    param([string]$Text, [bool[]]$LineIsCode = $null)
     $markers = [System.Collections.Generic.List[object]]::new()
     if ($Text.IndexOf('CODEX-WORKFLOWS-KIT', [StringComparison]::Ordinal) -ge 0) {
         $lines = Get-LineSpans -Text $Text
         for ($idx = 0; $idx -lt $lines.Count; $idx++) {
+            if ($null -ne $LineIsCode -and ($idx -ge $LineIsCode.Count -or -not $LineIsCode[$idx])) { continue }
             $line = $lines[$idx].Content.TrimEnd([char]13, [char]10)
             $m = [regex]::Match($line, $kitMarkerPattern)
             if ($m.Success) {
@@ -277,8 +278,8 @@ function Remove-KitMarkerBlocks {
 }
 
 function Remove-KitMarkerLines {
-    param([string]$Text)
-    $map = Get-KitMarkerMap -Text $Text
+    param([string]$Text, [bool[]]$LineIsCode = $null)
+    $map = Get-KitMarkerMap -Text $Text -LineIsCode $LineIsCode
     if ($map.Markers.Count -eq 0) { return $Text }
     $result = $Text
     for ($i = $map.Markers.Count - 1; $i -ge 0; $i--) {
@@ -406,7 +407,8 @@ function Update-CodexConfig {
     }
     $text = $original
     try {
-        $text = Remove-KitMarkerLines -Text $text
+        $scan = Get-TomlScan -Text $text
+        $text = Remove-KitMarkerLines -Text $text -LineIsCode $scan.LineIsCode
         $text = Remove-TomlSections -Text $text -Names $legacyToml
     } catch {
         Add-Problem "Config do Codex nao suportada ($path): $($_.Exception.Message). Arquivo preservado."
@@ -551,11 +553,22 @@ function Write-Validation {
             Add-Problem "config.toml ilegivel: $($_.Exception.Message)"
         }
         if ($null -ne $toml) {
-            if ($toml.IndexOf('CODEX-WORKFLOWS-KIT', [StringComparison]::Ordinal) -ge 0) {
-                Add-Problem "Marcador do kit presente no config.toml"
-            }
+            $scan = $null
             try {
-                $headers = @(Get-TomlHeaders -Text $toml)
+                $scan = Get-TomlScan -Text $toml
+            } catch {
+                Add-Problem "config.toml ilegivel/nao suportado: $($_.Exception.Message)"
+            }
+            if ($null -ne $scan) {
+                try {
+                    $markerMap = Get-KitMarkerMap -Text $toml -LineIsCode $scan.LineIsCode
+                    if ($markerMap.Markers.Count -gt 0) {
+                        Add-Problem "Marcador do kit presente no config.toml"
+                    }
+                } catch {
+                    Add-Problem "Marcadores do kit invalidos no config.toml: $($_.Exception.Message)"
+                }
+                $headers = @($scan.Headers)
                 foreach ($name in $legacyToml) {
                     $target = @($name.Split('.'))
                     foreach ($header in $headers) {
@@ -573,8 +586,6 @@ function Write-Validation {
                     }
                 }
                 if (-not $hasCodegraph) { Add-Note 'CodeGraph nao configurado no Codex (auto-preparacao autorizada).' }
-            } catch {
-                Add-Problem "config.toml ilegivel/nao suportado: $($_.Exception.Message)"
             }
         }
     }

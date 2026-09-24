@@ -5,6 +5,8 @@
 #   [[array-de-tabelas]] reconhecidos apenas fora de strings, chaves pontuadas com
 #   segmentos citados (["a.b"], [a."b"]); BOM UTF-8 inicial e ignorado para deteccao
 #   de inicio de linha, mas preservado byte a byte na escrita.
+# Get-TomlScan expoe Headers e LineIsCode (inicio de cada linha em estado 'code'),
+# usado pelo install.ps1 para so reconhecer marcadores de comentario fora de strings.
 # Politica fail-closed: qualquer constructo fora deste subconjunto (string ou
 # comentario sem fechamento, cabecalho/escape/segmento invalido) lanca erro; o
 # chamador preserva o arquivo e reporta. Nada e removido por aproximacao.
@@ -128,9 +130,11 @@ function Read-TomlHeader {
     return [pscustomobject]@{ Segments = @($segments); IsArray = $isArray; Start = $Index; AfterIndex = $i }
 }
 
-function Get-TomlHeaders {
+function Get-TomlScan {
     param([string]$Text)
     $headers = [System.Collections.Generic.List[object]]::new()
+    $lineStates = [System.Collections.Generic.List[bool]]::new()
+    $lineStates.Add($true)
     $n = $Text.Length
     $i = 0
     $lineStart = 0
@@ -145,6 +149,7 @@ function Get-TomlHeaders {
                 $i++
                 $lineStart = $i
                 $atLineStart = $true
+                $lineStates.Add($true)
                 continue
             }
             if ($atLineStart -and [int]$c -eq 0xFEFF) {
@@ -217,8 +222,17 @@ function Get-TomlHeaders {
         if ($state -eq 'mlbasic') {
             if ($c -eq '\') {
                 if (($i + 1) -lt $n -and ($Text[$i + 1] -eq "`r" -or $Text[$i + 1] -eq "`n")) {
-                    $i += 2
-                    while ($i -lt $n -and ($Text[$i] -eq ' ' -or $Text[$i] -eq "`t" -or $Text[$i] -eq "`r" -or $Text[$i] -eq "`n")) { $i++ }
+                    if ($Text[$i + 1] -eq "`r" -and ($i + 2) -lt $n -and $Text[$i + 2] -eq "`n") { $i += 3 } else { $i += 2 }
+                    $lineStates.Add($false)
+                    while ($i -lt $n -and ($Text[$i] -eq ' ' -or $Text[$i] -eq "`t" -or $Text[$i] -eq "`r" -or $Text[$i] -eq "`n")) {
+                        if ($Text[$i] -eq "`r") {
+                            if (($i + 1) -lt $n -and $Text[$i + 1] -eq "`n") { $i++ }
+                            $lineStates.Add($false)
+                        } elseif ($Text[$i] -eq "`n") {
+                            $lineStates.Add($false)
+                        }
+                        $i++
+                    }
                     continue
                 }
                 $i += 2
@@ -234,6 +248,12 @@ function Get-TomlHeaders {
                     continue
                 }
                 $i += $run
+                continue
+            }
+            if ($c -eq "`r" -or $c -eq "`n") {
+                if ($c -eq "`r" -and ($i + 1) -lt $n -and $Text[$i + 1] -eq "`n") { $i++ }
+                $i++
+                $lineStates.Add($false)
                 continue
             }
             $i++
@@ -252,12 +272,23 @@ function Get-TomlHeaders {
                 $i += $run
                 continue
             }
+            if ($c -eq "`r" -or $c -eq "`n") {
+                if ($c -eq "`r" -and ($i + 1) -lt $n -and $Text[$i + 1] -eq "`n") { $i++ }
+                $i++
+                $lineStates.Add($false)
+                continue
+            }
             $i++
             continue
         }
     }
     if ($state -ne 'code') { throw "TOML: string multilinha sem fechamento" }
-    return @($headers)
+    return [pscustomobject]@{ Headers = @($headers); LineIsCode = @($lineStates) }
+}
+
+function Get-TomlHeaders {
+    param([string]$Text)
+    return @((Get-TomlScan -Text $Text).Headers)
 }
 
 function Test-TomlNameMatch {
