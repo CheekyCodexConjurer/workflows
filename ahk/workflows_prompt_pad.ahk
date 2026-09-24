@@ -46,7 +46,7 @@ Numpad3::PastePrompt("$workflows mode=COMMIT")
 Numpad4::PastePrompt("$workflows mode=BUG.INV")
 Numpad5::PastePrompt("$workflows mode=BUG.FIX")
 Numpad6::PastePrompt("$workflows mode=DEBUG")
-Numpad7::PastePrompt("$workflows mode=R.A.F.V")
+Numpad7::PastePrompt("$workflows mode=AUDIT.FIX")
 ; Numpad8 e NumpadDot livres (modos removidos).
 Numpad9::PastePrompt("$workflows mode=RESEARCH.DEEP")
 
