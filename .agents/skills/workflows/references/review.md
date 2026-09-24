@@ -33,8 +33,9 @@ concurrency, routing, external integration, realistic data volume, or a web UI
 route, collect observed runtime evidence on the reviewed diff: health or
 readiness latency, persistent state, or a local browser check with a screenshot
 artifact. Static inspection and green unit tests alone are not proof. If the
-proof is unavailable or unsafe, never invent it: keep the delivery blocked
-until the evidence exists or the user explicitly accepts the limitation.
+proof is unavailable or unsafe, never invent it: the affected unit stays
+unapproved until the evidence exists or the user explicitly accepts the
+limitation.
 
 ## Severity and verdict
 
@@ -52,9 +53,12 @@ findings, and only concrete structural impact, unsafe maintenance, or a clear
 responsibility violation blocks under the normal severity rules
 (`references/size.md`).
 
-`BLOCKED` requires a proven P0-P2 defect with observed evidence and a failing
-deterministic check. With green validation and zero P0-P2 blockers the verdict
-is `APPROVED`; P3/P4 are recorded as notes and never force repair cycles. One
+`APPROVED` requires green validation and zero proven P0-P2 blockers. `BLOCKED`
+requires a proven P0-P2 defect with observed evidence and a failing
+deterministic check. Required validation that is unavailable never becomes a
+P0-P2 defect by itself: the affected unit stays unapproved until the evidence
+exists or the user explicitly accepts the limitation, and it is reported as
+unvalidated. P3/P4 are recorded as notes and never force repair cycles. One
 review round per delivery; no subjective reply loops.
 
 ## Repair loop

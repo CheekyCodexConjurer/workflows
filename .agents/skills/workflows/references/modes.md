@@ -40,8 +40,9 @@ not unnecessarily enlarge large files (`references/size.md`). Flow: understand
 No-write. Review an implementation, architecture, diff, or delivery and produce
 proven findings. Absorbs quality audits: report structural or debt findings as
 findings, never edit code, and recommend `PLAN` or `DELIVER` when structural
-work is needed. May report excessive growth or mixed responsibilities as
-findings; size alone never blocks (`references/size.md`).
+work is needed and `AUDIT.FIX` when the user wants the audit corrected. May
+report excessive growth or mixed responsibilities as findings; size alone never
+blocks (`references/size.md`).
 
 ## COMMIT
 
@@ -75,10 +76,39 @@ investigating as needed, and reach a validated fix. Functional gate first
 regressions). `BUG.INV` first is never required. The modularity rule of
 `BUG.FIX` applies here too.
 
-## R.A.F.V
+## AUDIT.FIX
 
-Write, manual only. For a known repair batch from review, audit, or external
-feedback: apply the bounded repairs, revalidate, review, and commit locally.
-May include modularization when it is explicitly part of the repair batch
-(`references/size.md`). Never triggered automatically after `REVIEW` or
-`DELIVER`; only on explicit user request.
+Write, explicit only. A broad, autonomous repository audit: map the relevant
+structure, triage widely, deepen by risk (observed failures, error handling,
+trust boundaries, persistence, concurrency, contracts, integrations), prove
+each finding before repairing, fix consolidated proven P0-P2 defects as
+cohesive units, validate with the smallest meaningful existing check (tests,
+build, typecheck, static analysis — no repo-wide formatting, generic autofix,
+or tool-collection installation), and revisit only changed,
+dependency-affected, or newly evidenced areas. Without a scope the whole
+repository is the universe; a user-delimited area is respected. Distribute
+distinct areas or questions across subagents, never the same whole-repository
+audit to several at once. Never starts automatically after `REVIEW` or
+`DELIVER`.
+
+Each finding states location, trigger, expected and observed behavior,
+impact/severity, and evidence; never declare a reproduction that did not run. A
+proven defect justifies repair; a suspicion is investigated without automatic
+edit; unavailable validation keeps the affected unit unapproved without becoming
+a defect by itself. Duplicate findings and symptoms of one cause consolidate
+into one repair. Size alone, unused-looking code, low coverage, and cosmetics
+never justify repair; P3/P4 stay advisory.
+
+Set a finite budget before scanning — proportional to the repository's size and
+observed risk, respecting a user-given limit, covering subagents, and reserving
+room to validate, review, and close — and never raise it silently. Budget only
+on limits the host really exposes (time, work, measured tokens or cost); never
+invent consumption, promise a token ceiling, or build measurement
+infrastructure. Keep only a short verified/in-progress/pending view, never a
+coverage ledger or framework. When the budget ends, stop new exploration, keep
+started repairs safe and validated, and close as partial with pending areas
+stated; that partial close is legitimate here and does not conflict with the
+persistence of implementation modes. Classify every close as complete within
+the stated coverage, partial, or blocked by a concrete reason (authority,
+access, or user decision), and report coverage, results, and pendings: at most
+"no P0/P1/P2 found in the covered areas", with limitations, never "no bugs".

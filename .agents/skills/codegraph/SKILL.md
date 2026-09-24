@@ -142,7 +142,8 @@ Auxiliary skill for the existing modes; there is no CodeGraph workflow mode.
 - `REVIEW`: blast radius, affected dependencies, and structural impact.
 - `COMMIT`: Git and diff stay the authority; use it only for a real structural
   question about how changes relate.
-- `R.A.F.V`: when it helps understand the impact of the repairs.
+- `AUDIT.FIX`: when it helps map audit areas, understand repair impact, and
+  revisit affected dependencies.
 
 ## Subagents
 

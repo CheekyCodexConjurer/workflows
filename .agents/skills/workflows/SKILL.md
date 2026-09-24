@@ -15,7 +15,8 @@ requires it.
 
 - `$workflows mode=<MODE>` is the complete contract: the mode defines the
   capabilities, the change permission, the validation, and the done gate.
-  Treat trailing text as task context.
+  Treat trailing text as task context. Mode names are exact: a removed or
+  unknown mode is not an alias.
 - Without an active mode, the implicit state is `ALINHAMENTO`: conversational
   no-write discussion, idea refinement, and doubts without workflow ceremony
   (no formal plan, spec, todo list, approval gate, or delivery classification).
@@ -127,9 +128,11 @@ present unverified work as done.
 The user chooses the intention; the agent chooses depth and strategy. `PLAN`
 decides how deep to analyze, `DELIVER` decides how to implement, and no other
 mode exists for a deeper, safer, or phased variant of the same intention.
-Permissions are `no-write`, `write`, or `git-only`; the mode defines the
-permission and no strategy, delegation, or phase changes it. Per-mode operating
-notes are in `references/modes.md`.
+`AUDIT.FIX` is an explicitly requested write audit: a broad risk-prioritized
+scan that proves findings before consolidating repairs. Permissions are
+`no-write`, `write`, or `git-only`; the mode defines the permission and no
+strategy, delegation, or phase changes it. Per-mode operating notes are in
+`references/modes.md`.
 
 | Mode | Permission | Done gate |
 |---|---|---|
@@ -141,7 +144,7 @@ notes are in `references/modes.md`.
 | `BUG.INV` | no-write | evidence-backed cause or hypotheses and the next action |
 | `BUG.FIX` | write | regression check passes; local commit series; never push |
 | `DEBUG` | write | functional gate, then clean gate; local commit series; never push |
-| `R.A.F.V` | write | repair batch revalidated; local commit series; never push |
+| `AUDIT.FIX` | write | close classified as complete within stated coverage, partial, or blocked; proven P0-P2 defects fixed and validated; local commit series; never push |
 
 No-write rows never change product files; only the pre-authorized CodeGraph
 preparation exception applies (Contract). `COMMIT` organizes the worktree into
@@ -153,8 +156,8 @@ action without an explicit request.
 
 ## Delivery gate (write modes)
 
-Write modes (`DELIVER`, `BUG.FIX`, `DEBUG`) and manual `R.A.F.V` end with a
-validated, reviewed, scoped local commit series; never push.
+Write modes (`DELIVER`, `BUG.FIX`, `DEBUG`, `AUDIT.FIX`) end with a validated,
+reviewed, scoped local commit series; never push.
 `references/review.md` and `references/commit.md` own the gate details:
 
 - Record the baseline and path ownership before work; commit only the changes

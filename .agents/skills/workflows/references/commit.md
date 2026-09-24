@@ -6,9 +6,9 @@ unrelated worktree into one commit.
 
 ## Delivery commit gate
 
-Write modes (`DELIVER`, `BUG.FIX`, `DEBUG`) and manual `R.A.F.V` close with a
-validated, reviewed, scoped local commit series; never push. `R.A.F.V` is an
-explicitly requested separate mode, never run automatically.
+Write modes (`DELIVER`, `BUG.FIX`, `DEBUG`, `AUDIT.FIX`) close with a validated,
+reviewed, scoped local commit series; never push. `AUDIT.FIX` is explicitly
+requested only, never run automatically after `REVIEW` or `DELIVER`.
 
 - Record the baseline (status, staged and unstaged diffs, untracked files,
   merge/rebase state, branch, remotes, upstream) and the claim map/path
