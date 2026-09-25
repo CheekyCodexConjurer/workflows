@@ -1,6 +1,6 @@
 ---
 name: workflows
-description: Canonical `$workflows` mode contract. Use when a prompt invokes `$workflows mode=<MODE>` or asks for a workflow mode. Defines ALINHAMENTO (default no-write state), the ten modes with their permissions and done gates, native-subagent use free outside `BRAIN` (which is strictly individual), validation, independent review, commit discipline, and the progress checklist.
+description: Canonical `$workflows` mode contract. Use when a prompt invokes `$workflows mode=<MODE>` or asks for a workflow mode. Defines ALINHAMENTO (default no-write state), the nine modes with their permissions and done gates, proportional preparation and reuse of prior work, native-subagent use free outside `BRAIN` (which is strictly individual), validation, independent review, commit discipline, and the progress checklist.
 license: MIT
 ---
 
@@ -66,6 +66,42 @@ requires it.
   existing evidence, and define its event, allowed fields, retention, and
   removal before editing.
 
+## Preparation and reuse
+
+Before editing anything in a mode that changes something, the agent defines the
+expected result, examines the relevant area and what the change may affect,
+chooses a sufficient approach, and defines how it will verify the result; then
+it continues automatically under the mode's permissions and done gate. Depth is
+proportional to the change: a small, well-understood task gets brief
+preparation; a broad, uncertain, or cross-cutting change gets targeted
+investigation and step splitting where that helps. This preparation is not a
+separate mode, never creates one, and has no approval step of its own: never
+require a document, report, or public checklist for every task — communicate
+only what helps the user follow decisions, results, and impediments. An
+explicit request to only analyze or plan is respected: it never edits the
+project and never recreates a planning mode.
+
+Prior work is reused instead of repeated. When the agent receives an analysis,
+a plan, or valid evidence from earlier work — including `BRAIN` guidance — it
+reuses the objectives, decisions, constraints, and findings, checks the points
+that may have changed, and investigates the relevant gaps and contradictions.
+It never repeats the whole analysis by routine and never treats a received
+conclusion as proven when the evidence is missing; verification is proportional
+to the chance that something changed and to the consequences of a wrong fact.
+The executor remains responsible for confirming that the solution applies to
+the current state of the project.
+
+Adopt the principle: reuse existing evidence, investigate what is missing, and
+repeat a step only when there is a concrete reason. Investigation answers the
+questions the task needs; a localized change never turns into a general audit.
+The approach is updated on a scope change, a relevant discovery, a failure, or
+evidence that alters it — moving from one step to the next does not require new
+planning. Verification results stay valid while they remain applicable, and are
+repeated or extended when later changes, failures, or concrete doubts justify
+it. Ask the user only when a missing decision of theirs materially affects the
+result and investigation cannot resolve it; routine approval requests between
+preparation and execution do not exist.
+
 ## Subagents
 
 Use native subagents freely in any stage — investigation, planning,
@@ -114,7 +150,8 @@ the progress checklist.
 FRAME -> WORK -> VERIFY -> REVIEW -> DONE
 ```
 
-- FRAME: goal, expected behavior, validation, and done gate before acting.
+- FRAME: goal, expected behavior, validation, and done gate before acting —
+  preparation is proportional to the change (`Preparation and reuse`).
 - WORK: do the work directly or with subagents; parallelize independent fronts.
 - VERIFY: prove the affected behavior with deterministic validation and inspect
   the integrated diff. Prefer fast local CLI linters and formatters and AST
@@ -130,9 +167,10 @@ present unverified work as done.
 
 ## Modes
 
-The user chooses the intention; the agent chooses depth and strategy. `PLAN`
-decides how deep to analyze, `DELIVER` decides how to implement, and no other
-mode exists for a deeper, safer, or phased variant of the same intention.
+The user chooses the intention; the agent chooses depth and strategy.
+`DELIVER` absorbs every implementation strategy together with its proportional
+planning, and no other mode exists for a deeper, safer, or phased variant of
+the same intention.
 `AUDIT.FIX` is an explicitly requested write audit: a broad risk-prioritized
 scan that proves findings before consolidating repairs.
 `BRAIN` is the consultative mode: it investigates, questions, and prepares
@@ -146,7 +184,6 @@ strategy, delegation, or phase changes it. Operating notes per mode are in
 
 | Mode | Permission | Done gate |
 |---|---|---|
-| `PLAN` | no-write | plan or route backed by evidence, with depth proportional to the task |
 | `RESEARCH.DEEP` | no-write | research joined with sourced evidence, formatted per the request |
 | `DELIVER` | write | change implemented, tested, reviewed, and committed locally; never push |
 | `REVIEW` | no-write | proven findings |
@@ -196,7 +233,7 @@ preserved.
 
 ## No-write closure and final audit
 
-In no-write modes (`PLAN`, `RESEARCH.DEEP`, `REVIEW`, `BUG.INV`, `BRAIN`), the
+In no-write modes (`RESEARCH.DEEP`, `REVIEW`, `BUG.INV`, `BRAIN`), the
 done gate is strictly the mode deliverable; delivery review and commit series do
 not apply. `BRAIN` has no implementation or commit stage, its conversation
 never closes by gate or transitions to another mode, and it never delegates

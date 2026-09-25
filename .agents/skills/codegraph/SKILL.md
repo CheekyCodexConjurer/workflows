@@ -149,11 +149,11 @@ processes. Prefer failing cleanly and continuing without CodeGraph.
 
 Auxiliary skill for the existing modes; there is no CodeGraph workflow mode.
 
-- `PLAN`: use early for architecture, dependencies, boundaries, and blast
-  radius before planning.
 - `RESEARCH.DEEP`: internal-code research when relevant.
-- `DELIVER`: before and during implementation, to locate the right change
-  points, understand dependencies, split work, and coordinate subagents.
+- `DELIVER`: use early — before preparing the approach and during
+  implementation — for architecture, dependencies, boundaries, and blast
+  radius, then to locate the right change points, split work, and coordinate
+  subagents.
 - `BUG.INV`: follow call paths, relate components, and reduce hypotheses.
 - `BUG.FIX` / `DEBUG`: understand cause and impact before fixing.
 - `REVIEW`: blast radius, affected dependencies, and structural impact.

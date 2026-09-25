@@ -2,21 +2,12 @@
 
 The mode contract, permissions, and done gates live in `SKILL.md`. This
 reference adds only the operating notes each mode needs beyond its row.
+Proportional preparation and the reuse of prior work are cross-mode rules owned
+by `SKILL.md` (`Preparation and reuse`).
 Subagent use follows the active mode's permission and is free in every mode
 except `BRAIN`, which is strictly individual: the main model performs every
 read, research, analysis, and review personally, with no subagents and no
 delegation to other models, not even for reading or searching.
-
-## PLAN
-
-No-write. Absorbs all planning depth, proportional to the task: deliver the
-objective, the chosen route, the relevant risks, and the expected validation —
-a small change gets a short route, not a long document. Investigate further
-only when it can change the decision or close a material gap. Never implement
-inside the mode, and never require a separate mode to think deeper. When
-relevant, flag large touched files as structural risk and include
-modularization in the route when it is needed for a sustainable implementation;
-never turn unrelated large files into extra scope (`references/size.md`).
 
 ## RESEARCH.DEEP
 
@@ -49,7 +40,7 @@ No-write. Identify the requested target: a diff, a named implementation, or a
 broad review. A diff review also considers affected dependencies but does not
 become a full audit by default. Produce proven, actionable findings (location,
 condition, impact, evidence) and never edit code or apply autofix; report
-structural or debt findings as findings and recommend `PLAN` or `DELIVER` when
+structural or debt findings as findings and recommend `DELIVER` when
 structural work is needed and `AUDIT.FIX` when the user wants the audit
 corrected. There is no obligation to find defects; size alone never blocks
 (`references/size.md`).

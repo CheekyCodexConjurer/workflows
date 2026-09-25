@@ -10,6 +10,12 @@
   resposta depender materialmente dele.
 - Um modo explícito permanece ativo até seu gate de conclusão, cancelamento ou
   substituição explícita; nunca troque de modo automaticamente.
+- Antes de editar, faça preparação proporcional à mudança (resultado esperado,
+  área afetada, abordagem suficiente, como conferir) e siga automaticamente —
+  sem etapa de aprovação própria, documento obrigatório ou modo de
+  planejamento. Reaproveite análise, plano e evidência válidos de trabalho
+  anterior (inclusive orientação do BRAIN): investigue o que falta e repita uma
+  etapa só com motivo concreto.
 - `BRAIN` é o modo consultivo e estritamente individual: uma vez ativado,
   permanece a função daquela conversa — não fecha por gate, não implementa nem
   commita; o modelo principal faz pessoalmente toda leitura, pesquisa, análise

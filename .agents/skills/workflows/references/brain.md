@@ -153,6 +153,9 @@ prepare a specific instruction for the executor to obtain it.
   invent paths, functions, diagnoses, or results. When the cause is not
   demonstrated, ask for a bounded investigation instead of prescribing a
   speculative fix.
+- The executor reuses the block instead of redoing the analysis: objectives,
+  decisions, constraints, and findings stay valid until something changes, and
+  its verification is proportional (`SKILL.md`, `Preparation and reuse`).
 - The copy button and its rendering depend on the application: validate the
   host and do not promise to reproduce the ChatGPT card exactly.
 
