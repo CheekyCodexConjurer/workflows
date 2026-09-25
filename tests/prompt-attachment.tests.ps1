@@ -57,7 +57,7 @@ function Test-NoBom {
 Write-Host '== prompt_attachment_sources =='
 
 $numpad = [ordered]@{
-    Numpad0 = 'PLAN'; Numpad1 = 'DELIVER'; Numpad2 = 'REVIEW'; Numpad3 = 'COMMIT'; Numpad4 = 'BUG.INV'
+    Numpad1 = 'DELIVER'; Numpad2 = 'REVIEW'; Numpad3 = 'COMMIT'; Numpad4 = 'BUG.INV'
     Numpad5 = 'BUG.FIX'; Numpad6 = 'DEBUG'; Numpad7 = 'AUDIT.FIX'; Numpad8 = 'BRAIN'; Numpad9 = 'RESEARCH.DEEP'
 }
 foreach ($key in $numpad.Keys) {
@@ -154,7 +154,7 @@ Write-Host '== prompt_attachment_reload_sync =='
 
 $listOnly = Get-ChildOutput -Command $powerShellExe -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $reloadScript, '-ListOnly')
 Assert-Equal 0 $listOnly.ExitCode 'reload -ListOnly termina com codigo 0'
-Assert-TextContains -Text $listOnly.Output -Fragment 'Modos em sincronia (10)' -Message 'reload ve dez modos em sincronia'
+Assert-TextContains -Text $listOnly.Output -Fragment 'Modos em sincronia (9)' -Message 'reload ve nove modos em sincronia'
 
 $exeMatch = [regex]::Match($listOnly.Output, '(?m)^EXE;(.+)$')
 if (-not $exeMatch.Success) {

@@ -28,8 +28,8 @@ $startupBefore = @(Get-ChildItem -LiteralPath $startupDir -Filter '*.lnk' -Error
 $listOnly = Invoke-ReloadListOnly
 
 Assert-Equal 0 $listOnly.ExitCode 'ListOnly termina com codigo 0'
-Assert-TextContains -Text $listOnly.Output -Fragment 'Modos em sincronia (10)' -Message 'mode-sync reporta dez modos'
-foreach ($mode in @('PLAN', 'RESEARCH.DEEP', 'DELIVER', 'REVIEW', 'COMMIT', 'BUG.INV', 'BUG.FIX', 'DEBUG', 'AUDIT.FIX', 'BRAIN')) {
+Assert-TextContains -Text $listOnly.Output -Fragment 'Modos em sincronia (9)' -Message 'mode-sync reporta nove modos'
+foreach ($mode in @('RESEARCH.DEEP', 'DELIVER', 'REVIEW', 'COMMIT', 'BUG.INV', 'BUG.FIX', 'DEBUG', 'AUDIT.FIX', 'BRAIN')) {
     Assert-TextContains -Text $listOnly.Output -Fragment $mode -Message ("mode-sync inclui {0}" -f $mode)
 }
 
@@ -108,7 +108,7 @@ try {
     $lowerOut   = $listOnly2.Output.ToLowerInvariant()
 
     Assert-Equal 0 $listOnly2.ExitCode 'ListOnly continua com codigo 0 com scripts homonimos ativos'
-    Assert-TextContains -Text $listOnly2.Output -Fragment 'Modos em sincronia (10)' -Message 'mode-sync continua passando'
+    Assert-TextContains -Text $listOnly2.Output -Fragment 'Modos em sincronia (9)' -Message 'mode-sync continua reportando nove modos'
 
     foreach ($script in $tempScripts) {
         Assert-True (-not $lowerOut.Contains($script.ToLowerInvariant())) ("ListOnly nao inclui script temporario: {0}" -f $script)

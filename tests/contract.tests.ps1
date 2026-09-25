@@ -126,7 +126,6 @@ foreach ($docPath in $docPaths) {
 
 $ahk = Get-Content -LiteralPath $ahkPath -Raw -Encoding UTF8
 $numpadModes = @{
-    'Numpad0' = 'PLAN'
     'Numpad1' = 'DELIVER'
     'Numpad2' = 'REVIEW'
     'Numpad3' = 'COMMIT'
@@ -141,5 +140,70 @@ foreach ($numpad in @($numpadModes.Keys | Sort-Object)) {
     $expected = '{0}::PastePrompt("$workflows mode={1}")' -f $numpad, $numpadModes[$numpad]
     Assert-TextContains $ahk $expected ("AHK: {0} injeta {1}" -f $numpad, $numpadModes[$numpad])
 }
+
+Write-Host '== preparation_reuse_contract =='
+
+# PLAN deixou de ser modo: a preparacao passou a ser proporcional dentro dos
+# modos que alteram algo e o reuso de trabalho anterior e regra cross-mode.
+# Fragmentos de prosa que quebram linha no fonte sao conferidos sobre a versao
+# com espacos normalizados (mesmas palavras, mesma ordem).
+$skillFlat = $skill -replace '\s+', ' '
+
+$tableModes = @([regex]::Matches($skill, '(?m)^\|\s*`([A-Z][A-Z0-9.]*)`\s*\|') |
+    ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+Assert-Equal 9 $tableModes.Count 'SKILL.md: tabela de modos com nove linhas (mesmo regex do reload)'
+Assert-True ($tableModes -notcontains 'PLAN') 'SKILL.md: PLAN nao esta entre os nove modos'
+Assert-True (-not $skill.Contains('| `PLAN` |')) 'SKILL.md: nenhuma linha de tabela do modo PLAN'
+
+# Escolha registrada: o prompt padrao do metadado de UI aponta para o unico modo
+# geral de implementacao (a preparacao proporcional acontece dentro dele).
+$skillYaml = Get-Content -LiteralPath (Join-Path $repo '.agents\skills\workflows\agents\openai.yaml') -Raw -Encoding UTF8
+Assert-TextContains $skillYaml 'default_prompt: "$workflows mode=DELIVER"' 'openai.yaml: prompt padrao cita DELIVER, um modo existente'
+Assert-True (-not $skillYaml.Contains('PLAN')) 'openai.yaml: metadado sem o modo removido'
+$menuModes = @([regex]::Matches($readme, '(?m)^\$workflows mode=([A-Z][A-Z0-9.]*)\s') |
+    ForEach-Object { $_.Groups[1].Value })
+Assert-Equal 9 $menuModes.Count 'README: menu de comandos com nove modos'
+Assert-Equal 9 (@($menuModes | Sort-Object -Unique).Count) 'README: menu sem modo repetido'
+Assert-True ($menuModes -notcontains 'PLAN') 'README: menu sem o modo removido'
+
+Assert-TextContains $skill '## Preparation and reuse' 'SKILL.md: secao de preparacao e reuso presente'
+Assert-TextContains $skill 'Before editing anything in a mode that changes something' 'SKILL.md: preparacao proporcional antes de editar'
+Assert-TextContains $skillFlat 'never require a document, report, or public checklist for every task' 'SKILL.md: preparacao sem documento, relatorio ou checklist obrigatorio'
+Assert-TextContains $skillFlat 'An explicit request to only analyze or plan is respected' 'SKILL.md: pedido explicito de apenas analisar ou planejar e respeitado'
+Assert-TextContains $skillFlat 'reuses the objectives, decisions, constraints, and findings' 'SKILL.md: reuso de objetivos, decisoes, restricoes e achados'
+Assert-TextContains $skillFlat 'never treats a received conclusion as proven when the evidence is missing' 'SKILL.md: conclusao recebida sem evidencia nao vale como prova'
+Assert-TextContains $skillFlat 'reuse existing evidence, investigate what is missing, and repeat a step only when there is a concrete reason' 'SKILL.md: reusar evidencia, investigar o que falta, repetir so com motivo'
+Assert-TextContains $skillFlat 'a localized change never turns into a general audit' 'SKILL.md: mudanca localizada nao vira auditoria geral'
+Assert-TextContains $skillFlat 'moving from one step to the next does not require new planning' 'SKILL.md: proxima etapa nao exige novo planejamento'
+Assert-TextContains $skillFlat 'routine approval requests between preparation and execution do not exist' 'SKILL.md: sem aprovacao rotineira entre preparacao e execucao'
+
+Assert-True (-not $modes.Contains('## PLAN')) 'modes.md: secao do modo PLAN removida'
+Assert-TextContains $modes 'cross-mode rules owned' 'modes.md: preparacao e reuso sao regras cross-mode do SKILL.md'
+Assert-TextContains $modes 'by `SKILL.md` (`Preparation and reuse`)' 'modes.md: nota aponta para a secao Preparation and reuse'
+Assert-TextContains $modes 'recommend `DELIVER` when' 'modes.md REVIEW: recomenda DELIVER para trabalho estrutural'
+
+Assert-True (-not $ahk.Contains('Numpad0::')) 'AHK: atalho Numpad0 do PLAN removido'
+Assert-True (-not $ahk.Contains('mode=PLAN')) 'AHK: nenhum atalho injeta o modo PLAN'
+Assert-TextContains $codegraph '- `DELIVER`: use early' 'codegraph: bullet do DELIVER cobre uso antecipado'
+Assert-TextContains $codegraph 'before preparing the approach' 'codegraph: preparacao da abordagem no bullet do DELIVER'
+Assert-TextContains $brain 'The executor reuses the block instead of redoing the analysis' 'brain.md: executor reusa o bloco em vez de refazer a analise'
+Assert-TextContains $brain '(`SKILL.md`, `Preparation and reuse`)' 'brain.md: reuso aponta para a regra cross-mode do SKILL.md'
+
+# Fragmentos acentuados montados por code points: as fontes PS deste repo sao
+# ASCII-only (PowerShell 5.1 leria UTF-8 sem BOM como codepage ANSI).
+$prepBeforeEdit = 'Antes de editar, fa' + [char]0xE7 + 'a prepara' + [char]0xE7 + [char]0xE3 + 'o proporcional'
+$prepReuse = 'Reaproveite an' + [char]0xE1 + 'lise, plano e evid' + [char]0xEA + 'ncia v' + [char]0xE1 + 'lidos de trabalho'
+Assert-TextContains $agents $prepBeforeEdit 'AGENTS.md: preparacao proporcional antes de editar'
+Assert-TextContains $agents $prepReuse 'AGENTS.md: reuso de analise, plano e evidencia validos'
+
+# O README documenta o contrato de nove modos (menu, tabela do numpad e os
+# bullets de modos), a preparacao proporcional e a sincronia com nove modos; as
+# assercoes abaixo o conferem. Como no SKILL.md, o README e conferido com
+# espacos normalizados para nao depender da quebra de linha do paragrafo.
+$readmeFlat = $readme -replace '\s+', ' '
+Assert-TextContains $readmeFlat $prepBeforeEdit 'README: preparacao proporcional antes de editar'
+Assert-TextContains $readmeFlat $prepReuse 'README: reuso de analise, plano e evidencia validos'
+Assert-True (-not $readme.Contains('mode=PLAN')) 'README: sem referencias ao modo PLAN removido'
+Assert-TextContains $readmeFlat 'Modos em sincronia (9)' 'README: sincronia documentada com nove modos'
 
 Complete-Tests -Suite 'contract'
