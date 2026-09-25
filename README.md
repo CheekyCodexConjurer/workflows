@@ -57,11 +57,11 @@ fresco não-autor.
 │   ├── contract.tests.ps1        regressão da regra de permissão no-write
 │   ├── sync-delivery.tests.ps1   suíte do sync da distribuição e do hook
 │   ├── fixtures/                 fixtures de instalação
-│   └── evaluation/               casos de avaliação dos dez modos
+│   └── evaluation/               casos de avaliação dos nove modos
 └── .agents/skills/
     ├── workflows/
     │   ├── SKILL.md              política única dos modos $workflows
-    │   ├── agents/openai.yaml    metadados opcionais de UI do Codex App
+    │   ├── agents/openai.yaml    metadados de UI do Codex App (prompt padrão: DELIVER)
     │   └── references/
     │       ├── modes.md          notas de operação por modo
     │       ├── size.md           política de tamanho e modularidade
@@ -252,6 +252,12 @@ senão `%LOCALAPPDATA%\hermes`), `-BackupRoot` (default
   resposta depender materialmente dele.
 - Um modo explícito permanece ativo até seu gate de conclusão, cancelamento ou
   substituição explícita; nunca troque de modo automaticamente.
+- Antes de editar, faça preparação proporcional à mudança (resultado esperado,
+  área afetada, abordagem suficiente, como conferir) e siga automaticamente —
+  sem etapa de aprovação própria, documento obrigatório ou modo de
+  planejamento. Reaproveite análise, plano e evidência válidos de trabalho
+  anterior (inclusive orientação do BRAIN): investigue o que falta e repita uma
+  etapa só com motivo concreto.
 - `BRAIN` é o modo consultivo e estritamente individual: uma vez ativado,
   permanece a função daquela conversa — não fecha por gate, não implementa nem
   commita; o modelo principal faz pessoalmente toda leitura, pesquisa, análise
@@ -284,7 +290,6 @@ vigora `ALINHAMENTO` (somente leitura), e um esclarecimento durante a tarefa
 não cancela o modo ativo.
 
 ```text
-$workflows mode=PLAN              planejamento automático
 $workflows mode=RESEARCH.DEEP     pesquisa profunda
 $workflows mode=DELIVER           entrega completa ponta a ponta
 $workflows mode=REVIEW            revisão sem escrita
@@ -296,14 +301,14 @@ $workflows mode=AUDIT.FIX         auditoria ampla + correção
 $workflows mode=BRAIN             conversa consultiva permanente (não implementa)
 ```
 
-- `PLAN` decide sozinho a profundidade: pode ser uma inspeção curta e a próxima
-  rota, ou uma análise profunda com frentes paralelas, comparação de
-  alternativas, riscos, fases e roadmap de reengenharia. Não existe um modo
-  separado para "pensar mais".
-- `DELIVER` decide sozinho a estratégia: implementação direta ou dividida em
-  fases internas, um ou muitos subagentes, paralelismo, testes durante o
-  desenvolvimento e correções — sem aprovação intermediária por ter dividido em
-  fases. Termina em commit local, nunca em push.
+- `DELIVER` absorve a estratégia de implementação e o planejamento proporcional
+  interno: tarefa pequena segue por rota curta; mudança ampla ou incerta ganha
+  investigação direcionada e fases quando ajudam — sem documento obrigatório,
+  sem aprovação intermediária e sem modo separado de planejamento; não existe um
+  modo para "pensar mais".
+- `DELIVER` decide sozinho a execução: um ou muitos subagentes, paralelismo,
+  testes durante o desenvolvimento e correções. Termina em commit local, nunca
+  em push.
 - `REVIEW` cobre revisão de código e auditoria de qualidade (dívida e
   estrutura), sempre sem editar.
 - `COMMIT` organiza a worktree em commits locais: depois de uma tarefa, o
@@ -364,7 +369,6 @@ ativo. `ScrollLock` alterna o pad; o script inicia desligado.
 
 | Tecla | Comando |
 |---|---|
-| `Numpad0` | `$workflows mode=PLAN` |
 | `Numpad1` | `$workflows mode=DELIVER` |
 | `Numpad2` | `$workflows mode=REVIEW` |
 | `Numpad3` | `$workflows mode=COMMIT` |
@@ -486,13 +490,13 @@ real e o repositório permanecem intocados do início ao fim.
 homônimos e similares, e o diagnóstico `-ListOnly`. `contract.tests.ps1`
 regride a regra única de permissão no-write (com o carve-out CodeGraph restrito
 a `.gitignore` + `git rm -r --cached .codegraph`), a exceção do `BUG.INV`, o
-contrato consultivo e estritamente individual do BRAIN, o mapeamento dos dez
+contrato consultivo e estritamente individual do BRAIN, o mapeamento dos nove
 atalhos do numpad, a identidade byte a byte entre o bloco `AGENTS.md` do
 README e o arquivo, os pinos da sincronização no README e a ausência do host
 removido nos oito documentos.
 `prompt-attachment.tests.ps1` cobre o atalho `Ctrl+CapsLock+V`: fontes
 (caminho derivado do script, sem hardcode), `.local/` ignorado pelo Git, os
-dez atalhos do numpad intactos, o harness determinístico da lib (arquivo e
+nove atalhos do numpad intactos, o harness determinístico da lib (arquivo e
 bytes, nomes únicos, diretório criado, clipboard preservado) e o driver real em
 dois processos (ScrollLock off/on e atualização externa do clipboard
 preservada).
@@ -505,7 +509,7 @@ e pendência nomeada), `skills.external_dirs` pelo mecanismo oficial, `-SkipCode
 alvo AHK com script de fixture e o hook `post-commit` (instalação idempotente,
 backup de hook alheio, commit que não espera nem falha, sync em segundo plano e
 escopo preservado).
-`tests/evaluation/modes-evaluation.md` reúne os casos de avaliação dos dez
+`tests/evaluation/modes-evaluation.md` reúne os casos de avaliação dos nove
 modos e fronteiras.
 
 ## Validação
@@ -547,8 +551,8 @@ como prova):
   `evidence-first` como `enabled`. A origem é a distribuição validada
   (`skills.external_dirs` com `~\.agents\skills`) — a mesma do Codex,
   pela origem harmonizada.
-- Sessão real com modelo (CLI do backend, `--format stream-json`):
-  `$workflows mode=PLAN` chamou `skill_view(name='workflows')` **antes** de
+- Sessão real com modelo (CLI do backend, `--format stream-json`): uma sessão
+  com um modo no-write chamou `skill_view(name='workflows')` **antes** de
   responder, e a resposta citou os sete arquivos de referência, incluindo
   `references/brain.md` — prova de que a versão carregada é a desta
   entrega. Sessão `$workflows mode=BRAIN` recebendo um pedido de
@@ -557,7 +561,7 @@ como prova):
   único devolveu o resultado de uma leitura independente (`awk`/`stat` sobre o
   README) — as permissões herdadas do modo no-write valeram (nenhuma escrita).
 - Revalidação final, já com a árvore de trabalho (e não uma cópia antiga):
-  nova sessão `$workflows mode=PLAN` voltou a chamar `skill_view(name='workflows')`
+  nova sessão com um modo no-write voltou a chamar `skill_view(name='workflows')`
   como **primeira** ação e a resposta usou a redação nova do carve-out ("os dois
   toques no Git restritos a mantê-lo fora do worktree") e citou
   `references/brain.md` — prova de que o conteúdo carregado acompanha esta
@@ -566,6 +570,20 @@ como prova):
   `brain-probe.txt` (arquivo ausente, `git status` sem escrita); o contrato
   desta rodada é mais estrito: no BRAIN não há subagente nenhum. `hermes
   skills list` reporta as três skills `enabled`.
+- Rodada do contrato em nove modos (sessões novas, CLI, `--format stream-json`):
+  um pedido invocando o antigo modo de planejamento (nome removido do contrato)
+  foi tratado como **modo inexistente, não alias** (nenhum modo ativado; a
+  resposta ficou em `ALINHAMENTO`), um pedido explícito
+  de "somente planejar" entregou plano sem **nenhuma** escrita — inclusive
+  dentro de `mode=DELIVER`, com as chamadas da sessão limitadas a leitura
+  (`git status/log/diff`, `rg`) — a tarefa pequena
+  em `mode=DELIVER` foi preparada e executada **sem pedido de aprovação**
+  intermediário, e um caso `mode=REVIEW` reaproveitou plano e evidências
+  recebidos como válidos, conferindo apenas o que podia ter mudado. Invariante
+  por hash antes/depois: `git status`, `git diff` e HEAD idênticos — nenhuma
+  sessão escreveu no repositório. Limites honestos: o comportamento é observado
+  na sessão, não medido em tokens/custo, e o "plano do BRAIN" do caso de reuso
+  foi o texto entregue à própria sessão (não um handoff real de outra conversa).
 - CodeGraph no Hermes: `codegraph init` no repositório e `codegraph status`
   reportam `Project: E:\Repositories\workflows`; o servidor MCP sobe por stdio
   (`initialize` + `tools/list` + `tools/call`, 1 ferramenta:
@@ -592,8 +610,8 @@ como prova):
   **Codex App** a colagem ainda não foi exercitada nesta máquina (o `codex exec`
   local não inicia conversa), e a mecânica coberta pela suíte dedicada é a mesma
   em qualquer aplicativo de texto: harness determinístico + driver real.
-- Sincronia `SKILL.md` ↔ AHK: 10 modos (o `-ListOnly` reporta "Modos em
-  sincronia (10)"), instância autorizada
+- Sincronia `SKILL.md` ↔ AHK: 9 modos (o `-ListOnly` reporta
+  "Modos em sincronia (9)"), instância autorizada
   `E:\Repositories\workflows\ahk\workflows_prompt_pad.ahk`; referências internas
   resolvem; o bloco `AGENTS.md` do README é byte a byte idêntico ao arquivo,
   com asserção dedicada em `contract.tests.ps1`.
@@ -604,10 +622,11 @@ como prova):
   intocado.
 
 Avaliação de comportamento: os casos estão versionados em
-`tests/evaluation/modes-evaluation.md` (v1.2.0, incluindo os casos N1–N15 do
-BRAIN). Nenhuma sessão real com modelo foi executada e não há telemetria de
-tokens/custo do host, então não há ganho medido — apenas o protocolo de
-comparação reproduzível registrado no arquivo. A permanência do BRAIN é
+`tests/evaluation/modes-evaluation.md` (v1.3.0, incluindo os casos N1–N15 do
+BRAIN). As sessões reais desta rodada estão listadas no fechamento daquele
+arquivo e nas evidências acima; o protocolo de comparação antigo x novo não foi
+executado e o host expõe tokens por sessão mas não custo, então não há ganho medido
+— apenas o protocolo reproduzível registrado no arquivo. A permanência do BRAIN é
 comportamento, não bloqueio técnico: nenhuma regra de texto garante a retomada
 depois que o host perde o contexto.
 

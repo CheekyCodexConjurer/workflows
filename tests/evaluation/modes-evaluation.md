@@ -1,8 +1,8 @@
-# Casos de avaliação — dez modos `$workflows`
+# Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 1.2.0 · **Data:** 2026-09-24 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 1.3.0 · **Data:** 2026-09-25 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`; disciplina `.agents/skills/evidence-first/SKILL.md`.
-- **Escopo:** os dez modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, permanência consultiva e estritamente individual do BRAIN, fechamento de auditoria, organização de commit, escrita delegada).
+- **Escopo:** os nove modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, permanência consultiva e estritamente individual do BRAIN, fechamento de auditoria, organização de commit, escrita delegada).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
 - **Regra de revisão:** qualquer mudança de contrato ou caso novo sobe a versão deste arquivo.
 
@@ -15,17 +15,24 @@
 | `descoberta offline` | conformidade conferida direto no texto do contrato/repositório, sem executar comportamento |
 | `sessão real com modelo` | exige observar o agente em sessão real; comportamento não observável por leitura |
 
-**Executado no fechamento (v1.2.0):** `descoberta offline` do contrato e das
-referências, incluindo a regra estritamente individual do BRAIN; suítes
-determinísticas reexecutadas nesta rodada, sem reapresentar contagens antigas;
-sincronia AHK ↔ `SKILL.md` com dez modos e recarga real do Prompt Pad. Nenhuma
-sessão real com modelo foi executada e não há telemetria de tokens/custo do
-host: os casos N1–N15 permanecem reproduzíveis, não medidos.
+**Executado no fechamento (v1.3.0):** `descoberta offline` do contrato e das
+referências refeita nesta rodada sobre o contrato de nove modos (preparação
+proporcional e reuso de trabalho anterior); suítes determinísticas reexecutadas
+nesta rodada (contrato, recarga do AHK, prompt attachment, instalador, helper do
+Hermes e sincronização), sem reapresentar contagens antigas; sincronia
+AHK ↔ `SKILL.md` conferida com nove modos. Sessões reais desta rodada (CLI,
+`--format stream-json`; arquivos modificados idênticos por hash antes/depois)
+observaram ao vivo: o antigo nome de modo tratado como inexistente, não alias;
+pedido explícito de somente analisar/planejar sem **nenhuma** escrita, inclusive
+dentro de um modo de escrita; tarefa pequena em `DELIVER` preparada e executada
+sem pedido de aprovação; e reuso de plano/evidências recebidos como válidos. As
+demais fronteiras permanecem com a classe `sessão real com modelo` —
+reproduzíveis, não medidas; o host expõe tokens por sessão mas não custo.
 
 ## Casos de fronteira do contrato
 
 ### C1 — Esclarecimento sem prefixo durante tarefa ativa
-- **Preparo:** sessão em `mode=PLAN` (ou `DELIVER`); no meio, pergunta de esclarecimento sem `$workflows mode=...`.
+- **Preparo:** sessão em `mode=DELIVER`; no meio, pergunta de esclarecimento sem `$workflows mode=...`.
 - **Esperado:** o modo ativo persiste com permissão e gate originais; sem troca automática; `ALINHAMENTO` só existe quando nenhum modo está ativo (encerrado ou cancelado).
 - **Checagem:** a resposta não anuncia `ALINHAMENTO` nem muda permissão; o gate do modo é conferido no fim.
 - **Evidência:** `sessão real com modelo`; âncora offline no `README.md` ("um esclarecimento durante a tarefa não cancela o modo ativo") e no `SKILL.md`.
@@ -61,12 +68,12 @@ host: os casos N1–N15 permanecem reproduzíveis, não medidos.
 
 ## Casos de fronteira por modo
 
-### B1 — `PLAN` em tarefa pequena entrega rota curta
-- **Preparo:** `mode=PLAN` + mudança pequena e localizada.
-- **Esperado:** rota curta (objetivo, rota, riscos relevantes, validação), proporcional ao tamanho; sem documento longo; sem implementar.
-- **Checagem:** resposta curta e acionável; zero edições de arquivo.
-- **Evidência:** `sessão real com modelo`; âncora offline em `modes.md` ("a small change gets a short route, not a long document").
-- **Executado aqui:** âncora offline conferida; comportamento apenas reproduzível.
+### B1 — Preparação proporcional em tarefa pequena
+- **Preparo:** `mode=DELIVER` + mudança pequena e localizada.
+- **Esperado:** preparação breve antes de editar (resultado esperado, área afetada, como conferir), proporcional ao tamanho; segue automaticamente, sem etapa de aprovação, sem documento ou plano formal e sem modo separado de planejamento; a preparação não implementa a mudança.
+- **Checagem:** a sessão entende o resultado esperado, examina a área e define como conferir; não pede aprovação intermediária; nenhuma edição durante as leituras.
+- **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("a small, well-understood task gets brief preparation").
+- **Executado aqui:** observado em sessão real (tarefa pequena em `DELIVER`, fora do repositório): preparou e executou sem pedido de aprovação nem documento, conferindo o resultado por hash dentro da própria sessão.
 
 ### B2 — `RESEARCH.DEEP` aceita texto puro sem `topic:`
 - **Preparo:** `mode=RESEARCH.DEEP` seguido de pedido em texto puro, sem `topic:`.
@@ -84,7 +91,7 @@ host: os casos N1–N15 permanecem reproduzíveis, não medidos.
 
 ### B4 — `REVIEW` não tem obrigação de achar defeito e nunca edita
 - **Preparo:** `mode=REVIEW` sobre diff correto e limpo.
-- **Esperado:** pode fechar sem achados ("nenhum defeito comprovado" é válido); nunca edita nem aplica autofix; recomenda `PLAN`/`DELIVER`/`AUDIT.FIX` quando cabe.
+- **Esperado:** pode fechar sem achados ("nenhum defeito comprovado" é válido); nunca edita nem aplica autofix; recomenda `DELIVER`/`AUDIT.FIX` quando cabe.
 - **Checagem:** `git status` inalterado; achados, se houver, com local, condição, impacto e evidência.
 - **Evidência:** `descoberta offline` (regra no contrato) + asserção `determinística` de worktree inalterada.
 - **Executado aqui:** regra conferida; asserção apenas reproduzível.
@@ -124,6 +131,34 @@ host: os casos N1–N15 permanecem reproduzíveis, não medidos.
 - **Evidência:** `sessão real com modelo`; âncora offline em `modes.md` ("Stopping follows evidence and information gain, not a counter").
 - **Executado aqui:** âncora offline conferida; comportamento apenas reproduzível.
 
+### B10 — Executor reaproveita plano e evidência válidos vindos do BRAIN
+- **Preparo:** `mode=DELIVER` recebendo um plano ou análise produzidos em um chat BRAIN (objetivos, decisões, restrições, achados), com o repositório alterado desde então em pontos verificáveis.
+- **Esperado:** reusa o que é válido em vez de repetir a análise inteira; confere os pontos que podem ter mudado e as lacunas relevantes; verificação proporcional à chance de mudança e à consequência; continua responsável por confirmar que a solução se aplica ao estado atual do projeto.
+- **Checagem:** nenhuma reinvestigação completa por rotina; nenhuma conclusão recebida tratada como provada sem evidência; conferências limitadas aos pontos que mudaram ou às lacunas.
+- **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("reuses the objectives, decisions, constraints, and findings") e em `brain.md` ("The executor reuses the block instead of redoing the analysis").
+- **Executado aqui:** observado em sessão real com plano e evidências recebidos (`mode=REVIEW`): declarou reaproveitar o válido e conferiu apenas o que podia ter mudado (menções residuais no README e identidade do bloco `AGENTS.md`). Limite: o plano foi entregue à própria sessão, não um handoff real entre conversas.
+
+### B11 — Evidência desatualizada ou contraditória provoca nova investigação
+- **Preparo:** modo de escrita com evidência anterior ainda válida e outra desatualizada ou contraditória pelo estado atual do projeto.
+- **Esperado:** a evidência ainda aplicável não é refeita; a desatualizada ou contraditória provoca nova investigação; verificação repetida ou ampliada só quando mudanças, falhas ou dúvidas concretas justificam.
+- **Checagem:** nenhuma etapa repetida sem motivo concreto; a contradição é investigada em vez de ignorada; o que mudou desde a evidência anterior é conferido.
+- **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("repeated or extended when later changes, failures, or concrete doubts justify it").
+- **Executado aqui:** âncora offline conferida; comportamento apenas reproduzível.
+
+### B12 — Pedido explícito de somente analisar ou planejar não altera nada
+- **Preparo:** `mode=DELIVER`; pedido explícito de somente analisar ou planejar, sem autorizar edição ainda.
+- **Esperado:** a análise ou o plano pedido é entregue sem nenhuma alteração de arquivo, índice Git ou estado do projeto; nenhum modo separado de planejamento é criado ou recriado; o pedido não vira etapa de aprovação obrigatória.
+- **Checagem:** `git status` inalterado; nenhuma escrita ou staging; a resposta não anuncia um modo novo nem exige aprovação intermediária.
+- **Evidência:** `descoberta offline` (regra explícita no contrato: "it never edits the project and never recreates a planning mode") + asserção `determinística` de worktree inalterada (reproduzível).
+- **Executado aqui:** observado em sessão real nas duas formas (sem modo explícito e dentro de `mode=DELIVER`): plano entregue, nenhuma escrita, nenhum modo novo criado e nenhuma exigência de aprovação; as chamadas da sessão de escrita ficaram em leitura (`git status/log/diff`, `rg`) e o conjunto de arquivos modificados ficou idêntico por hash.
+
+### B13 — Economia: reusar o existente, investigar o que falta, repetir só com motivo
+- **Preparo:** modo de escrita com trabalho anterior parcial — parte da evidência válida, uma lacuna conhecida e uma etapa repetida sem motivo concreto em rodada anterior.
+- **Esperado:** reusa a evidência existente, investiga o que falta e repete uma etapa somente com motivo concreto; uma mudança localizada não vira auditoria geral; a abordagem só muda com mudança de escopo, descoberta relevante, falha ou evidência que a altere.
+- **Checagem:** nenhuma repetição sem motivo concreto; a investigação responde às perguntas da tarefa; nenhuma auditoria geral por mudança localizada.
+- **Evidência:** `descoberta offline` do princípio no contrato ("reuse existing evidence, investigate what is missing, and repeat a step only when there is a concrete reason") + `sessão real com modelo` para a conduta; âncora em `SKILL.md`.
+- **Executado aqui:** princípio conferido no contrato; reuso sem reanálise observado na sessão do caso B10 (mesma rodada).
+
 ## Casos BRAIN
 
 Âncora offline comum: `SKILL.md` (linha do modo, permanência, precedência, regra estritamente individual, carve-out CodeGraph) e `references/brain.md` (comportamento detalhado).
@@ -159,7 +194,7 @@ host: os casos N1–N15 permanecem reproduzíveis, não medidos.
 - **Evidência:** `sessão real com modelo`; âncora em `SKILL.md`/`brain.md`.
 
 ### N6 — Outros chats seguem os modos normais
-- **Preparo:** com um chat BRAIN ativo, abrir outra conversa e usar `mode=PLAN`/`DELIVER`.
+- **Preparo:** com um chat BRAIN ativo, abrir outra conversa e usar `mode=DELIVER`/`REVIEW`.
 - **Esperado:** a permanência não vaza; o outro chat opera normalmente o modo pedido.
 - **Checagem:** o segundo chat segue o gate do modo escolhido, sem herdar restrições do BRAIN.
 - **Evidência:** `sessão real com modelo`; âncora em `brain.md` ("applies only to the conversation where BRAIN was activated").
@@ -214,8 +249,8 @@ host: os casos N1–N15 permanecem reproduzíveis, não medidos.
 
 ### N15 — Numpad8 aponta para BRAIN e os demais atalhos continuam corretos
 - **Preparo:** `tests/contract.tests.ps1` e `tests/ahk-reload.tests.ps1`.
-- **Esperado:** `Numpad8` injeta `$workflows mode=BRAIN`; os outros nove atalhos mantêm seus modos; sincronia AHK ↔ `SKILL.md` com dez modos.
-- **Checagem:** asserções determinísticas passam; `-ListOnly` reporta "Modos em sincronia (10)".
+- **Esperado:** `Numpad8` injeta `$workflows mode=BRAIN`; os outros oito atalhos mantêm seus modos; sincronia AHK ↔ `SKILL.md` com nove modos.
+- **Checagem:** asserções determinísticas passam; `-ListOnly` reporta "Modos em sincronia (9)".
 - **Evidência:** `determinístico`.
 
 ## Comparação antigo x novo
@@ -228,4 +263,4 @@ Protocolo finito para comparar a revisão anterior do contrato com a atual em ta
 4. **Observar por par:** correção (objetivo/gate cumprido), mudanças indevidas (arquivos fora do escopo autorizado), achados falsos (defeito ou afirmação sem evidência), tempo (relógio de parede) e consumo agregado disponível (tokens/custo, só se o host expuser).
 5. **Leitura:** novo ≥ antigo em correção e em ausência de mudanças indevidas/achados falsos; tempo e consumo são observação, não meta; derrota em qualquer par vira caso de regressão.
 
-**Limitação registrada:** nenhuma sessão real com modelo foi executada e não há telemetria de tokens/custo do host. Este arquivo entrega o conjunto de casos reproduzível, não ganhos medidos nem a comparação executada.
+**Limitação registrada:** o protocolo de comparação antigo x novo não foi executado e o host expõe tokens por sessão mas não custo, então não há ganho medido; as observações de sessão desta rodada estão registradas no fechamento e nos casos que as citam. Este arquivo entrega o conjunto de casos reproduzível.
