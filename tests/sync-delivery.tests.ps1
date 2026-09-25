@@ -275,6 +275,21 @@ function Set-StaleWorkflows {
     Write-Utf8 -Path (Join-Path $TestEnv.Dist 'workflows\stale-run.txt') -Text ("{0}`n" -f (Get-Date).Ticks)
 }
 
+function Get-RealSyncSnapshot {
+    param([Parameter(Mandatory)][string]$Dir)
+    if (-not (Test-Path -LiteralPath $Dir)) { return @() }
+    return @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Sort-Object FullName |
+        ForEach-Object { "{0}|{1}|{2}" -f $_.FullName, $_.Length, $_.LastWriteTimeUtc.Ticks })
+}
+
+# O hook de verdade desta maquina grava logs em <repoReal>\.local\sync; a suite nao pode
+# criar nem alterar nada ali (a linha do tempo e comparada no bloco de escopo). O @() nos
+# call sites e obrigatorio: em PS 5.1 funcao que devolve lista vazia vira $null e o
+# Compare-Object do bloco de escopo lancaria erro de binding em maquina sem o diretorio.
+$realSyncDir    = Join-Path $repoRoot '.local\sync'
+$realSyncBefore = @(Get-RealSyncSnapshot -Dir $realSyncDir)
+
 # ---------------------------------------------------------------------------
 
 Write-Host '== preflight: sobreposicao de raizes falha antes de escrever =='
@@ -699,7 +714,8 @@ Write-Host '== escopo: .local/ ignorado no repo real e HOME real intocado =='
 
 $realIgnore = Invoke-Native -Command 'git' -Arguments @('-C', $repoRoot, 'check-ignore', '.local/sync/x.log')
 Assert-Equal 0 $realIgnore.ExitCode '.local/ ja ignorado pelo .gitignore do repositorio real'
-Assert-True (-not (Test-Path -LiteralPath (Join-Path $repoRoot '.local\sync'))) 'nenhum .local\sync criado no repositorio real'
+$realSyncAfter = @(Get-RealSyncSnapshot -Dir $realSyncDir)
+Assert-True ((Compare-Object $realSyncBefore $realSyncAfter | Measure-Object).Count -eq 0) 'nenhum arquivo criado ou alterado em .local\sync do repositorio real'
 if ($null -ne $realCodexSha) {
     Assert-Equal $realCodexSha (Get-Sha -Path $realCodexAgents) 'HOME real: ~/.codex/AGENTS.md intocado desde o inicio da suite'
 }
