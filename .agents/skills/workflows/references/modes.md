@@ -29,7 +29,12 @@ validation, request independent review, and produce a local commit. A task
 split into internal phases does not need intermediate approval; persist until
 done. Reuse valid evidence instead of re-investigating, and do not expand into
 unrelated problems indefinitely; real impediments are reported without claiming
-completion. Preserve or improve the structure of the area it touches and may
+completion. The independent review runs over the stable change set and may
+start while the final checks still run, approving only when the required checks
+are complete; with the request met, the checks complete, and the review
+approved, the delivery closes — no automatic extra audit, architecture
+reformulation, or optional improvement round. Preserve or improve the structure
+of the area it touches and may
 modularize as part of the implementation without a separate mode; do not
 unnecessarily enlarge large files (`references/size.md`). Flow: understand ->
 implement -> test -> review -> local commit. Never push.
@@ -38,7 +43,9 @@ implement -> test -> review -> local commit. Never push.
 
 No-write. Identify the requested target: a diff, a named implementation, or a
 broad review. A diff review also considers affected dependencies but does not
-become a full audit by default. Produce proven, actionable findings (location,
+become a full audit by default, and it uses the short context and artifacts
+already available (request, changes, scope limits, checks run and pendings)
+without unnecessarily rebuilding the whole investigation. Produce proven, actionable findings (location,
 condition, impact, evidence) and never edit code or apply autofix; report
 structural or debt findings as findings and recommend `DELIVER` when
 structural work is needed and `AUDIT.FIX` when the user wants the audit

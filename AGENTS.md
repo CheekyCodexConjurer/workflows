@@ -13,9 +13,11 @@
 - Antes de editar, faça preparação proporcional à mudança (resultado esperado,
   área afetada, abordagem suficiente, como conferir) e siga automaticamente —
   sem etapa de aprovação própria, documento obrigatório ou modo de
-  planejamento. Reaproveite análise, plano e evidência válidos de trabalho
-  anterior (inclusive orientação do BRAIN): investigue o que falta e repita uma
-  etapa só com motivo concreto.
+  planejamento. Se houver incerteza capaz de invalidar a solução, confira-a
+  cedo, antes de expandir a implementação.
+  Reaproveite análise, plano e evidência válidos de trabalho anterior
+  (inclusive orientação do BRAIN): investigue o que falta e repita uma etapa só
+  com motivo concreto.
 - `BRAIN` é o modo consultivo e estritamente individual: uma vez ativado,
   permanece a função daquela conversa — não fecha por gate, não implementa nem
   commita; o modelo principal faz pessoalmente toda leitura, pesquisa, análise
@@ -32,7 +34,9 @@
   (no-write = somente leitura) e dois agentes nunca devem editar os mesmos
   arquivos sem coordenação.
 - Entrega de código exige validação determinística e revisão independente por um
-  revisor não-autor; a checklist de andamento fica com o agente principal e só
+  revisor não-autor; a revisão pode começar sobre o conjunto estável enquanto
+  as verificações finais rodam, e a aprovação só vale com elas concluídas e sem
+  achado impeditivo. A checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
 - Use CodeGraph-first para exploração estrutural; se o repositório ainda não
   estiver preparado, a preparação automática do CodeGraph está autorizada.

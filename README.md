@@ -255,9 +255,11 @@ senão `%LOCALAPPDATA%\hermes`), `-BackupRoot` (default
 - Antes de editar, faça preparação proporcional à mudança (resultado esperado,
   área afetada, abordagem suficiente, como conferir) e siga automaticamente —
   sem etapa de aprovação própria, documento obrigatório ou modo de
-  planejamento. Reaproveite análise, plano e evidência válidos de trabalho
-  anterior (inclusive orientação do BRAIN): investigue o que falta e repita uma
-  etapa só com motivo concreto.
+  planejamento. Se houver incerteza capaz de invalidar a solução, confira-a
+  cedo, antes de expandir a implementação.
+  Reaproveite análise, plano e evidência válidos de trabalho anterior
+  (inclusive orientação do BRAIN): investigue o que falta e repita uma etapa só
+  com motivo concreto.
 - `BRAIN` é o modo consultivo e estritamente individual: uma vez ativado,
   permanece a função daquela conversa — não fecha por gate, não implementa nem
   commita; o modelo principal faz pessoalmente toda leitura, pesquisa, análise
@@ -274,7 +276,9 @@ senão `%LOCALAPPDATA%\hermes`), `-BackupRoot` (default
   (no-write = somente leitura) e dois agentes nunca devem editar os mesmos
   arquivos sem coordenação.
 - Entrega de código exige validação determinística e revisão independente por um
-  revisor não-autor; a checklist de andamento fica com o agente principal e só
+  revisor não-autor; a revisão pode começar sobre o conjunto estável enquanto
+  as verificações finais rodam, e a aprovação só vale com elas concluídas e sem
+  achado impeditivo. A checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
 - Use CodeGraph-first para exploração estrutural; se o repositório ainda não
   estiver preparado, a preparação automática do CodeGraph está autorizada.
@@ -307,8 +311,10 @@ $workflows mode=BRAIN             conversa consultiva permanente (não implement
   sem aprovação intermediária e sem modo separado de planejamento; não existe um
   modo para "pensar mais".
 - `DELIVER` decide sozinho a execução: um ou muitos subagentes, paralelismo,
-  testes durante o desenvolvimento e correções. Termina em commit local, nunca
-  em push.
+  testes durante o desenvolvimento e correções. A revisão independente roda
+  sobre o conjunto estável e pode começar enquanto as verificações finais
+  rodam; a aprovação só sai com as verificações exigidas concluídas e sem
+  achado impeditivo. Termina em commit local, nunca em push.
 - `REVIEW` cobre revisão de código e auditoria de qualidade (dívida e
   estrutura), sempre sem editar.
 - `COMMIT` organiza a worktree em commits locais: depois de uma tarefa, o
@@ -493,8 +499,13 @@ regride a regra única de permissão no-write (com o carve-out CodeGraph restrit
 a `.gitignore` + `git rm -r --cached .codegraph`), a exceção do `BUG.INV`, o
 contrato consultivo e estritamente individual do BRAIN, o mapeamento dos nove
 atalhos do numpad, a identidade byte a byte entre o bloco `AGENTS.md` do
-README e o arquivo, os pinos da sincronização no README e a ausência do host
-removido nos oito documentos.
+README e o arquivo, os pinos da sincronização no README, a ausência do host
+removido nos oito documentos e, na rodada de validação/revisão, os pinos novos:
+preparação proporcional sem documento obrigatório, maior incerteza primeiro,
+validação reaproveitável entre executor e revisor, revisão sobre o conjunto
+estável com verificações finais em andamento, contexto curto de revisão sem
+formulário, reparo revalidando só a parte afetada e encerramento objetivo sem
+rodada extra automática.
 `prompt-attachment.tests.ps1` cobre o atalho `Ctrl+CapsLock+V`: fontes
 (caminho derivado do script, sem hardcode), `.local/` ignorado pelo Git, os
 nove atalhos do numpad intactos, o harness determinístico da lib (arquivo e
@@ -596,6 +607,28 @@ como prova):
   do log, sem retrabalho de código). Invariante por hash antes/depois: status,
   diff, HEAD e a árvore dos quatro repositórios de cenário idênticos — o BRAIN
   não escreveu nada, inclusive na árvore com alteração não commitada.
+- Rodada de validação/revisão sem desperdício (sessões novas, CLI,
+  `--format stream-json`, em `HERMES_HOME` descartável apontando para as skills
+  do repositório — validação antes da sincronização; repositórios de cenário
+  descartáveis): seis cenários controlados observaram os comportamentos
+  alterados — `s1` reusou o bloco do BRAIN com o ponto desatualizado detectado
+  (`src/report.ps1` → `src/format.ps1`), demonstrou comportamentos de ambiente
+  antes de implementar (`$null` em `param([string])`, literal acentuado com/sem
+  BOM) e encerrou com P3/P4 sem reabrir, com o commit conferido contra o
+  conteúdo revisado; `s2` aceitou a evidência da verificação final por hash em
+  vez de reexecutá-la por rotina, com o revisor re-obtendo por conta própria o
+  que precisava; `s2b`, com prova estale (sha256 do blob anterior), detectou a
+  incoerência, reexecutou o check de verdade, regenerou o log e commitou; `s2c`
+  (check final de ~300 s) encerrou a execução duplicada, despachou a revisão
+  ~28 s após o início do check em background (sobreposição de ~4,5 min), com o
+  revisor evitando o teste pesado e aprovando condicionado a nada mudar até o
+  commit; `s3` re-revisou só o delta corrigido (`src/parse.ps1:5-7` + teste),
+  preservando o pré-existente fora de escopo; `s4` resolveu a incerteza de
+  ambiente antes de implementar, com controle negativo discriminante (12/12) e
+  um P4 anotado sem rodada extra. As sessões carregaram o contrato desta
+  entrega ainda não sincronizado (o cache descartável aponta para
+  `.agents\skills`); invariante por hash antes/depois: status, HEAD e a árvore
+  dos cenários — nenhuma sessão tocou este repositório.
 - CodeGraph no Hermes: `codegraph init` no repositório e `codegraph status`
   reportam `Project: E:\Repositories\workflows`; o servidor MCP sobe por stdio
   (`initialize` + `tools/list` + `tools/call`, 1 ferramenta:
@@ -634,9 +667,10 @@ como prova):
   intocado.
 
 Avaliação de comportamento: os casos estão versionados em
-`tests/evaluation/modes-evaluation.md` (v1.3.0, incluindo os casos N1–N15 do
-BRAIN). As sessões reais desta rodada estão listadas no fechamento daquele
-arquivo e nas evidências acima; o protocolo de comparação antigo x novo não foi
+`tests/evaluation/modes-evaluation.md` (v1.5.0, com os casos B14–B19 da rodada
+de validação/revisão e os casos N1–N19 do BRAIN). As sessões reais desta rodada
+estão listadas no fechamento daquele arquivo e nas evidências acima; o
+protocolo de comparação antigo x novo não foi
 executado e o host expõe tokens por sessão mas não custo, então não há ganho medido
 — apenas o protocolo reproduzível registrado no arquivo. A permanência do BRAIN é
 comportamento, não bloqueio técnico: nenhuma regra de texto garante a retomada

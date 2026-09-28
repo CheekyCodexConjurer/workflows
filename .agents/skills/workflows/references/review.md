@@ -3,18 +3,33 @@
 ## Validation
 
 - Before editing: state the failure signature, the affected behavior, and the
-  smallest meaningful check; record the claim map, allowed paths, invariants,
-  risks, and validation.
-- During delivery: run targeted deterministic validation first, then broaden to
-  integrated regression as the blast radius requires. Prefer fast local CLI
-  cleanup and formatting (`ruff check --fix` / `ruff format` for Python,
-  `biome check --write` for JS/TS) and `ast-grep` for repetitive multi-file AST
-  transforms when available; continue without blocking if not installed.
+  smallest meaningful check. Depth is proportional to the change: a small,
+  well-understood task needs only that; a broad or cross-cutting change also
+  maps the affected paths, invariants, and risks. This is working context, not
+  a mandatory document.
+- When one uncertainty could invalidate the solution, resolve it — or
+  demonstrate the corresponding behavior — early, before expanding the
+  implementation; for an already understood task this is not an extra stage.
+- During delivery: start with the checks that demonstrate the requested
+  behavior and directly related breakage, then broaden to integrated regression
+  as the blast radius requires. Repeat or extend tests when a change, a
+  failure, an affected dependency, or a concrete doubt justifies it — never run
+  every suite by ritual. Prefer fast local CLI cleanup and formatting
+  (`ruff check --fix` / `ruff format` for Python, `biome check --write` for
+  JS/TS) and `ast-grep` for repetitive multi-file AST transforms when
+  available; continue without blocking if not installed.
+- Never add tests only to mirror the implementation, demand phrases, or inflate
+  the number of checks.
 - Inspect the integrated diff, including unintended paths and generated files.
 - Reuse valid evidence while its inputs, relevant code, configuration, and
   environment remain applicable; a change that invalidates it requires new
-  validation. Do not re-run whole suites by ritual, and never present stale or
-  invalidated evidence as current proof.
+  validation, and stale or invalidated evidence is never presented as current
+  proof.
+- Executor and reviewer share the same results when they correspond to the
+  code, configuration, and environment examined; independence requires the
+  reviewer's own judgment over the implementation and the evidence, not
+  repeating every command. The reviewer states which results were available and
+  which were pending in the run examined.
 
 ## Independent review
 
@@ -23,8 +38,23 @@ Material code delivery gets one integrated independent review at the end:
 - The author is never the only reviewer. Open a fresh non-author subagent or an
   equivalent clean context when the review is needed; no reviewer slot has to
   be reserved or kept idle during the work.
-- Review the stable integrated diff. If anything changes after review, the
-  change needs re-validation before commit.
+- The review runs over the stable change set and may start while the final
+  checks still run: the reviewer is told which results are already available
+  and which are pending, and approval happens only when the required checks are
+  complete and no blocking finding remains. Author and reviewer avoid running
+  the same heavy checks at the same time or competing for the same resources;
+  if no useful independent work exists while the reviewer works, waiting
+  normally is fine — do not invent activities to fill the wait.
+- The reviewer receives the context the author already has, as a short summary
+  over existing information and artifacts: the original request and the
+  completion criteria; the changes and files involved; the scope limits and
+  work owned by other agents; and the checks run, their results, and the
+  pendings. Never a mandatory form, parallel report, or tracking system. The
+  reviewer examines the implementation and checks the evidence on its own,
+  without unnecessarily rebuilding the whole investigation.
+- If the implementation changes during the review, the change is reported and
+  only the affected validation and review are updated; an earlier version is
+  never treated as approved for the new one.
 - No per-microtask reviews and no reviewer-reviewing-the-reviewer cascades.
 - The reviewer checks the five pillars: requirements and completeness; primary,
   alternate, and historical compatibility paths; negative cases, failure
@@ -70,17 +100,27 @@ validation that is unavailable never becomes a P0-P2 defect by itself: the
 affected unit stays unapproved until the evidence exists or the user explicitly
 accepts the limitation, and it is reported as unvalidated.
 
-`APPROVED` requires green validation and zero proven P0-P2 blockers; `BLOCKED`
-requires a proven P0-P2 defect with observed evidence. P3/P4 are recorded as
-notes and never force repair cycles. One review round per delivery, with the
-repair loop re-reviewing only the corrected delta; no subjective reply loops. A legitimately partial or blocked close is not a
-blocking finding by itself: review the units actually delivered, report the
-unvalidated or pending ones as such, and never fabricate approval for them.
+There is no "approved with reservations" that softens a blocking finding: a
+proven P0-P2 blocks approval and goes through the repair loop, while P3/P4 stay
+notes. `APPROVED` requires green validation and zero proven P0-P2 blockers;
+`BLOCKED` requires a proven P0-P2 defect with observed evidence. P3/P4 never
+force repair cycles. One review round per delivery, with the repair loop
+re-reviewing only the corrected delta; no subjective reply loops. A
+legitimately partial or blocked close is not a blocking finding by itself:
+review the units actually delivered, report the unvalidated or pending ones as
+such, and never fabricate approval for them.
+
+When the request is met, the required checks are complete, and the review is
+approved, the delivery closes. P3/P4 observations do not reopen it, and no
+further audit, architecture reformulation, or optional improvement round starts
+automatically.
 
 ## Repair loop
 
 - Fix the blockers in a new pass — the same agent or another capable one.
-- Re-run deterministic validation and re-review the corrected delta.
+- Validate the fix and its consequences, and get independent review of the
+  changed part; reuse the reviewer and the previous context when available,
+  preserving the validity of everything the fix did not affect.
 - Never repeat an identical failed attempt without new information: a falsified
   hypothesis still counts as information, so use it to change direction. Stop
   and fail closed only on a genuine authority, access, or user-decision block,

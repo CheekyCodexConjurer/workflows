@@ -16,7 +16,9 @@ practical guide.
   components, separate checks.
 - A fresh, independent reviewer is needed for a material code delivery — open
   that context when the review is needed; no reviewer slot has to be reserved
-  or kept idle during the work.
+  or kept idle during the work. The review may start on the stable change set
+  while the final checks still run and approves only when the required checks
+  are complete.
 
 Never in `BRAIN`: the mode is strictly individual — the main model performs
 all reading, research, analysis, and review personally, and nothing is
@@ -34,7 +36,11 @@ and the expected result.
 For multi-front work, also say how the work is split, whether to wait for all
 fronts before continuing, and which compact summary each returns. A return
 states the result, changed files, validation, and blockers — never the whole
-history, raw logs, or file dumps.
+history, raw logs, or file dumps. A review request carries the short context
+the author already has — original request and completion criteria, changes and
+files, scope limits and work owned by other agents, checks run and pendings —
+using existing information and artifacts, never a mandatory form or parallel
+report.
 
 Example request:
 
@@ -47,7 +53,10 @@ Example request:
 Parallelize aggressively when the parts are independent. Writing in parallel is
 fine when paths do not overlap; when they must overlap, serialize those edits
 or split ownership explicitly. A one-line scope statement in the request is
-enough; no tracking system is needed.
+enough; no tracking system is needed. Author and reviewer avoid running the
+same heavy checks at the same time or competing for the same resources; if no
+useful independent work exists while the reviewer works, waiting normally is
+fine — do not invent activities to occupy the wait.
 
 Before reassigning a write whose executor went silent, confirm that it finished
 or was interrupted by the native mechanism; lost contact is not proof that it

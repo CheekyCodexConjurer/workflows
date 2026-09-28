@@ -2,7 +2,9 @@
 
 Use this reference for the delivery-commit gate of write modes and for
 `COMMIT`. Commit a coherent, validated series rather than collapsing an
-unrelated worktree into one commit.
+unrelated worktree into one commit. Only one executor changes the Git index or
+creates commits at a time; subagents may analyze suggested groupings in
+parallel.
 
 ## Delivery commit gate
 
@@ -10,9 +12,11 @@ Write modes (`DELIVER`, `BUG.FIX`, `DEBUG`, `AUDIT.FIX`) close with a validated,
 reviewed, scoped local commit series; never push. `AUDIT.FIX` is explicitly
 requested only, never run automatically after `REVIEW` or `DELIVER`.
 
-- Record the baseline (status, staged and unstaged diffs, untracked files,
-  merge/rebase state, branch, remotes, upstream) and the claim map/path
-  ownership before work.
+- Confirm the baseline before work — the repository state (status, staged and
+  unstaged diffs, untracked files, branch, any merge or rebase in progress) and
+  which paths this task owns. Proportional: a quick look for a small, known
+  scope; the full state for a broad or cross-cutting change. A check, not a
+  stored record.
 - The series contains only owned changes: never pre-existing, staged, or
   other-front changes. Block without changing the index on ambiguous overlap,
   secrets, or generated/cache/local/ignored candidates.
@@ -22,8 +26,6 @@ requested only, never run automatically after `REVIEW` or `DELIVER`.
   staged paths and content still match what the review approved. Follow-up
   fixes are new commits: no amend, reset, rebase, or rewrite; never push.
 - Blocked reviews use the repair loop in `references/review.md`.
-- Only one executor changes the Git index or creates commits at a time;
-  subagents may analyze suggested groupings in parallel.
 - An audit without confirmed defects ends without artificial repairs or an
   empty commit. A partial close reports coverage and pendings, requires no
   fictional approval, and commits only validated, approved content;
@@ -37,8 +39,6 @@ discards work. It stays on Git inspection, semantic diff understanding,
 staging, and well-formed commits — no scripts, ledger, or metadata
 infrastructure.
 
-- Only one executor changes the Git index or creates commits at a time;
-  subagents may analyze suggested groupings in parallel.
 - With prior task context, the scope is that task's changes: commit them in
   logical units and preserve unrelated pre-existing or staged changes.
 - Called isolated (`$workflows mode=COMMIT` with no prior task), the explicit

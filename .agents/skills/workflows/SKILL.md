@@ -74,7 +74,10 @@ chooses a sufficient approach, and defines how it will verify the result; then
 it continues automatically under the mode's permissions and done gate. Depth is
 proportional to the change: a small, well-understood task gets brief
 preparation; a broad, uncertain, or cross-cutting change gets targeted
-investigation and step splitting where that helps. This preparation is not a
+investigation and step splitting where that helps. When one uncertainty could
+invalidate the solution, resolve it — or demonstrate the corresponding
+behavior — early, before expanding the implementation; for an already
+understood task this is not an extra stage. This preparation is not a
 separate mode, never creates one, and has no approval step of its own: never
 require a document, report, or public checklist for every task — communicate
 only what helps the user follow decisions, results, and impediments. An
@@ -220,11 +223,14 @@ merge, push, publication, or destructive action without an explicit request.
 `DELIVER`, `BUG.FIX`, `DEBUG`, and `AUDIT.FIX` close with a validated,
 reviewed, scoped local commit series; never push. `references/review.md` owns
 approval; `references/commit.md` owns the guarantee that what is committed is
-what was approved. Invariants: record baseline and path ownership before work;
-commit only this task's approved, validated content; one integrated review per
-delivery, with no per-microtask reviews and no reviewer cascades; observed
-runtime proof when the change touches a live surface; follow-up fixes are new
-commits, never amend, reset, rebase, or rewrite.
+what was approved. Invariants: confirm the baseline and the paths this task
+owns before work (proportional to the change, not a stored document); commit
+only this task's approved, validated content; one integrated review per
+delivery, which may start on the stable change set while the final checks still
+run and approves only when the required checks are complete, with no
+per-microtask reviews and no reviewer cascades; observed runtime proof when the
+change touches a live surface; follow-up fixes are new commits, never amend,
+reset, rebase, or rewrite.
 
 An audit may legitimately close with no commits: a `AUDIT.FIX` run without
 confirmed defects ends without artificial repairs or an empty commit, and a
