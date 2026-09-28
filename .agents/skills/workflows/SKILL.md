@@ -84,6 +84,12 @@ only what helps the user follow decisions, results, and impediments. An
 explicit request to only analyze or plan is respected: it never edits the
 project and never recreates a planning mode.
 
+Preparation also organizes the work by result and dependencies: name the
+observable result that means done, separate what can advance together from
+what has to wait on another part, and start the part that blocks the rest.
+This happens inside the normal preparation, with no extra document, checklist,
+or approval step.
+
 Prior work is reused instead of repeated. When the agent receives an analysis,
 a plan, or valid evidence from earlier work — including `BRAIN` guidance — it
 reuses the objectives, decisions, constraints, and findings, checks the points
@@ -113,10 +119,11 @@ except inside `BRAIN`, which is strictly individual. Inside `BRAIN` the main
 model performs every read, research, analysis, and review personally, with no
 subagents and no delegation to other models, and that restriction prevails
 over the general delegation permission of this section. Outside `BRAIN`, you
-decide autonomously whether to delegate, how many subagents to use, what each
-one does, and what runs in parallel; the only limit is what the host
-application really exposes. Delegating needs no user authorization and no
-formal justification.
+decide autonomously whether to delegate, how many subagents to use — adjusting
+that number as the work evolves — what each one does, and what runs in
+parallel; the only limit is what the host application really exposes, and
+examples never imply a fixed number. Delegating needs no user authorization
+and no formal justification.
 
 - Single exception: in `BRAIN` no subagent is created and nothing is
   delegated to another model, not even for reading, searching, or independent
@@ -126,16 +133,24 @@ formal justification.
   within those exceptions; in `write` modes subagents may edit; `git-only`
   keeps its own restrictions. A subagent strategy never widens the mode's
   permissions.
+- Delegation includes execution, not only investigation and review: once the
+  context is sufficient, distribute independent parts as soon as they can
+  advance, defining each part's responsibility and how it connects to the
+  others; a delegated part may investigate, implement, and verify itself under
+  the mode's permission. The main agent remains responsible for the result and
+  works on the part that unlocks the delivery.
 - Parallelize independent work aggressively. Separate investigations,
-  documentation research, independent components, and independent checks can
-  all start immediately; do not work serially when the parts can advance
-  together.
+  documentation research, independent components, implementation, and
+  independent checks can all start immediately; do not work serially when the
+  parts can advance together, and continue a part as soon as its dependencies
+  are resolved instead of waiting for every front.
 - Two protections only: do not duplicate work without benefit, and never let
   two writers hold the same area or responsibility with unknown state. Before
   reassigning a write whose executor went silent, confirm that it finished or
   was interrupted by the native mechanism; lost contact is not proof that it
   stopped. No ledger or supervisor is needed for this.
-- Work directly when delegation adds no advantage, and never create agents just
+- Work directly when delegation adds no advantage — small or tightly
+  interconnected tasks can stay with one agent — and never create agents just
   because capacity exists.
 
 Keep delegation compact: objective, scope, applicable permission, relevant
@@ -153,12 +168,16 @@ the progress checklist.
 FRAME -> WORK -> VERIFY -> REVIEW -> DONE
 ```
 
-- FRAME: goal, expected behavior, validation, and done gate before acting —
+- FRAME: goal, expected behavior (the observable result), what can advance
+  together and what depends on what, validation, and done gate before acting —
   preparation is proportional to the change (`Preparation and reuse`).
-- WORK: do the work directly or with subagents; parallelize independent fronts.
+- WORK: do the work directly or with subagents; parallelize independent fronts
+  and prioritize the part that blocks the rest.
 - VERIFY: prove the affected behavior with deterministic validation and inspect
-  the integrated diff. Prefer fast local CLI linters and formatters and AST
-  transforms (`ast-grep`) when available; fail open cleanly if unavailable.
+  the integrated diff; check the full path the request needs as soon as a first
+  usable solution exists, before expanding it. Prefer fast local CLI linters
+  and formatters and AST transforms (`ast-grep`) when available; fail open
+  cleanly if unavailable.
 - REVIEW: for material code delivery, run the independent review
   (`references/review.md`).
 - DONE: close the deliverable; in write modes, close the local commit series

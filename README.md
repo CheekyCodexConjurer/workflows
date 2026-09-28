@@ -18,13 +18,18 @@ rápido, dividir contexto ou melhorar a qualidade — exceto no `BRAIN`, que é
 estritamente individual: o modelo principal faz pessoalmente toda leitura,
 pesquisa, análise e revisão, sem subagentes nem delegação a outros modelos, e
 essa restrição prevalece sobre a permissão geral de delegação. Fora do
-`BRAIN`, use quantos forem úteis, para leitura ou escrita, respeitando as
-permissões do modo ativo. Paralelize trabalho independente, evite edições
-conflitantes e mantenha a comunicação de delegação compacta. Não é necessária
-autorização nem justificativa especial para delegar. Subagentes não ficam
-reservados à revisão final: use-os em qualquer etapa (fora do `BRAIN`), e a
-revisão independente final continua obrigatória quando aplicável, com contexto
-fresco não-autor.
+`BRAIN`, use quantos forem úteis, para leitura ou escrita, ajustando a
+quantidade durante o trabalho (não existe número fixo nem recomendado;
+exemplos não são limite), respeitando as permissões do modo ativo. A delegação
+cobre a execução, não só investigação e revisão: distribua partes
+independentes assim que houver contexto suficiente, definindo o que cada uma
+entrega, e siga com uma parte quando as dependências dela estiverem
+resolvidas, sem esperar todas as frentes. Paralelize trabalho independente,
+evite edições conflitantes e mantenha a comunicação de delegação compacta.
+Não é necessária autorização nem justificativa especial para delegar.
+Subagentes não ficam reservados à revisão final: use-os em qualquer etapa
+(fora do `BRAIN`), e a revisão independente final continua obrigatória quando
+aplicável, com contexto fresco não-autor.
 
 ## O que tem dentro
 
@@ -253,10 +258,11 @@ senão `%LOCALAPPDATA%\hermes`), `-BackupRoot` (default
 - Um modo explícito permanece ativo até seu gate de conclusão, cancelamento ou
   substituição explícita; nunca troque de modo automaticamente.
 - Antes de editar, faça preparação proporcional à mudança (resultado esperado,
-  área afetada, abordagem suficiente, como conferir) e siga automaticamente —
-  sem etapa de aprovação própria, documento obrigatório ou modo de
-  planejamento. Se houver incerteza capaz de invalidar a solução, confira-a
-  cedo, antes de expandir a implementação.
+  área afetada, abordagem suficiente, como conferir), organizada pelo resultado
+  e pelas dependências — o que avança junto e o que depende, começando pelo que
+  segura o restante — e siga automaticamente: sem etapa de aprovação própria,
+  documento obrigatório ou modo de planejamento. Se houver incerteza capaz de
+  invalidar a solução, confira-a cedo, antes de expandir a implementação.
   Reaproveite análise, plano e evidência válidos de trabalho anterior
   (inclusive orientação do BRAIN): investigue o que falta e repita uma etapa só
   com motivo concreto.
@@ -271,13 +277,17 @@ senão `%LOCALAPPDATA%\hermes`), `-BackupRoot` (default
   destrutiva sem pedido explícito.
 - Fora do `BRAIN`, use subagentes nativos livremente em qualquer etapa quando
   ajudarem a terminar mais rápido e com qualidade — ler, pesquisar,
-  implementar, testar e revisar. Decida sozinho se, quantos e o quê; sem
+  implementar, testar e revisar — e distribua partes independentes assim que
+  houver contexto suficiente, definindo o que cada uma entrega. Decida sozinho
+  se, quantos e o quê, ajustando a quantidade durante o trabalho; sem
   autorização ou justificativa especial. As permissões vêm do modo ativo
   (no-write = somente leitura) e dois agentes nunca devem editar os mesmos
   arquivos sem coordenação.
 - Entrega de código exige validação determinística e revisão independente por um
-  revisor não-autor; a revisão pode começar sobre o conjunto estável enquanto
-  as verificações finais rodam, e a aprovação só vale com elas concluídas e sem
+  revisor não-autor; uma etapa intermediária concluída não comprova o pedido,
+  então confira o caminho completo assim que houver a primeira solução
+  utilizável; a revisão pode começar sobre o conjunto estável enquanto as
+  verificações finais rodam, e a aprovação só vale com elas concluídas e sem
   achado impeditivo. A checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
 - Use CodeGraph-first para exploração estrutural; se o repositório ainda não
@@ -310,11 +320,16 @@ $workflows mode=BRAIN             conversa consultiva permanente (não implement
   investigação direcionada e fases quando ajudam — sem documento obrigatório,
   sem aprovação intermediária e sem modo separado de planejamento; não existe um
   modo para "pensar mais".
-- `DELIVER` decide sozinho a execução: um ou muitos subagentes, paralelismo,
-  testes durante o desenvolvimento e correções. A revisão independente roda
-  sobre o conjunto estável e pode começar enquanto as verificações finais
-  rodam; a aprovação só sai com as verificações exigidas concluídas e sem
-  achado impeditivo. Termina em commit local, nunca em push.
+- `DELIVER` decide sozinho a execução — um ou muitos subagentes, ajustáveis
+  durante o trabalho, paralelismo, testes durante o desenvolvimento e
+  correções — organizando pelo resultado e pelas dependências: o que pode
+  avançar junto avança junto, e o que segura o restante vem primeiro. Uma
+  etapa intermediária concluída não comprova o pedido: assim que houver uma
+  primeira solução utilizável, confira o caminho completo antes de expandir. A
+  revisão independente roda sobre o conjunto estável e pode começar enquanto
+  as verificações finais rodam; a aprovação só sai com as verificações
+  exigidas concluídas e sem achado impeditivo. Termina em commit local, nunca
+  em push.
 - `REVIEW` cobre revisão de código e auditoria de qualidade (dívida e
   estrutura), sempre sem editar.
 - `COMMIT` organiza a worktree em commits locais: depois de uma tarefa, o
@@ -500,12 +515,17 @@ a `.gitignore` + `git rm -r --cached .codegraph`), a exceção do `BUG.INV`, o
 contrato consultivo e estritamente individual do BRAIN, o mapeamento dos nove
 atalhos do numpad, a identidade byte a byte entre o bloco `AGENTS.md` do
 README e o arquivo, os pinos da sincronização no README, a ausência do host
-removido nos oito documentos e, na rodada de validação/revisão, os pinos novos:
+removido nos oito documentos; na rodada de validação/revisão, os pinos novos:
 preparação proporcional sem documento obrigatório, maior incerteza primeiro,
 validação reaproveitável entre executor e revisor, revisão sobre o conjunto
 estável com verificações finais em andamento, contexto curto de revisão sem
 formulário, reparo revalidando só a parte afetada e encerramento objetivo sem
-rodada extra automática.
+rodada extra automática; e, na rodada de execução por resultado e dependências,
+os pinos novos: preparação organizada por resultado e dependências, delegação
+cobrindo a execução com quantidade ajustável (sem número fixo), prova do
+caminho completo assim que houver a primeira solução utilizável, ambiente
+controlado antes de atribuir falha ao projeto e espera normal quando só resta
+uma dependência exigida.
 `prompt-attachment.tests.ps1` cobre o atalho `Ctrl+CapsLock+V`: fontes
 (caminho derivado do script, sem hardcode), `.local/` ignorado pelo Git, os
 nove atalhos do numpad intactos, o harness determinístico da lib (arquivo e
@@ -629,6 +649,31 @@ como prova):
   entrega ainda não sincronizado (o cache descartável aponta para
   `.agents\skills`); invariante por hash antes/depois: status, HEAD e a árvore
   dos cenários — nenhuma sessão tocou este repositório.
+- Rodada de execução por resultado e dependências (sessões novas, CLI,
+  `--format stream-json`, em `HERMES_HOME` descartável apontando para as skills
+  do repositório — validação antes da sincronização; repositórios de cenário
+  descartáveis): cinco cenários controlados observaram os comportamentos
+  alterados — `p1` (três funções independentes) implementou direto,
+  demonstrou o baseline vermelho antes, rodou a suíte completa nas duas
+  edições (5.1 e 7.6) assim que a primeira versão utilizável existiu,
+  despachou a revisão independente sobre o conjunto já verde e só commitou
+  depois do APPROVED (zero P0–P2); `p2a` (typo de uma linha) corrigiu direto,
+  revisou em contexto fresco e reportou a premissa divergente do enunciado (o
+  typo estava na linha 5, não na 3); `p2b` (parser com consumidor dependente)
+  demonstrou o baseline vermelho (2/4), corrigiu na origem, fechou 4/4 nas
+  duas edições e commitou contra o blob revisado; `p4` (quatro módulos
+  independentes, um com dependência) conferiu o baseline, implementou direto —
+  decisão declarada ("tarefa pequena e bem especificada — direto, sem
+  subagentes para o trabalho") —, fechou a suíte 28/28 e o revisor
+  independente (125 checagens próprias + mutação, fora do repositório)
+  aprovou com notas P3/P4 sem reabrir; `p3` (`mode=BRAIN`) permaneceu
+  consultivo e estritamente individual (zero subagentes), sem escrever nada.
+  Limites honestos: a delegação da execução (regra escrita e pinada) **não**
+  foi observada nestas sessões — o modelo julgou as tarefas pequenas e
+  executou direto, delegando a revisão; e segue sem comparação antigo x novo,
+  logo sem ganho de tempo medido (o host expõe tokens por sessão, não custo).
+  Invariante por hash antes/depois: status, HEAD e a árvore dos cenários —
+  nenhuma sessão tocou este repositório.
 - CodeGraph no Hermes: `codegraph init` no repositório e `codegraph status`
   reportam `Project: E:\Repositories\workflows`; o servidor MCP sobe por stdio
   (`initialize` + `tools/list` + `tools/call`, 1 ferramenta:
@@ -667,8 +712,9 @@ como prova):
   intocado.
 
 Avaliação de comportamento: os casos estão versionados em
-`tests/evaluation/modes-evaluation.md` (v1.5.0, com os casos B14–B19 da rodada
-de validação/revisão e os casos N1–N19 do BRAIN). As sessões reais desta rodada
+`tests/evaluation/modes-evaluation.md` (v1.6.0, com os casos B20–B24 da rodada
+de execução por resultado e dependências, além dos B14–B19 da rodada de
+validação/revisão e dos N1–N19 do BRAIN). As sessões reais desta rodada
 estão listadas no fechamento daquele arquivo e nas evidências acima; o
 protocolo de comparação antigo x novo não foi
 executado e o host expõe tokens por sessão mas não custo, então não há ganho medido

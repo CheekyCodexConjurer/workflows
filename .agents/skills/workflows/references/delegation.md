@@ -9,7 +9,10 @@ practical guide.
 ## When to delegate
 
 - The work is material and bounded: investigation, research, implementation,
-  testing, or review that can run on its own.
+  testing, or review that can run on its own. Execution belongs here as well:
+  a bounded part of the change can be delegated whole — investigate it,
+  implement it, verify it — instead of leaving implementation with the main
+  agent by default.
 - The task splits context: a subagent can read a large area and return only
   what matters.
 - Independent parts can advance in parallel: separate investigations, separate
@@ -24,8 +27,22 @@ Never in `BRAIN`: the mode is strictly individual — the main model performs
 all reading, research, analysis, and review personally, and nothing is
 delegated to subagents or other models, not even for reading or searching.
 
-Work directly when the task is small, cohesive, or when writing the request
-would take longer than doing the work.
+Work directly when the task is small, cohesive, tightly interconnected, or
+when writing the request would take longer than doing the work.
+
+## Organizing by result and dependencies
+
+- Name the observable result that means the work is done; separate what can
+  advance together from what depends on another part, and start the part that
+  blocks the rest.
+- Distribute independent parts as soon as there is enough context, each with
+  its responsibility and how it connects to the others; a part may include
+  investigating, implementing, and verifying its own slice under the mode's
+  permission.
+- Proceed with a part once its dependencies are resolved — do not wait for
+  every front when only one is still needed.
+- There is no fixed or recommended number of agents, and the examples in this
+  reference are illustrations: adjust the count as the work evolves.
 
 ## Requests
 
@@ -33,8 +50,9 @@ A request states the objective, the scope (files or area), the applicable
 permission (especially whether writing is allowed), the relevant constraints,
 and the expected result.
 
-For multi-front work, also say how the work is split, whether to wait for all
-fronts before continuing, and which compact summary each returns. A return
+For multi-front work, also say how the work is split, each part's
+responsibility and how the parts connect, whether to wait for all fronts
+before continuing, and which compact summary each returns. A return
 states the result, changed files, validation, and blockers — never the whole
 history, raw logs, or file dumps. A review request carries the short context
 the author already has — original request and completion criteria, changes and

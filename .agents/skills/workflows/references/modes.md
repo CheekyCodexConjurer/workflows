@@ -22,10 +22,14 @@ request instead of forcing sections, rankings, or a roadmap.
 
 Write. The only general implementation mode; it absorbs every implementation
 strategy (simple, automatic, deep, phased). Before editing, define what
-constitutes the delivery and its validation. Decide internally how to execute:
-investigate before editing, plan internally, use subagents, split into phases,
-parallelize independent parts, test while developing, fix failures, run final
-validation, request independent review, and produce a local commit. A task
+constitutes the delivery and its validation, organized by the observable
+result and its dependencies: what can advance together advances together, and
+the part that blocks the rest goes first. Decide internally how to execute:
+investigate before editing, plan internally, use subagents (delegation covers
+execution too), split into phases, parallelize independent parts, prove the
+full requested path as soon as a first usable solution exists, test while
+developing, fix failures, run final validation, request independent review,
+and produce a local commit. A task
 split into internal phases does not need intermediate approval; persist until
 done. Reuse valid evidence instead of re-investigating, and do not expand into
 unrelated problems indefinitely; real impediments are reported without claiming

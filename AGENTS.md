@@ -11,10 +11,11 @@
 - Um modo explícito permanece ativo até seu gate de conclusão, cancelamento ou
   substituição explícita; nunca troque de modo automaticamente.
 - Antes de editar, faça preparação proporcional à mudança (resultado esperado,
-  área afetada, abordagem suficiente, como conferir) e siga automaticamente —
-  sem etapa de aprovação própria, documento obrigatório ou modo de
-  planejamento. Se houver incerteza capaz de invalidar a solução, confira-a
-  cedo, antes de expandir a implementação.
+  área afetada, abordagem suficiente, como conferir), organizada pelo resultado
+  e pelas dependências — o que avança junto e o que depende, começando pelo que
+  segura o restante — e siga automaticamente: sem etapa de aprovação própria,
+  documento obrigatório ou modo de planejamento. Se houver incerteza capaz de
+  invalidar a solução, confira-a cedo, antes de expandir a implementação.
   Reaproveite análise, plano e evidência válidos de trabalho anterior
   (inclusive orientação do BRAIN): investigue o que falta e repita uma etapa só
   com motivo concreto.
@@ -29,13 +30,17 @@
   destrutiva sem pedido explícito.
 - Fora do `BRAIN`, use subagentes nativos livremente em qualquer etapa quando
   ajudarem a terminar mais rápido e com qualidade — ler, pesquisar,
-  implementar, testar e revisar. Decida sozinho se, quantos e o quê; sem
+  implementar, testar e revisar — e distribua partes independentes assim que
+  houver contexto suficiente, definindo o que cada uma entrega. Decida sozinho
+  se, quantos e o quê, ajustando a quantidade durante o trabalho; sem
   autorização ou justificativa especial. As permissões vêm do modo ativo
   (no-write = somente leitura) e dois agentes nunca devem editar os mesmos
   arquivos sem coordenação.
 - Entrega de código exige validação determinística e revisão independente por um
-  revisor não-autor; a revisão pode começar sobre o conjunto estável enquanto
-  as verificações finais rodam, e a aprovação só vale com elas concluídas e sem
+  revisor não-autor; uma etapa intermediária concluída não comprova o pedido,
+  então confira o caminho completo assim que houver a primeira solução
+  utilizável; a revisão pode começar sobre o conjunto estável enquanto as
+  verificações finais rodam, e a aprovação só vale com elas concluídas e sem
   achado impeditivo. A checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
 - Use CodeGraph-first para exploração estrutural; se o repositório ainda não

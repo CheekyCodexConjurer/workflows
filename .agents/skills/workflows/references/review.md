@@ -10,6 +10,11 @@
 - When one uncertainty could invalidate the solution, resolve it — or
   demonstrate the corresponding behavior — early, before expanding the
   implementation; for an already understood task this is not an extra stage.
+- As soon as a first usable version of the solution exists, prove the full
+  path the request needs end to end — under the mode's permissions — before
+  expanding or polishing details: a completed intermediate step is not proof
+  that the requested behavior works. That result stays valid as evidence while
+  its inputs are applicable.
 - During delivery: start with the checks that demonstrate the requested
   behavior and directly related breakage, then broaden to integrated regression
   as the blast radius requires. Repeat or extend tests when a change, a
@@ -18,6 +23,10 @@
   (`ruff check --fix` / `ruff format` for Python, `biome check --write` for
   JS/TS) and `ast-grep` for repetitive multi-file AST transforms when
   available; continue without blocking if not installed.
+- Before attributing a failure to the project, rule out the session's own
+  settings: run the check in an adequate, controlled environment — expected
+  tool and version, deliberate configuration — when the ambient one could
+  differ, and fix the environment instead of reporting a defect.
 - Never add tests only to mirror the implementation, demand phrases, or inflate
   the number of checks.
 - Inspect the integrated diff, including unintended paths and generated files.
@@ -44,7 +53,8 @@ Material code delivery gets one integrated independent review at the end:
   complete and no blocking finding remains. Author and reviewer avoid running
   the same heavy checks at the same time or competing for the same resources;
   if no useful independent work exists while the reviewer works, waiting
-  normally is fine — do not invent activities to fill the wait.
+  normally is fine — do not invent activities to fill the wait. The same
+  applies when only the remaining required dependency is pending.
 - The reviewer receives the context the author already has, as a short summary
   over existing information and artifacts: the original request and the
   completion criteria; the changes and files involved; the scope limits and
@@ -53,8 +63,9 @@ Material code delivery gets one integrated independent review at the end:
   reviewer examines the implementation and checks the evidence on its own,
   without unnecessarily rebuilding the whole investigation.
 - If the implementation changes during the review, the change is reported and
-  only the affected validation and review are updated; an earlier version is
-  never treated as approved for the new one.
+  only the affected validation and review are updated, covering the changed
+  part and its consequences; an earlier version is never treated as approved
+  for the new one.
 - No per-microtask reviews and no reviewer-reviewing-the-reviewer cascades.
 - The reviewer checks the five pillars: requirements and completeness; primary,
   alternate, and historical compatibility paths; negative cases, failure
