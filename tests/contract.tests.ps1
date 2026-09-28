@@ -84,6 +84,27 @@ Assert-TextContains $codegraph 'Inside `BRAIN` there are no subagents at all' 'c
 Assert-TextContains $modes '## BRAIN' 'modes.md: modo BRAIN documentado'
 Assert-TextContains $modes 'references/brain.md' 'modes.md: BRAIN aponta para a referencia detalhada'
 
+Write-Host '== brain_grounded_delivery_contract =='
+
+# Obrigacoes novas do BRAIN (rodada 2026-09-28): ancoragem no codigo antes de
+# recomendar/afirmar, conferencia automatica da entrega do executor e relato
+# curto do que foi conferido.
+Assert-TextContains $brain '## Grounded in the code' 'brain.md: secao de ancoragem no codigo'
+Assert-TextContains $brain 'Before recommending a feature or asserting something about the project' 'brain.md: examinar o codigo antes de recomendar ou afirmar'
+Assert-TextContains $brain 'do not require investigating it' 'brain.md: pergunta conceitual nao exige investigar o repositorio'
+Assert-TextContains $brain '## Checking a delivery' 'brain.md: secao de conferencia de entrega do executor'
+Assert-TextContains $brain 'on its own initiative, without waiting for' 'brain.md: conferencia comeca por iniciativa propria'
+Assert-TextContains $brain 'distinguish the delivered revision from later or' 'brain.md: distinguir versao entregue de alteracoes posteriores'
+Assert-TextContains $brain 'requirements left out, error paths, edge cases' 'brain.md: examinar a area afetada inteira'
+Assert-TextContains $brain 'without that correspondence is not' 'brain.md: testes passaram sem correspondencia nao e prova'
+Assert-TextContains $brain 'state precisely what the' 'brain.md: dizer o que o executor precisa demonstrar'
+Assert-TextContains $brain 'a general audit or an automatic repetition' 'brain.md: conferencia proporcional, sem auditoria geral nem repeticao'
+Assert-TextContains $brain 'never promise the total absence' 'brain.md: sem promessa de ausencia total de falhas'
+Assert-TextContains $brain 'Keep track, in the conversation, of the objective' 'brain.md: objetivo, decisoes e pendencias acompanhados na conversa'
+Assert-TextContains $skill 'grounds recommendations in the code' 'SKILL.md: digest do BRAIN ancorado no codigo'
+Assert-TextContains $skill 'checks executor deliveries on its own initiative' 'SKILL.md: digest confere entregas por iniciativa propria'
+Assert-TextContains $modes 'checks a delivery from the executor on its own' 'modes.md: BRAIN confere entrega do executor por iniciativa propria'
+
 $agents = Get-Content -LiteralPath $agentsPath -Raw -Encoding UTF8
 # Fragmento acentuado montado por code points: as fontes PS deste repo sao
 # ASCII-only (PowerShell 5.1 leria UTF-8 sem BOM como codepage ANSI).
@@ -93,6 +114,8 @@ Assert-TextContains $agents $noDelegation 'AGENTS.md: sem subagentes nem delegac
 
 $readme = Get-Content -LiteralPath $readmePath -Raw -Encoding UTF8
 Assert-TextContains $readme 'estritamente individual' 'README: BRAIN estritamente individual'
+$readmeDelivery = 'confere entregas por iniciativa pr' + [char]0xF3 + 'pria'
+Assert-TextContains $readme $readmeDelivery 'README: BRAIN confere entregas por iniciativa propria'
 Assert-TextContains $readme $noDelegation 'README: sem subagentes nem delegacao'
 Assert-TextContains $readme 'scripts\sync-delivery.ps1' 'README: passo unico de sincronizacao documentado'
 Assert-TextContains $readme '-DistributionRoot' 'README: parametro DistributionRoot documentado'
