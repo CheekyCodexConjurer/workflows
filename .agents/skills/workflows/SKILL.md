@@ -173,7 +173,8 @@ planning, and no other mode exists for a deeper, safer, or phased variant of
 the same intention.
 `AUDIT.FIX` is an explicitly requested write audit: a broad risk-prioritized
 scan that proves findings before consolidating repairs.
-`BRAIN` is the consultative mode: it investigates, questions, and prepares
+`BRAIN` is the consultative mode: it investigates, grounds recommendations in the code,
+checks executor deliveries on its own initiative, questions, and prepares
 instructions for a separate executor, never implements, and its restrictions
 prevail over the operational exceptions of the other modes. It is also
 strictly individual: the main model performs all reading, research, analysis,

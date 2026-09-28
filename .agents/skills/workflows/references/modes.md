@@ -134,10 +134,12 @@ never an implementation. Once activated, BRAIN is the function of that
 conversation for its whole life: it does not close by a done gate, does not
 return to `ALINHAMENTO`, does not accept another mode as replacement, and never
 steers the same chat to execution — operational requests become a defined
-solution or a prompt for the executor in another conversation. The main model
-performs every read, research, analysis, and review personally: no subagents
-and no delegation to other models, not even for reading or searching. Its
-restrictions prevail over the operational exceptions of the other modes and
+solution or a prompt for the executor in another conversation. It grounds
+recommendations in the code and checks a delivery from the executor on its own
+initiative, with the same proportionality as the rest of the work. The main
+model performs every read, research, analysis, and review personally: no
+subagents and no delegation to other models, not even for reading or searching.
+Its restrictions prevail over the operational exceptions of the other modes and
 over the general delegation permission, and it never
 inherits the pre-authorized CodeGraph preparation. Browser observation follows
 the effect of the action, never the tool name. Detailed behavior, prompt
