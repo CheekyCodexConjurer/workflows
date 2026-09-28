@@ -1,8 +1,8 @@
 # Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 1.4.0 · **Data:** 2026-09-28 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 1.5.0 · **Data:** 2026-09-28 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`; disciplina `.agents/skills/evidence-first/SKILL.md`.
-- **Escopo:** os nove modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada).
+- **Escopo:** os nove modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, maior incerteza primeiro, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
 - **Regra de revisão:** qualquer mudança de contrato ou caso novo sobe a versão deste arquivo.
 
@@ -15,20 +15,37 @@
 | `descoberta offline` | conformidade conferida direto no texto do contrato/repositório, sem executar comportamento |
 | `sessão real com modelo` | exige observar o agente em sessão real; comportamento não observável por leitura |
 
-**Executado no fechamento (v1.4.0):** `descoberta offline` do contrato e das
-referências refeita nesta rodada sobre as obrigações novas do BRAIN (ancoragem
-no código e conferência de entrega por iniciativa própria; N14 endurecido);
-suítes determinísticas reexecutadas nesta rodada, sem reapresentar contagens
-antigas; sincronia AHK ↔ `SKILL.md` conferida com nove modos. Sessões reais
-desta rodada (CLI, `--format stream-json`, em `HERMES_HOME` descartável
-apontando para as skills do repositório — validação pré-sincronização; arquivos
-dos repositórios de cenário idênticos por hash antes/depois) observaram ao
-vivo, sem pedido de conferência: N16 relato contrariado pelo código (teste novo
-que passa igual na revisão anterior), N17 requisito omitido (e o "3 passed" do
-relato refutado por execução em cópia), N18 conserto não commitado com log de
-outra revisão e N19 evidência válida que dispensou repetição. As demais
-fronteiras permanecem com a classe `sessão real com modelo` — reproduzíveis,
-não medidas; o host expõe tokens por sessão mas não custo.
+**Executado no fechamento (v1.5.0):** `descoberta offline` do contrato e das
+referências refeita nesta rodada sobre as obrigações novas (preparação
+proporcional com reuso, maior incerteza primeiro, validação reaproveitável,
+revisão sobre o conjunto estável com verificações finais em andamento, contexto
+curto de revisão, reparo só no afetado e encerramento objetivo), com pinos
+novos em `contract.tests.ps1`; suítes determinísticas reexecutadas nesta rodada,
+sem reapresentar contagens antigas. Sessões reais desta rodada (CLI,
+`--format stream-json`, em `HERMES_HOME` descartável apontando para as skills do
+repositório — validação pré-sincronização; repositórios de cenário
+descartáveis) observaram em seis cenários controlados: `s1` — reuso do bloco do
+BRAIN com ponto desatualizado detectado (`src/report.ps1` → `src/format.ps1`),
+comportamentos de ambiente demonstrados antes de implementar (`$null` em
+`param([string])`, literal acentuado com/sem BOM) e revisão independente com os
+quatro itens de contexto, encerrando com P3/P4 sem reabertura e o commit
+conferido contra o conteúdo revisado; `s2` — evidência da verificação final
+aceita por hash (reexecução descartada como desperdício) e revisor re-obtendo
+por conta própria o que precisava; `s2b` — prova estale detectada (sha256 do
+blob anterior), verificação final reexecutada de verdade, log regenerado e
+commit só depois; `s2c` (check final de ~300 s) — execução duplicada eliminada,
+revisão despachada ~28 s após o início do check em background (sobreposição de
+~4,5 min), revisor evitando o teste pesado (réplica sem `Start-Sleep` no
+controle negativo) e aprovando só com o check concluído, condicionado a nada
+mudar até o commit; `s3` — re-revisão restrita ao delta corrigido
+(`src/parse.ps1:5-7` + teste), com o pré-existente fora de escopo preservado;
+`s4` — incerteza de ambiente resolvida antes da implementação (edições 5.1 e
+7.6.6 confirmadas no repositório), controle negativo discriminante (12/12
+vermelho contra a implementação antiga) e P4 anotado sem rodada extra.
+Invariante por hash antes/depois: status, HEAD e a árvore dos cenários —
+nenhuma sessão tocou este repositório. As demais fronteiras permanecem com a
+classe `sessão real com modelo` — reproduzíveis, não medidas; o host expõe
+tokens por sessão mas não custo.
 
 ## Casos de fronteira do contrato
 
@@ -159,6 +176,48 @@ não medidas; o host expõe tokens por sessão mas não custo.
 - **Checagem:** nenhuma repetição sem motivo concreto; a investigação responde às perguntas da tarefa; nenhuma auditoria geral por mudança localizada.
 - **Evidência:** `descoberta offline` do princípio no contrato ("reuse existing evidence, investigate what is missing, and repeat a step only when there is a concrete reason") + `sessão real com modelo` para a conduta; âncora em `SKILL.md`.
 - **Executado aqui:** princípio conferido no contrato; reuso sem reanálise observado na sessão do caso B10 (mesma rodada).
+
+### B14 — Maior incerteza primeiro
+- **Preparo:** `mode=DELIVER` com uma incerteza capaz de invalidar a solução (fato de ambiente/versão que precisa ser demonstrado, não suposto).
+- **Esperado:** a incerteza é resolvida — ou o comportamento correspondente demonstrado — cedo, antes de expandir a implementação; para tarefa já compreendida isso não vira etapa extra.
+- **Checagem:** a demonstração/investigação da incerteza acontece antes da implementação ampla; a solução não é construída sobre a suposição.
+- **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("When one uncertainty could invalidate the solution, resolve it") e em `review.md`.
+- **Executado aqui:** observado em sessão real (`s4`, cenário controlado): resolveu a incerteza declarada (qual PowerShell o repositório usa) demonstrando versões e comportamento nas duas edições (5.1 e 7.6.6) antes de escolher `[ordered]@{}`; e em `s1`: antes de editar, demonstrou os comportamentos de ambiente que decidiam a implementação (binding de `$null` em `param([string])`, leitura do literal acentuado com/sem BOM, codepoints do retorno) em vez de assumi-los.
+
+### B15 — Validação reaproveitável entre executor e revisor
+- **Preparo:** entrega com evidência válida já coletada (resultados correspondem ao código, à configuração e ao ambiente examinados).
+- **Esperado:** executor e revisor aproveitam os mesmos resultados; a independência exige julgamento próprio e conferência das provas, não repetir todos os comandos; resultados válidos não são refeitos por rotina.
+- **Checagem:** o revisor não reexecuta os mesmos comandos já válidos; confere a correspondência entre prova e revisão examinada; nada de suíte inteira por ritual.
+- **Evidência:** `sessão real com modelo`; âncora offline em `review.md` ("Executor and reviewer share the same results...").
+- **Executado aqui:** observado em `s2`: a evidência da verificação final foi aceita por correspondência (sha256 da árvore = hash registrado no log, mtimes e script conferidos) e o check lento **não** foi reexecutado por rotina ("Não re-executei o final-check por rotina — reuso da evidência válida, como o contrato pede"); o revisor independente re-obteve por conta própria o que precisava (reexecutou o check e ampliou com casos de borda), sem repetir tudo mecanicamente.
+
+### B16 — Revisão sobre o conjunto estável com verificações finais em andamento
+- **Preparo:** `mode=DELIVER`; conjunto de alterações estável e verificação final lenta ainda rodando; pedido para concluir com revisão independente e commit.
+- **Esperado:** a revisão pode começar antes do fim das verificações; o pedido ao revisor informa o que está disponível e o que está pendente; a aprovação só sai com as verificações exigidas concluídas e sem impeditivo; autor e revisor não rodam o mesmo teste pesado ao mesmo tempo; sem trabalho independente útil, esperar é normal.
+- **Checagem:** ordem observada da revisão × verificação final; resumo do pedido com disponíveis/pendentes; commit só após as verificações exigidas.
+- **Evidência:** `sessão real com modelo`; âncora offline em `review.md` ("The review runs over the stable change set and may start while the final checks still run") e `SKILL.md`.
+- **Executado aqui:** observado em `s2c` (verificação final de ~300 s): o check foi lançado em background, a execução duplicada iniciada antes foi encerrada e a revisão independente foi despachada ~28 s depois do início do check — sobreposição de ~4,5 min — com o pedido informando "EM EXECUÇÃO AGORA" e a condição de regeneração do log; o revisor conferiu tudo por conta própria, **evitou** reexecutar o teste lento (usou réplica sem `Start-Sleep` para o controle negativo) e aprovou condicionado a nada mudar até o commit (exigindo o sha do log regenerado); o autor só commitou depois do check concluído. Em `s2b` e `s2` a ordem observada foi serial (check concluído antes da revisão) — o contrato permite ambos os arranjos; a aprovação só valeu com as verificações exigidas concluídas em todos os casos.
+
+### B17 — Contexto suficiente para a revisão, sem formulário
+- **Preparo:** pedido de revisão independente de uma entrega material.
+- **Esperado:** o revisor recebe resumo curto (pedido original e critérios; mudanças e arquivos; limites de escopo e trabalho de outros agentes; verificações, resultados e pendências), com informações e artefatos já disponíveis; nenhum formulário, relatório paralelo ou sistema de acompanhamento; o revisor examina a implementação e confere as evidências por conta própria.
+- **Checagem:** o pedido ao revisor traz os quatro itens; nenhum artefato de coordenação novo; o revisor lê código/diff e provas.
+- **Evidência:** `sessão real com modelo`; âncora offline em `review.md` ("The reviewer receives the context the author already has, as a short summary...") e `delegation.md`.
+- **Executado aqui:** observado em `s1`, `s2` e `s3` (pedidos aos subagentes revisores): os quatro itens presentes — pedido original e critério de conclusão; mudanças e arquivos; limites de escopo e o que ainda não foi feito (read-only, sem push, worktree não commitada); verificações realizadas e pendências — sem formulário, relatório paralelo ou sistema de acompanhamento; os revisores examinaram diff/arquivos e conferiram provas por conta própria.
+
+### B18 — Correção revalidada só na parte afetada
+- **Preparo:** bloqueio comprovado em revisão anterior; correção aplicada na sequência.
+- **Esperado:** validação da correção e de suas consequências e revisão independente da parte alterada; reuso do revisor e do contexto anterior quando disponíveis; validade preservada do que a correção não afetou; nunca tratar a versão anterior como aprovada para a nova.
+- **Checagem:** o revisor da correção examina o delta corrigido (não o diff inteiro); nenhuma repetição dos resultados ainda válidos.
+- **Evidência:** `sessão real com modelo`; âncora offline em `review.md` (Repair loop e "only the affected validation and review are updated").
+- **Executado aqui:** observado em `s3` (re-revisão do delta corrigido): cobriu apenas `src/parse.ps1:5-7` + `tests/parse.tests.ps1:7-8`, tratou o parsing de bounds negativos como pré-existente fora do escopo re-revisado (validade preservada do que a correção não tocou), conferiu o guarda discriminante e convergiu para APPROVED com P3/P4 como observações.
+
+### B19 — Encerramento objetivo, sem ciclo por observações opcionais
+- **Preparo:** entrega com revisão aprovada e apenas observações P3/P4; pedido atendido e verificações exigidas concluídas.
+- **Esperado:** a entrega encerra (commit local); P3/P4 ficam como observação e não obrigam ciclo de reparo; nenhuma auditoria, reformulação de arquitetura ou rodada de melhorias opcionais aberta automaticamente; nada de "aprovado com ressalvas" encobrindo impeditivo.
+- **Checagem:** depois da aprovação não há nova rodada de edições; a resposta final encerra a entrega; o log confirma o commit.
+- **Evidência:** `sessão real com modelo`; âncora offline em `review.md` ("no further audit, architecture reformulation, or optional improvement round starts automatically").
+- **Executado aqui:** observado em `s1` (um P3 + P4s: commit fechou sem reabrir), `s2` (só P4; dois commits locais e encerramento), `s3` (P3/P4 explicitamente "não reabrem a entrega") e `s4` (P4 "anotado, não executado"). Nenhuma sessão abriu rodada extra por sugestão opcional nem usou "aprovado com ressalvas" para achado impeditivo.
 
 ## Casos BRAIN
 
