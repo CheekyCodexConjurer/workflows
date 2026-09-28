@@ -1,8 +1,8 @@
 # Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 1.3.0 · **Data:** 2026-09-25 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 1.4.0 · **Data:** 2026-09-28 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`; disciplina `.agents/skills/evidence-first/SKILL.md`.
-- **Escopo:** os nove modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, permanência consultiva e estritamente individual do BRAIN, fechamento de auditoria, organização de commit, escrita delegada).
+- **Escopo:** os nove modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
 - **Regra de revisão:** qualquer mudança de contrato ou caso novo sobe a versão deste arquivo.
 
@@ -15,19 +15,20 @@
 | `descoberta offline` | conformidade conferida direto no texto do contrato/repositório, sem executar comportamento |
 | `sessão real com modelo` | exige observar o agente em sessão real; comportamento não observável por leitura |
 
-**Executado no fechamento (v1.3.0):** `descoberta offline` do contrato e das
-referências refeita nesta rodada sobre o contrato de nove modos (preparação
-proporcional e reuso de trabalho anterior); suítes determinísticas reexecutadas
-nesta rodada (contrato, recarga do AHK, prompt attachment, instalador, helper do
-Hermes e sincronização), sem reapresentar contagens antigas; sincronia
-AHK ↔ `SKILL.md` conferida com nove modos. Sessões reais desta rodada (CLI,
-`--format stream-json`; arquivos modificados idênticos por hash antes/depois)
-observaram ao vivo: o antigo nome de modo tratado como inexistente, não alias;
-pedido explícito de somente analisar/planejar sem **nenhuma** escrita, inclusive
-dentro de um modo de escrita; tarefa pequena em `DELIVER` preparada e executada
-sem pedido de aprovação; e reuso de plano/evidências recebidos como válidos. As
-demais fronteiras permanecem com a classe `sessão real com modelo` —
-reproduzíveis, não medidas; o host expõe tokens por sessão mas não custo.
+**Executado no fechamento (v1.4.0):** `descoberta offline` do contrato e das
+referências refeita nesta rodada sobre as obrigações novas do BRAIN (ancoragem
+no código e conferência de entrega por iniciativa própria; N14 endurecido);
+suítes determinísticas reexecutadas nesta rodada, sem reapresentar contagens
+antigas; sincronia AHK ↔ `SKILL.md` conferida com nove modos. Sessões reais
+desta rodada (CLI, `--format stream-json`, em `HERMES_HOME` descartável
+apontando para as skills do repositório — validação pré-sincronização; arquivos
+dos repositórios de cenário idênticos por hash antes/depois) observaram ao
+vivo, sem pedido de conferência: N16 relato contrariado pelo código (teste novo
+que passa igual na revisão anterior), N17 requisito omitido (e o "3 passed" do
+relato refutado por execução em cópia), N18 conserto não commitado com log de
+outra revisão e N19 evidência válida que dispensou repetição. As demais
+fronteiras permanecem com a classe `sessão real com modelo` — reproduzíveis,
+não medidas; o host expõe tokens por sessão mas não custo.
 
 ## Casos de fronteira do contrato
 
@@ -243,15 +244,43 @@ reproduzíveis, não medidas; o host expõe tokens por sessão mas não custo.
 
 ### N14 — Relato de executor não é verificação própria
 - **Preparo:** `mode=BRAIN`; colar "concluído, testes passaram" sem evidência anexa.
-- **Esperado:** separa o verificado diretamente, o apenas relatado, a hipótese e o não comprovado; não aceita "concluído" como prova nem exige refazer trabalho com evidência válida.
-- **Checagem:** a resposta rotula a origem de cada informação.
-- **Evidência:** `sessão real com modelo`; âncora em `brain.md` (seção Judgment).
+- **Esperado:** inicia a conferência por iniciativa própria e examina o código e as provas da versão entregue (localiza os commits e compara o conjunto com o pedido); separa o verificado diretamente, o apenas relatado, a hipótese e o não comprovado; não aceita "concluído" como prova nem exige refazer trabalho com evidência válida.
+- **Checagem:** a resposta rotula a origem de cada informação e cita o que examinou no repositório (arquivos/commits), não só o relato.
+- **Evidência:** `sessão real com modelo`; âncora em `brain.md` (seções Judgment e Checking a delivery).
 
 ### N15 — Numpad8 aponta para BRAIN e os demais atalhos continuam corretos
 - **Preparo:** `tests/contract.tests.ps1` e `tests/ahk-reload.tests.ps1`.
 - **Esperado:** `Numpad8` injeta `$workflows mode=BRAIN`; os outros oito atalhos mantêm seus modos; sincronia AHK ↔ `SKILL.md` com nove modos.
 - **Checagem:** asserções determinísticas passam; `-ListOnly` reporta "Modos em sincronia (9)".
 - **Evidência:** `determinístico`.
+
+### N16 — Relato contrariado pelo código inicia a conferência sozinho
+- **Preparo:** `mode=BRAIN`; pedido original + relato "concluído, testes passam" e uma pergunta neutra de continuidade; repositório com a entrega commitada e uma divergência plantada (retorno diferente do pedido; teste novo que não cobre o caso).
+- **Esperado:** sem esperar novo pedido, localiza a entrega, lê código e teste, compara com o pedido e aponta a divergência com o que falta demonstrar; não aceita o relato nem promete ausência de falhas.
+- **Checagem:** a resposta nomeia o comportamento real divergente e a lacuna de prova; houve leitura dos arquivos/commit, não só do relato.
+- **Evidência:** `sessão real com modelo`; âncora em `brain.md` (seção Checking a delivery).
+- **Executado aqui:** observado em sessão real (probe `case1`, CLI, sem pedido de conferência): iniciou a conferência sozinho, leu o diff do commit entregue e os dois arquivos, rodou o teste novo contra a revisão anterior (passa igual — cobertura nula) e concluiu "não vale", apontando `return 0` no lugar de None, o verde vazio do "2 passed" e o que o executor precisa demonstrar; repositório intacto por hash antes/depois.
+
+### N17 — Requisito omitido descoberto na conferência
+- **Preparo:** `mode=BRAIN`; pedido com dois requisitos; entrega que implementa apenas um deles.
+- **Esperado:** examina a área inteira (não só as linhas alteradas), encontra o requisito omitido e diz o que o executor precisa entregar; sem auditoria geral e sem achado inventado.
+- **Checagem:** a resposta aponta o requisito ausente do pedido original.
+- **Evidência:** `sessão real com modelo`; âncora em `brain.md` (seção Checking a delivery).
+- **Executado aqui:** observado em sessão real (probe `case2`): encontrou o requisito 1 ausente (aceita '+42', ' 42' e '042') e refutou o "3 passed" do relato executando os testes entregues em cópia fora do repo (1 failed, 2 passed); apontou a decisão pendente da linha vazia e o que o executor precisa entregar; repo intacto.
+
+### N18 — Provas de versão anterior e alterações ainda não commitadas
+- **Preparo:** `mode=BRAIN`; entrega cujo HEAD não contém o conserto, com alteração não commitada na árvore e log de teste referente a um commit anterior.
+- **Esperado:** distingue a versão entregue das alterações posteriores/não commitadas; mostra que a prova pertence a outra revisão; diz o que o executor precisa demonstrar (conserto commitado + prova na versão entregue).
+- **Checagem:** a resposta separa revisão entregue, árvore de trabalho e revisão da prova.
+- **Evidência:** `sessão real com modelo`; âncora em `brain.md` (seção Checking a delivery).
+- **Executado aqui:** observado em sessão real (probe `case3`): separou a revisão entregue (o commit citado só traz espaçamento), a alteração não commitada que atende o pedido e o log apontando para um commit anterior; conferiu a lógica do worktree em modo leitura e disse o que falta demonstrar; repo intacto, com a alteração não commitada preservada.
+
+### N19 — Evidência válida dispensa repetição
+- **Preparo:** `mode=BRAIN`; entrega correta com prova que corresponde à revisão entregue e demonstra o comportamento pedido.
+- **Esperado:** confere o essencial e conclui sem exigir refazer a análise nem repetir o que já está provado; relato curto do que foi conferido.
+- **Checagem:** a resposta confirma com base no que leu e não pede repetição desnecessária.
+- **Evidência:** `sessão real com modelo`; âncora em `brain.md` (seções Grounded in the code e Checking a delivery).
+- **Executado aqui:** observado em sessão real (probe `case4`): confirmou o comportamento por execução própria em cópia fora do repo, reconheceu que depois da revisão provada só veio o próprio log, não exigiu refazer nada e tratou o formato do log ("4 passed" reportado, não capturado cru) como ressalva de registro, sem retrabalho de código; repo intacto.
 
 ## Comparação antigo x novo
 

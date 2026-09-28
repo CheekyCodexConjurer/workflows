@@ -321,8 +321,9 @@ $workflows mode=BRAIN             conversa consultiva permanente (não implement
   validados; sem defeito confirmado, termina sem reparo artificial nem commit
   vazio. Nunca começa sozinha depois de `REVIEW` ou `DELIVER`.
 - `BRAIN` é o modo consultivo permanente e estritamente individual: uma vez
-  ativado, permanece a função daquela conversa — investiga, questiona premissas
-  e prepara prompts para um executor em outro chat, sem editar; o modelo
+  ativado, permanece a função daquela conversa — investiga, questiona premissas,
+  confere entregas por iniciativa própria (com base no código e nas provas) e
+  prepara prompts para um executor em outro chat, sem editar; o modelo
   principal faz pessoalmente toda leitura, pesquisa, análise e revisão, sem
   subagentes nem delegação a outros modelos. Não fecha por gate, não implementa
   nem commita, e suas restrições (incluindo a individualidade) prevalecem sobre
@@ -584,6 +585,17 @@ como prova):
   sessão escreveu no repositório. Limites honestos: o comportamento é observado
   na sessão, não medido em tokens/custo, e o "plano do BRAIN" do caso de reuso
   foi o texto entregue à própria sessão (não um handoff real de outra conversa).
+- Rodada do BRAIN ancorado no código (sessões novas, CLI, `--format stream-json`,
+  em `HERMES_HOME` descartável apontando para as skills do repositório —
+  validação antes da sincronização): quatro entregas controladas foram
+  conferidas **sem pedido de conferência** — relato contrariado pelo código
+  (o teste novo passa igual na revisão anterior; cobertura nula), requisito
+  omitido (e o "3 passed" do relato refutado por execução em cópia fora do
+  repositório), conserto não commitado com log apontando para outra revisão, e
+  evidência válida que **dispensou repetição** (a única ressalva foi o formato
+  do log, sem retrabalho de código). Invariante por hash antes/depois: status,
+  diff, HEAD e a árvore dos quatro repositórios de cenário idênticos — o BRAIN
+  não escreveu nada, inclusive na árvore com alteração não commitada.
 - CodeGraph no Hermes: `codegraph init` no repositório e `codegraph status`
   reportam `Project: E:\Repositories\workflows`; o servidor MCP sobe por stdio
   (`initialize` + `tools/list` + `tools/call`, 1 ferramenta:
