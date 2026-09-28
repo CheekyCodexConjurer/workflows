@@ -229,4 +229,65 @@ Assert-TextContains $readmeFlat $prepReuse 'README: reuso de analise, plano e ev
 Assert-True (-not $readme.Contains('mode=PLAN')) 'README: sem referencias ao modo PLAN removido'
 Assert-TextContains $readmeFlat 'Modos em sincronia (9)' 'README: sincronia documentada com nove modos'
 
+Write-Host '== validation_review_parallel_contract =='
+
+# Rodada 2026-09-28 (reduzir demora e retrabalho nos modos de entrega):
+# validacao necessaria e reaproveitavel (executor e revisor compartilham
+# resultados), revisao podendo comecar sobre o conjunto estavel com as
+# verificacoes finais ainda rodando (aprovacao so com elas concluidas),
+# contexto curto de revisao sem formulario/relatorio, correcao revalidando
+# apenas a parte afetada e encerramento objetivo sem rodada extra automatica.
+$reviewPath = Join-Path $repo '.agents\skills\workflows\references\review.md'
+$commitPath = Join-Path $repo '.agents\skills\workflows\references\commit.md'
+$review = Get-Content -LiteralPath $reviewPath -Raw -Encoding UTF8
+$commit = Get-Content -LiteralPath $commitPath -Raw -Encoding UTF8
+$reviewFlat = $review -replace '\s+', ' '
+$commitFlat = $commit -replace '\s+', ' '
+$delegationFlat = $delegation -replace '\s+', ' '
+
+Assert-TextContains $reviewFlat 'maps the affected paths, invariants, and risks. This is working context, not a mandatory document' 'review.md: preparacao proporcional sem documento obrigatorio'
+Assert-TextContains $reviewFlat 'When one uncertainty could invalidate the solution, resolve it' 'review.md: maior incerteza primeiro'
+Assert-TextContains $reviewFlat 'Never add tests only to mirror the implementation, demand phrases, or inflate the number of checks' 'review.md: sem teste para espelhar implementacao ou inflar contagem'
+Assert-TextContains $reviewFlat 'Executor and reviewer share the same results when they correspond to the code, configuration, and environment examined' 'review.md: resultados compartilhados entre executor e revisor'
+Assert-TextContains $reviewFlat 'independence requires the reviewer''s own judgment over the implementation and the evidence, not repeating every command' 'review.md: independencia e julgamento proprio, nao repeticao de comandos'
+Assert-TextContains $reviewFlat 'The review runs over the stable change set and may start while the final checks still run' 'review.md: revisao pode comecar com verificacoes finais em andamento'
+Assert-TextContains $reviewFlat 'which are pending, and approval happens only when the required checks are complete and no blocking finding remains' 'review.md: aprovacao so com verificacoes exigidas concluidas'
+Assert-TextContains $reviewFlat 'avoid running the same heavy checks at the same time or competing for the same resources' 'review.md: sem testes pesados duplicados em paralelo'
+Assert-TextContains $reviewFlat 'do not invent activities to fill the wait' 'review.md: espera normal sem inventar atividade'
+Assert-TextContains $reviewFlat 'The reviewer receives the context the author already has, as a short summary' 'review.md: contexto curto para o revisor'
+Assert-TextContains $reviewFlat 'Never a mandatory form, parallel report, or tracking system' 'review.md: sem formulario/relatorio/sistema obrigatorio'
+Assert-TextContains $reviewFlat 'without unnecessarily rebuilding the whole investigation' 'review.md: revisor nao reconstroi a investigacao inteira'
+Assert-TextContains $reviewFlat 'only the affected validation and review are updated' 'review.md: mudanca durante a revisao atualiza so o afetado'
+Assert-TextContains $reviewFlat 'There is no "approved with reservations" that softens a blocking finding' 'review.md: sem aprovado com ressalvas encobrindo impeditivo'
+Assert-TextContains $reviewFlat 'reuse the reviewer and the previous context when available' 'review.md: reuso do revisor e do contexto anterior'
+Assert-TextContains $reviewFlat 'no further audit, architecture reformulation, or optional improvement round starts automatically' 'review.md: encerramento sem rodada extra automatica'
+
+Assert-TextContains $commit 'Confirm the baseline before work' 'commit.md: baseline conferido (nao gravado) antes do trabalho'
+Assert-TextContains $commitFlat 'Proportional: a quick look for a small, known scope; the full state for a broad or cross-cutting change. A check, not a stored record' 'commit.md: baseline proporcional ao tamanho da mudanca'
+Assert-Equal 1 ([regex]::Matches($commitFlat, [regex]::Escape('Only one executor changes the Git index or creates commits at a time')).Count) 'commit.md: regra de indice unico consolidada em uma unica frase'
+
+Assert-TextContains $delegationFlat 'The review may start on the stable change set while the final checks still run and approves only when the required checks are complete' 'delegation.md: revisao paralela as verificacoes finais'
+Assert-TextContains $delegationFlat 'A review request carries the short context the author already has' 'delegation.md: pedido de revisao carrega o contexto curto'
+$delegationWait = 'waiting normally is fine ' + [char]0x2014 + ' do not invent activities to occupy the wait'
+Assert-TextContains $delegationFlat $delegationWait 'delegation.md: espera normal sem atividade inventada'
+
+Assert-TextContains $modes 'The independent review runs over the stable change set and may' 'modes.md DELIVER: revisao sobre o conjunto estavel'
+Assert-TextContains $modes 'without unnecessarily rebuilding the whole investigation' 'modes.md REVIEW: contexto disponivel sem reconstruir investigacao'
+
+Assert-TextContains $skillFlat 'When one uncertainty could invalidate the solution, resolve it' 'SKILL.md: maior incerteza primeiro antes de expandir'
+Assert-TextContains $skillFlat 'confirm the baseline and the paths this task owns before work (proportional to the change, not a stored document)' 'SKILL.md: baseline proporcional no delivery gate'
+Assert-TextContains $skillFlat 'one integrated review per delivery, which may start on the stable change set while the final checks still run and approves only when the required checks are complete' 'SKILL.md: revisao integrada pode comecar com verificacoes em andamento'
+
+# Fragmentos acentuados montados por code points: as fontes PS deste repo sao
+# ASCII-only (PowerShell 5.1 leria UTF-8 sem BOM como codepage ANSI).
+$uncertainty = 'Se houver incerteza capaz de invalidar a solu' + [char]0xE7 + [char]0xE3 + 'o, confira-a'
+$reviewParallel = 'a revis' + [char]0xE3 + 'o pode come' + [char]0xE7 + 'ar sobre o conjunto est' + [char]0xE1 + 'vel enquanto'
+Assert-TextContains ($agents -replace '\s+', ' ') $uncertainty 'AGENTS.md: incerteza invalidante conferida cedo'
+Assert-TextContains ($agents -replace '\s+', ' ') $reviewParallel 'AGENTS.md: revisao pode comecar sobre o conjunto estavel'
+Assert-TextContains $readmeFlat $uncertainty 'README: incerteza invalidante conferida cedo'
+Assert-TextContains $readmeFlat $reviewParallel 'README: revisao pode comecar sobre o conjunto estavel'
+
+$evaluationText = Get-Content -LiteralPath $evaluationPath -Raw -Encoding UTF8
+Assert-TextContains $evaluationText '1.5.0' 'evaluation: arquivo na versao 1.5.0 desta rodada'
+
 Complete-Tests -Suite 'contract'
