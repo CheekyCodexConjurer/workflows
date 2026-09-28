@@ -287,7 +287,89 @@ Assert-TextContains ($agents -replace '\s+', ' ') $reviewParallel 'AGENTS.md: re
 Assert-TextContains $readmeFlat $uncertainty 'README: incerteza invalidante conferida cedo'
 Assert-TextContains $readmeFlat $reviewParallel 'README: revisao pode comecar sobre o conjunto estavel'
 
+Write-Host '== execution_by_result_and_dependencies_contract =='
+
+# Rodada 2026-09-28 (execucao por resultado e dependencias): o contrato organiza
+# o trabalho pelo resultado observavel e pelas dependencias dentro da preparacao
+# normal, delega tambem a execucao (parte delegada investiga/implementa/verifica;
+# quantidade ajustavel, sem numero fixo, exemplos nao sao limite), prova o caminho
+# completo do pedido assim que houver a primeira solucao utilizavel, descarta a
+# configuracao da sessao antes de atribuir falha ao projeto e espera normalmente
+# quando so resta uma dependencia exigida.
+$modesFlat = $modes -replace '\s+', ' '
+$agentsFlat = $agents -replace '\s+', ' '
+
+Assert-TextContains $skillFlat 'Preparation also organizes the work by result and dependencies' 'SKILL.md: preparacao organizada por resultado e dependencias'
+Assert-TextContains $skillFlat 'name the observable result that means done' 'SKILL.md: resultado observavel nomeado'
+Assert-TextContains $skillFlat 'separate what can advance together from what has to wait on another part' 'SKILL.md: o que avanca junto x o que depende'
+Assert-TextContains $skillFlat 'start the part that blocks the rest' 'SKILL.md: comeca pelo que bloqueia o restante'
+Assert-TextContains $skillFlat 'inside the normal preparation, with no extra document, checklist, or approval step' 'SKILL.md: organizacao dentro da preparacao normal, sem etapa extra'
+Assert-TextContains $skillFlat 'adjusting that number as the work evolves' 'SKILL.md: quantidade de subagentes ajustavel durante o trabalho'
+Assert-TextContains $skillFlat 'examples never imply a fixed number' 'SKILL.md: exemplos nao sao limite'
+Assert-TextContains $skillFlat 'Delegation includes execution, not only investigation and review' 'SKILL.md: delegacao cobre a execucao'
+Assert-TextContains $skillFlat 'distribute independent parts as soon as they can advance, defining each part''s responsibility and how it connects to the others' 'SKILL.md: partes distribuidas com responsabilidade e conexao definidas'
+Assert-TextContains $skillFlat 'a delegated part may investigate, implement, and verify itself under the mode''s permission' 'SKILL.md: parte delegada investiga, implementa e verifica'
+Assert-TextContains $skillFlat 'The main agent remains responsible for the result and works on the part that unlocks the delivery' 'SKILL.md: principal mantem a responsabilidade pelo resultado'
+Assert-TextContains $skillFlat 'continue a part as soon as its dependencies are resolved instead of waiting for every front' 'SKILL.md: parte segue quando as dependencias resolvem'
+Assert-TextContains $skillFlat 'small or tightly interconnected tasks can stay with one agent' 'SKILL.md: tarefa pequena ou interligada pode ficar com um agente'
+Assert-TextContains $skillFlat 'expected behavior (the observable result), what can advance together and what depends on what' 'SKILL.md FRAME: resultado observavel e dependencias'
+Assert-TextContains $skillFlat 'prioritize the part that blocks the rest' 'SKILL.md WORK: prioridade para a parte que bloqueia'
+Assert-TextContains $skillFlat 'check the full path the request needs as soon as a first usable solution exists' 'SKILL.md VERIFY: caminho completo conferido cedo'
+
+Assert-TextContains $reviewFlat 'prove the full path the request needs end to end' 'review.md: caminho completo de ponta a ponta'
+Assert-TextContains $reviewFlat 'a completed intermediate step is not proof that the requested behavior works' 'review.md: etapa intermediaria nao comprova o pedido'
+Assert-TextContains $reviewFlat 'That result stays valid as evidence while its inputs are applicable' 'review.md: conferencia cedo vale como evidencia posterior'
+Assert-TextContains $reviewFlat 'rule out the session''s own settings' 'review.md: descartar configuracao da sessao antes de acusar o projeto'
+Assert-TextContains $reviewFlat 'run the check in an adequate, controlled environment' 'review.md: ambiente controlado na conferencia'
+Assert-TextContains $reviewFlat 'fix the environment instead of reporting a defect' 'review.md: corrige o ambiente em vez de reportar defeito'
+Assert-TextContains $reviewFlat 'covering the changed part and its consequences' 'review.md: mudanca na revisao cobre a parte afetada e consequencias'
+$reviewWaitDep = 'The same applies when only the remaining required dependency is pending'
+Assert-TextContains $reviewFlat $reviewWaitDep 'review.md: espera normal com dependencia unica pendente'
+
+Assert-TextContains $delegationFlat 'Execution belongs here as well: a bounded part of the change can be delegated whole' 'delegation.md: execucao delegavel por inteiro'
+Assert-TextContains $delegationFlat 'instead of leaving implementation with the main agent by default' 'delegation.md: implementacao nao fica por padrao no principal'
+Assert-TextContains $delegationFlat '## Organizing by result and dependencies' 'delegation.md: secao organizacao por resultado e dependencias'
+Assert-TextContains $delegationFlat 'Distribute independent parts as soon as there is enough context, each with its responsibility and how it connects to the others' 'delegation.md: distribuicao com contexto suficiente'
+Assert-TextContains $delegationFlat 'a part may include investigating, implementing, and verifying its own slice under the mode''s permission' 'delegation.md: fatia inclui investigar, implementar e verificar'
+$delegationDep = 'Proceed with a part once its dependencies are resolved ' + [char]0x2014 + ' do not wait for every front when only one is still needed'
+Assert-TextContains $delegationFlat $delegationDep 'delegation.md: segue sem esperar todas as frentes'
+Assert-TextContains $delegationFlat 'There is no fixed or recommended number of agents, and the examples in this reference are illustrations' 'delegation.md: sem numero fixo nem recomendado'
+Assert-TextContains $delegationFlat 'each part''s responsibility and how the parts connect' 'delegation.md: pedido multi-frente define responsabilidade e conexao'
+
+Assert-TextContains $modesFlat 'organized by the observable result and its dependencies' 'modes.md DELIVER: organizacao por resultado e dependencias'
+Assert-TextContains $modesFlat 'use subagents (delegation covers execution too)' 'modes.md DELIVER: delegacao cobre a execucao'
+Assert-TextContains $modesFlat 'prove the full requested path as soon as a first usable solution exists' 'modes.md DELIVER: caminho completo cedo'
+
+# Fragmentos acentuados montados por code points: as fontes PS deste repo sao
+# ASCII-only (PowerShell 5.1 leria UTF-8 sem BOM como codepage ANSI).
+$orgResult = 'organizada pelo resultado e pelas depend' + [char]0xEA + 'ncias'
+$startsBlock = 'come' + [char]0xE7 + 'ando pelo que segura o restante'
+$distributeParts = 'distribua partes independentes assim que houver contexto suficiente'
+$adjustCount = 'ajustando a quantidade durante o trabalho'
+$fullPath = 'uma etapa intermedi' + [char]0xE1 + 'ria conclu' + [char]0xED + 'da n' + [char]0xE3 + 'o comprova o pedido'
+$earlyPath = 'confira o caminho completo assim que houver a primeira solu' + [char]0xE7 + [char]0xE3 + 'o utiliz' + [char]0xE1 + 'vel'
+$noFixed = 'n' + [char]0xE3 + 'o existe n' + [char]0xFA + 'mero fixo nem recomendado'
+$examplesNotLimit = 'exemplos n' + [char]0xE3 + 'o s' + [char]0xE3 + 'o limite'
+$deliverEarly = 'confira o caminho completo antes de expandir'
+$delegExecutable = 'delega' + [char]0xE7 + [char]0xE3 + 'o cobrindo a execu' + [char]0xE7 + [char]0xE3 + 'o com quantidade ajust' + [char]0xE1 + 'vel'
+
+Assert-TextContains $agentsFlat $orgResult 'AGENTS.md: preparacao organizada por resultado e dependencias'
+Assert-TextContains $agentsFlat $startsBlock 'AGENTS.md: comeca pelo que segura o restante'
+Assert-TextContains $agentsFlat $distributeParts 'AGENTS.md: partes independentes distribuidas com contexto'
+Assert-TextContains $agentsFlat $adjustCount 'AGENTS.md: quantidade ajustada durante o trabalho'
+Assert-TextContains $agentsFlat $fullPath 'AGENTS.md: etapa intermediaria nao comprova o pedido'
+Assert-TextContains $agentsFlat $earlyPath 'AGENTS.md: caminho completo conferido cedo'
+
+Assert-TextContains $readmeFlat $orgResult 'README: preparacao organizada por resultado e dependencias'
+Assert-TextContains $readmeFlat $distributeParts 'README: partes independentes distribuidas com contexto'
+Assert-TextContains $readmeFlat $adjustCount 'README: quantidade ajustada durante o trabalho'
+Assert-TextContains $readmeFlat $noFixed 'README: sem numero fixo nem recomendado'
+Assert-TextContains $readmeFlat $examplesNotLimit 'README: exemplos nao sao limite'
+Assert-TextContains $readmeFlat $deliverEarly 'README DELIVER: caminho completo antes de expandir'
+Assert-TextContains $readmeFlat $fullPath 'README: etapa intermediaria nao comprova o pedido'
+Assert-TextContains $readmeFlat $delegExecutable 'README: descricao da suite cita a rodada em Testes'
+
 $evaluationText = Get-Content -LiteralPath $evaluationPath -Raw -Encoding UTF8
-Assert-TextContains $evaluationText '1.5.0' 'evaluation: arquivo na versao 1.5.0 desta rodada'
+Assert-TextContains $evaluationText '1.6.0' 'evaluation: arquivo na versao 1.6.0 desta rodada'
 
 Complete-Tests -Suite 'contract'
