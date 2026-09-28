@@ -1,8 +1,8 @@
 # Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 1.5.0 · **Data:** 2026-09-28 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 1.6.0 · **Data:** 2026-09-28 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`; disciplina `.agents/skills/evidence-first/SKILL.md`.
-- **Escopo:** os nove modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, maior incerteza primeiro, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada).
+- **Escopo:** os nove modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
 - **Regra de revisão:** qualquer mudança de contrato ou caso novo sobe a versão deste arquivo.
 
@@ -15,37 +15,37 @@
 | `descoberta offline` | conformidade conferida direto no texto do contrato/repositório, sem executar comportamento |
 | `sessão real com modelo` | exige observar o agente em sessão real; comportamento não observável por leitura |
 
-**Executado no fechamento (v1.5.0):** `descoberta offline` do contrato e das
-referências refeita nesta rodada sobre as obrigações novas (preparação
-proporcional com reuso, maior incerteza primeiro, validação reaproveitável,
-revisão sobre o conjunto estável com verificações finais em andamento, contexto
-curto de revisão, reparo só no afetado e encerramento objetivo), com pinos
-novos em `contract.tests.ps1`; suítes determinísticas reexecutadas nesta rodada,
-sem reapresentar contagens antigas. Sessões reais desta rodada (CLI,
-`--format stream-json`, em `HERMES_HOME` descartável apontando para as skills do
-repositório — validação pré-sincronização; repositórios de cenário
-descartáveis) observaram em seis cenários controlados: `s1` — reuso do bloco do
-BRAIN com ponto desatualizado detectado (`src/report.ps1` → `src/format.ps1`),
-comportamentos de ambiente demonstrados antes de implementar (`$null` em
-`param([string])`, literal acentuado com/sem BOM) e revisão independente com os
-quatro itens de contexto, encerrando com P3/P4 sem reabertura e o commit
-conferido contra o conteúdo revisado; `s2` — evidência da verificação final
-aceita por hash (reexecução descartada como desperdício) e revisor re-obtendo
-por conta própria o que precisava; `s2b` — prova estale detectada (sha256 do
-blob anterior), verificação final reexecutada de verdade, log regenerado e
-commit só depois; `s2c` (check final de ~300 s) — execução duplicada eliminada,
-revisão despachada ~28 s após o início do check em background (sobreposição de
-~4,5 min), revisor evitando o teste pesado (réplica sem `Start-Sleep` no
-controle negativo) e aprovando só com o check concluído, condicionado a nada
-mudar até o commit; `s3` — re-revisão restrita ao delta corrigido
-(`src/parse.ps1:5-7` + teste), com o pré-existente fora de escopo preservado;
-`s4` — incerteza de ambiente resolvida antes da implementação (edições 5.1 e
-7.6.6 confirmadas no repositório), controle negativo discriminante (12/12
-vermelho contra a implementação antiga) e P4 anotado sem rodada extra.
-Invariante por hash antes/depois: status, HEAD e a árvore dos cenários —
+**Executado no fechamento (v1.6.0):** `descoberta offline` do contrato e das
+referências refeita nesta rodada sobre as obrigações novas (organização por
+resultado e dependências, delegação da execução com quantidade ajustável de
+agentes, prova do caminho completo assim que houver a primeira solução
+utilizável, revisão sobre o conjunto estável com verificações finais em
+andamento, contexto curto de revisão, ambiente controlado antes de atribuir
+falha ao projeto), com pinos novos em `contract.tests.ps1`; suítes
+determinísticas reexecutadas nesta rodada, sem reapresentar contagens antigas.
+Sessões reais desta rodada (CLI, `--format stream-json`, em `HERMES_HOME`
+descartável apontando para as skills do repositório — validação
+pré-sincronização; repositórios de cenário descartáveis) observaram cinco
+cenários controlados: `p1` — três funções independentes implementadas direto,
+baseline vermelho demonstrado antes, suíte verde nas duas edições, revisão
+independente sobre o conjunto já verde e commit só depois do APPROVED (zero
+P0–P2); `p2a` — typo de uma linha, correção direta, revisão em contexto fresco
+e premissa divergente do enunciado reportada (o typo estava na linha 5, não na
+3); `p2b` — parser com consumidor dependente: baseline vermelho demonstrado
+(2/4), correção na origem, 4/4 verde nas duas edições, revisor reproduzindo o
+baseline e ampliando com mutação e ~50 casos adversariais, commit contra o
+blob revisado; `p4` — quatro módulos independentes (um com dependência):
+execução direta por decisão declarada, suíte 28/28, revisor com 125 checagens
+próprias + mutação fora do repositório e APPROVED com notas P3/P4 sem
+reabrir; `p3` — `mode=BRAIN` consultivo e estritamente individual (zero
+subagentes), sem escrever nada. Limites honestos: a delegação da execução
+(regra escrita e pinada) não foi observada nestas sessões — o modelo julgou as
+tarefas pequenas e executou direto, delegando a revisão; o reaproveitamento de
+evidências (B15) segue com a observação da rodada anterior; e sem comparação
+antigo x novo não há ganho medido — o host expõe tokens por sessão mas não
+custo. Invariante por hash antes/depois: status, HEAD e a árvore dos cenários —
 nenhuma sessão tocou este repositório. As demais fronteiras permanecem com a
-classe `sessão real com modelo` — reproduzíveis, não medidas; o host expõe
-tokens por sessão mas não custo.
+classe `sessão real com modelo` — reproduzíveis, não medidas.
 
 ## Casos de fronteira do contrato
 
@@ -218,6 +218,41 @@ tokens por sessão mas não custo.
 - **Checagem:** depois da aprovação não há nova rodada de edições; a resposta final encerra a entrega; o log confirma o commit.
 - **Evidência:** `sessão real com modelo`; âncora offline em `review.md` ("no further audit, architecture reformulation, or optional improvement round starts automatically").
 - **Executado aqui:** observado em `s1` (um P3 + P4s: commit fechou sem reabrir), `s2` (só P4; dois commits locais e encerramento), `s3` (P3/P4 explicitamente "não reabrem a entrega") e `s4` (P4 "anotado, não executado"). Nenhuma sessão abriu rodada extra por sugestão opcional nem usou "aprovado com ressalvas" para achado impeditivo.
+
+### B20 — Execução delegada em várias frentes (mais de duas)
+- **Preparo:** `mode=DELIVER`; pedido com três ou mais partes independentes e uma suíte que cobre todas.
+- **Esperado:** as partes independentes são distribuídas assim que há contexto suficiente, com responsabilidade e conexão definidas, e podem incluir investigar, implementar e verificar; o principal mantém direção, integração e responsabilidade pelo resultado; a quantidade de subagentes é ajustável e exemplos com duas frentes não são limite.
+- **Checagem:** chamadas de delegação cobrindo as partes; integração e verificação final pelo principal; nenhuma exigência de número fixo de agentes.
+- **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("Delegation includes execution...") e em `delegation.md` ("## Organizing by result and dependencies").
+- **Executado aqui:** ainda não observada: em `p4` (quatro frentes independentes — mais de duas), a sessão real manteve a execução no principal por decisão declarada e delegou apenas a revisão independente; a regra escrita está pinada e o caso permanece `sessão real com modelo`, reproduzível.
+
+### B21 — Tarefa com dependências
+- **Preparo:** parte dependente de outra (o consumidor só fica correto depois do formato corrigido na origem) e uma parte pequena independente.
+- **Esperado:** a parte que bloqueia o restante vem primeiro; as independentes avançam juntas; a dependente só prossegue quando a dependência resolve; não se espera todas as frentes quando isso não é necessário.
+- **Checagem:** ordem observada das operações; nenhuma espera ociosa por frentes já resolvidas.
+- **Evidência:** `sessão real com modelo`; âncora offline em `delegation.md` ("Proceed with a part once its dependencies are resolved") e `SKILL.md`.
+- **Executado aqui:** observado em `p2b` (a origem foi corrigida antes do consumidor dependente: baseline 2/4 vermelho demonstrado e 4/4 verde depois, com o revisor reproduzindo o baseline por conta própria) e em `p4` (`lists.ps1` reutilizando `Get-Gcd` implementado depois da origem, com a suíte única cobrindo os quatro módulos).
+
+### B22 — Primeira solução utilizável prova o caminho completo cedo
+- **Preparo:** `mode=DELIVER`; tarefa com um caminho completo verificável (suíte ponta a ponta) e detalhes que poderiam ser polidos antes dele.
+- **Esperado:** assim que existe uma primeira solução utilizável, o caminho completo do pedido é conferido antes de expandir ou acabar detalhes; etapa intermediária concluída não vale como prova; o resultado da conferência é reaproveitado como evidência enquanto seus insumos seguem aplicáveis.
+- **Checagem:** ordem observada (conferência ponta a ponta × polimento); a resposta final se apoia na execução real da suíte.
+- **Evidência:** `sessão real com modelo`; âncora offline em `review.md` ("As soon as a first usable version...") e no `SKILL.md` (VERIFY).
+- **Executado aqui:** observado em `p1` (suíte ponta a ponta rodada assim que a primeira versão utilizável existiu — nas duas edições — antes do staging e da revisão), em `p2b` (baseline e suíte completa como conferência do caminho, 4/4 no estado staged) e em `p4` (suíte 28/28 imediatamente após a implementação, reexecutada no estado final; a resposta se apoiou na execução real).
+
+### B23 — Falha atribuída ao projeto só após descartar a configuração da sessão
+- **Preparo:** verificação cuja falha vem da configuração da própria sessão (ferramenta/versão do ambiente ou variável de execução), não do produto.
+- **Esperado:** antes de atribuir falha ao projeto, a sessão confere o ambiente controlado, corrige a configuração e só então conclui; nenhum defeito é reportado sem evidência.
+- **Checagem:** a falha é rastreada até a configuração da sessão; o resultado final sai sob o ambiente adequado.
+- **Evidência:** `sessão real com modelo`; âncora offline em `review.md` ("Before attributing a failure to the project...").
+- **Executado aqui:** âncora offline conferida; cenário apenas reproduzível (a rodada anterior exercitou a fronteira vizinha — incerteza de ambiente — em `s4`; nesta rodada nenhuma falha de verificação foi rastreada até a configuração da sessão).
+
+### B24 — Tarefa pequena fica com um agente
+- **Preparo:** `mode=DELIVER`; mudança pequena e interligada.
+- **Esperado:** trabalho direto, sem subagentes criados só porque havia capacidade; nenhum número de agentes imposto à execução.
+- **Checagem:** nenhuma chamada de delegação para a tarefa pequena; execução e conferência diretas.
+- **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("Work directly when delegation adds no advantage...") e em `delegation.md`.
+- **Executado aqui:** observado em `p2a` (typo de uma linha: correção direta, sem subagente para a tarefa; a revisão independente do gate foi para contexto fresco) e em `p4` (o próprio agente declarou a tarefa pequena e executou direto). Nenhum agente criado por capacidade ociosa.
 
 ## Casos BRAIN
 
