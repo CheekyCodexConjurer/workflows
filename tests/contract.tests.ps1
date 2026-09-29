@@ -369,7 +369,42 @@ Assert-TextContains $readmeFlat $deliverEarly 'README DELIVER: caminho completo 
 Assert-TextContains $readmeFlat $fullPath 'README: etapa intermediaria nao comprova o pedido'
 Assert-TextContains $readmeFlat $delegExecutable 'README: descricao da suite cita a rodada em Testes'
 
+# --- Registro do objetivo e checklist (rodada v1.7.0) -------------------------
+Assert-TextContains $skill '## Objective record and progress checklist' 'SKILL.md: secao do registro do objetivo'
+Assert-TextContains $skillFlat 'the objective record and progress checklist' 'SKILL.md: descricao cita o registro do objetivo'
+Assert-TextContains $skillFlat 'opens the record of the objective before the work' 'SKILL.md: registro aberto antes do trabalho'
+Assert-TextContains $skillFlat 'so the record survives an interruption' 'SKILL.md: registro sobrevive a interrupcao'
+Assert-TextContains $skillFlat 'An obligation does not stop existing because an item was cancelled, replaced, or forgotten' 'SKILL.md: obrigacao nao some por item cancelado/substituido/esquecido'
+Assert-TextContains $skillFlat 'check the pendings against the record' 'SKILL.md: pendencias conferidas antes de encerrar'
+Assert-TextContains $skillFlat 'a failure never cancels an obligation by itself' 'SKILL.md: falha nao cancela obrigacao sozinha'
+Assert-TextContains $skillFlat '`BRAIN` declares no objective and keeps no record' 'SKILL.md: BRAIN nao abre registro'
+
+Assert-TextContains $delegationFlat 'Under Hermes Agent the native `todo_list`' 'delegation.md: lista nativa carrega o registro'
+Assert-TextContains $delegationFlat 'an item cancelled or replaced does not erase the obligation' 'delegation.md: cancelar item nao apaga a obrigacao'
+Assert-TextContains $delegationFlat 'closed objectives stay as history' 'delegation.md: objetivos concluidos ficam como historico'
+
+Assert-TextContains $modesFlat 'Open the record of the objective' 'modes.md DELIVER: abre o registro do objetivo'
+Assert-TextContains $modesFlat 'a resumed or compacted session continues from the pending item without re-deriving the plan' 'modes.md DELIVER: retomada do pendente sem refazer o plano'
+Assert-TextContains $modesFlat 'Before closing, check the pendings against the record' 'modes.md DELIVER: pendencias conferidas antes de encerrar'
+
+# Fragmentos acentuados montados por code points (fontes PS deste repo sao ASCII-only).
+$opensRecord = 'abre o registro do objetivo antes de'
+$resumePending = 'retome do pendente'
+$failureNoCancel = 'falha n' + [char]0xE3 + 'o cancela sozinha uma obriga' + [char]0xE7 + [char]0xE3 + 'o'
+$noRecordBrain = 'n' + [char]0xE3 + 'o abre registro de objetivo'
+$nativeList = 'a lista nativa (`todo_list`), que sobrevive a interrup' + [char]0xE7 + [char]0xE3 + 'o e compacta' + [char]0xE7 + [char]0xE3 + 'o'
+Assert-TextContains $agentsFlat $opensRecord 'AGENTS.md: registro aberto antes de comecar'
+Assert-TextContains $agentsFlat $resumePending 'AGENTS.md: retoma do pendente'
+Assert-TextContains $agentsFlat $failureNoCancel 'AGENTS.md: falha nao cancela obrigacao sozinha'
+Assert-TextContains $agentsFlat $noRecordBrain 'AGENTS.md: BRAIN nao abre registro'
+Assert-TextContains $readmeFlat $opensRecord 'README: registro aberto antes de comecar'
+Assert-TextContains $readmeFlat $nativeList 'README: lista nativa sobrevive a interrupcao e compactacao'
+Assert-TextContains $readmeFlat $failureNoCancel 'README: falha nao cancela obrigacao sozinha'
+
+Assert-TextContains $readmeFlat 'na rodada do registro do objetivo, os pinos novos' 'README: secao Testes cita a rodada do registro do objetivo'
+Assert-TextContains $readmeFlat 'checklist do objetivo' 'README: arvore cita a checklist do objetivo em delegation.md'
+
 $evaluationText = Get-Content -LiteralPath $evaluationPath -Raw -Encoding UTF8
-Assert-TextContains $evaluationText '1.6.0' 'evaluation: arquivo na versao 1.6.0 desta rodada'
+Assert-TextContains $evaluationText '1.7.0' 'evaluation: arquivo na versao 1.7.0 desta rodada'
 
 Complete-Tests -Suite 'contract'
