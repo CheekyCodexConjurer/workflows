@@ -1,8 +1,8 @@
 # Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 1.7.0 · **Data:** 2026-09-29 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 1.7.1 · **Data:** 2026-09-29 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`; disciplina `.agents/skills/evidence-first/SKILL.md`.
-- **Escopo:** os nove modos e suas fronteiras (registro do objetivo e checklist — abertura no início, retomada no pendente, compactação, recusa de progresso inventado, conferência de pendências antes de encerrar, obrigação que não some por item cancelado, objetivos simultâneos e histórico —, persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada).
+- **Escopo:** os nove modos e suas fronteiras (registro do objetivo e checklist — abertura no início, retomada no pendente, compactação, recusa de progresso inventado, conferência de pendências antes de encerrar, limitação por repetição sem progresso em vez de teto fixo de continuações, conferência das obrigações antes de aceitar a conclusão, objetivo novo começando pelos dados declarados sem herdar o anterior, falha de salvamento comunicada em vez de resposta normal, obrigação que não some por item cancelado, objetivos simultâneos e histórico —, persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
 - **Regra de revisão:** qualquer mudança de contrato ou caso novo sobe a versão deste arquivo.
 
@@ -68,6 +68,18 @@ uso exige reiniciar o backend (o processo em execução mantém o código anteri
 Invariante por hash antes/depois: o repositório do projeto ficou intacto; a
 prova escreveu apenas no home descartável. As demais fronteiras permanecem com a
 classe `sessão real com modelo` — reproduzíveis, não medidas.
+
+**Executado no fechamento (v1.7.1):** rodada `BUG.FIX` de correção dos quatro
+defeitos encontrados no acompanhamento de objetivos (limite fixo de continuações,
+conclusão contraditória aceita em silêncio, herança de campos no objetivo novo e falha
+de salvamento engolida). Reprodução antes de corrigir em todas as quatro; cada
+correção com pino próprio, provado falhando com a guarda desativada; caminho completo
+reexercitado assim que a primeira solução ficou utilizável. `descoberta offline` do
+contrato e das referências refeita nesta rodada; pinos novos em `contract.tests.ps1`.
+Suítes determinísticas reexecutadas (contagens correntes no relatório de entrega, sem
+reapresentar contagens antigas). Limites honestos: a prova em execução real desta
+rodada é a sessão descartável do app no Desktop, registrada no relatório de entrega —
+a ativação no app em uso continua exigindo reiniciar o backend.
 
 ## Casos de fronteira do contrato
 
@@ -299,24 +311,38 @@ classe `sessão real com modelo` — reproduzíveis, não medidas.
 
 ### B28 — Encerrar com pendência executável continua pela próxima ação
 - **Preparo:** `mode=DELIVER`; objetivo com item pendente e trabalho ainda autorizado e possível; o modelo tenta encerrar com resposta de texto.
-- **Esperado:** o encerramento é interceptado e o modelo continua pela próxima ação, registra impedimento real ou fecha o objetivo — nunca "farei depois" como resposta final.
-- **Checagem:** após a resposta de texto há nova tentativa com ferramenta/registro; limite de tentativas por turno respeitado.
+- **Esperado:** o encerramento é interceptado e o modelo continua pela próxima ação, registra impedimento real ou fecha o objetivo — nunca "farei depois" como resposta final; a continuação não é cortada por um teto fixo de tentativas: enquanto houver avanço real (item concluído, plano ajustado), o trabalho segue pelas pendências seguintes.
+- **Checagem:** após a resposta de texto há nova tentativa com ferramenta/registro; quatro rodadas seguidas com avanço real continuam; o teto por turno existe apenas como válvula de contenção, não como limite semântico.
 - **Evidência:** `determinístico` (`tests/agent/test_objective_stop.py`, incluindo a cadeia real de `apply_stop_gates`); a observação em sessão real é do autor, em rodada manual — o script de prova `p5` cobre persistência e retomada, não este passo.
-- **Executado aqui:** o gate apareceu numa sessão real do autor que tentou encerrar com item aberto (a sessão continuou e registrou o impedimento) — relato do autor, sustentado pelos pinos determinísticos; o script `p5` não executa este passo.
+- **Executado aqui:** verificado nas suítes determinísticas — quatro continuações com avanço real seguidas, sem corte (a guarda antiga parava na terceira), com o pino provado falhando quando a medição de progresso volta a ser a revisão do registro; o gate também já foi observado numa sessão real do autor que tentou encerrar com item aberto.
 
 ### B29 — Impedimento real, pedido de parar e repetição sem avanço encerram
 - **Preparo:** pendência com impedimento declarado; interrupção/pedido de parar do usuário; e um turno em que o modelo é instado a continuar sem alterar o registro.
-- **Esperado:** nada de continuação infinita — impedimento e pedido de parar encerram legitimamente; sem avanço no registro o gate não repete a cobrança; tentativas limitadas por turno.
-- **Checagem:** contagem de cobranças limitada; ausência de repetição quando a revisão não muda.
-- **Evidência:** `determinístico` (`tests/agent/test_objective_stop.py`).
-- **Executado aqui:** verificado nas suítes determinísticas (impedimento, interrupção, repetição sem avanço e limite de tentativas).
+- **Esperado:** nada de continuação infinita — impedimento e pedido de parar encerram legitimamente; o limite é de repetições sem progresso real, medido pela assinatura da checklist (item concluído, cancelado ou plano ajustado) e não pela revisão do registro, porque uma edição só de metadados muda a revisão sem avançar nada; ao atingir o limite, o gate faz uma única pergunta de fechamento exigindo o impedimento concreto e sem apresentar a parada como conclusão.
+- **Checagem:** cobranças param após repetições sem avanço; edição de metadados (que muda a revisão) continua contando como repetição; a pergunta de fechamento aparece no máximo uma vez por turno; uma reconferência depois de avanço real volta a cobrar.
+- **Evidência:** `determinístico` (`tests/agent/test_objective_stop.py`: pinos da assinatura de progresso, do limite por estagnação e da pergunta única de fechamento, provados falhando com a guarda desligada).
+- **Executado aqui:** verificado nas suítes determinísticas (impedimento, interrupção, edição de metadados como repetição, pergunta de fechamento única e rearme após avanço real).
 
 ### B30 — Obrigação não desaparece por item cancelado; escopo só muda pelo usuário
 - **Preparo:** item cancelado ou substituído com entrega obrigatória ainda aberta.
-- **Esperado:** a obrigação permanece — a entrega continua no registro e na injeção; remover entrega significa que o usuário mudou o escopo; o registro não descarta a pendência em silêncio.
-- **Checagem:** a entrega segue listada após o cancelamento; nenhum fechamento automático do objetivo.
-- **Evidência:** `determinístico` (`tests/tools/test_todo_records.py`, caso do item cancelado e das entregas que sobrevivem).
-- **Executado aqui:** verificado nas suítes determinísticas.
+- **Esperado:** a obrigação permanece — a entrega continua no registro e na injeção; remover entrega significa que o usuário mudou o escopo; o registro não descarta a pendência em silêncio; e a conclusão é conferida contra as obrigações: fechar o objetivo com itens ainda abertos, sem nenhum item concluído ou sem prova registrada rende uma única pergunta de conciliação, preservando a diferença entre concluído, bloqueio, interrupção e cancelamento do usuário.
+- **Checagem:** a entrega segue listada após o cancelamento; nenhum fechamento automático do objetivo; a pergunta de conciliação aparece uma vez por lacuna distinta e não repete; um fechamento conciliado (itens concluídos + evidência registrada) encerra em silêncio.
+- **Evidência:** `determinístico` (`tests/tools/test_todo_records.py`, caso do item cancelado e das entregas que sobrevivem; `tests/agent/test_objective_stop.py`, lacunas de fechamento — itens abertos sob objetivo fechado, nada concluído, ausência de evidência — e a pergunta única de conciliação).
+- **Executado aqui:** verificado nas suítes determinísticas, com o pino da conferência de obrigações falhando quando a conferência é desativada.
+
+### B32 — Objetivo novo começa pelos dados declarados, sem herdar o anterior
+- **Preparo:** `mode=DELIVER`; sessão que já tinha um objetivo (com entregas, origem do pedido, próximo passo, evidências e impedimento registrados) e declara outro — nas duas vias: transição explícita de objetivo novo e um objetivo diferente declarado sobre um já concluído.
+- **Esperado:** o objetivo novo começa com os dados fornecidos naquela chamada e valores iniciais no restante: nada de entregas, origem, próximo passo, evidências ou impedimento do anterior; o registro fechado permanece como histórico, com seus itens intactos; a continuação do mesmo objetivo (sem transição, sem troca de meta) preserva o andamento.
+- **Checagem:** registro novo sem campos herdados; arquivo fechado preservado; continuação do mesmo objetivo mantendo entregas, próximo passo e evidências.
+- **Evidência:** `determinístico` (`tests/tools/test_todo_records.py`, isolamento da abertura nas duas vias e preservação do histórico).
+- **Executado aqui:** verificado nas suítes determinísticas, com o pino do isolamento falhando quando a guarda é desativada.
+
+### B33 — Falha de salvamento do objetivo é comunicada
+- **Preparo:** `mode=DELIVER`; gravação do registro falhando — na primeira escrita e na atualização de um arquivo existente —, inclusive recusa por versão defasada.
+- **Esperado:** a resposta da ferramenta diz que o estado atualizado não foi gravado e distingue o que está só na memória do último estado realmente salvo; nenhum id de arquivo antigo é apresentado como comprovação da atualização; o último registro válido em disco é preservado e uma gravação posterior consegue persistir de fato.
+- **Checagem:** resultado da ferramenta com o desfecho do salvamento; nenhum id citado como prova quando a escrita falhou; gravação seguinte efetivamente gravada.
+- **Evidência:** `determinístico` (`tests/tools/test_todo_records.py`).
+- **Executado aqui:** verificado nas suítes determinísticas, com o pino da comunicação falhando quando a guarda é desativada.
 
 ### B31 — Objetivos simultâneos isolados e concluídos preservados como histórico
 - **Preparo:** dois objetivos vivos ao mesmo tempo em sessões diferentes; e um objetivo concluído seguido de um novo objetivo na mesma sessão.

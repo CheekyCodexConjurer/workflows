@@ -405,6 +405,6 @@ Assert-TextContains $readmeFlat 'na rodada do registro do objetivo, os pinos nov
 Assert-TextContains $readmeFlat 'checklist do objetivo' 'README: arvore cita a checklist do objetivo em delegation.md'
 
 $evaluationText = Get-Content -LiteralPath $evaluationPath -Raw -Encoding UTF8
-Assert-TextContains $evaluationText '1.7.0' 'evaluation: arquivo na versao 1.7.0 desta rodada'
+Assert-TextContains $evaluationText '1.7.1' 'evaluation: arquivo na versao 1.7.1 desta rodada'
 
 Complete-Tests -Suite 'contract'
