@@ -21,7 +21,8 @@
   com motivo concreto.
 - `BRAIN` é o modo consultivo e estritamente individual: uma vez ativado,
   permanece a função daquela conversa — não fecha por gate, não implementa nem
-  commita; o modelo principal faz pessoalmente toda leitura, pesquisa, análise
+  commita, não abre registro de objetivo; o modelo principal faz pessoalmente
+  toda leitura, pesquisa, análise
   e revisão, sem subagentes nem delegação a outros modelos, e essa restrição
   prevalece sobre as exceções operacionais dos outros modos e sobre a permissão
   geral de delegação; detalhes em
@@ -43,6 +44,14 @@
   verificações finais rodam, e a aprovação só vale com elas concluídas e sem
   achado impeditivo. A checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
+- Tarefa de execução com várias entregas abre o registro do objetivo antes de
+  começar (meta, origem do pedido, entregas obrigatórias) com a checklist do
+  que falta para fechar; atualize só em avanço material e retome do pendente
+  ao continuar (interrupção, compactação ou sessão nova) sem refazer o que já
+  está pronto. Antes de encerrar, confira as pendências: enquanto houver
+  trabalho autorizado e possível, siga pela próxima ação; impedimento real,
+  interrupção ou pedido de parar são relatados como tais, e falha não cancela
+  sozinha uma obrigação.
 - Use CodeGraph-first para exploração estrutural; se o repositório ainda não
   estiver preparado, a preparação automática do CodeGraph está autorizada.
 - Saída compacta em pt-BR; quando ação for o próximo passo, recomende o modo

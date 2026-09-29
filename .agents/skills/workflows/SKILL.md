@@ -1,6 +1,6 @@
 ---
 name: workflows
-description: Canonical `$workflows` mode contract. Use when a prompt invokes `$workflows mode=<MODE>` or asks for a workflow mode. Defines ALINHAMENTO (default no-write state), the nine modes with their permissions and done gates, proportional preparation and reuse of prior work, native-subagent use free outside `BRAIN` (which is strictly individual), validation, independent review, commit discipline, and the progress checklist.
+description: Canonical `$workflows` mode contract. Use when a prompt invokes `$workflows mode=<MODE>` or asks for a workflow mode. Defines ALINHAMENTO (default no-write state), the nine modes with their permissions and done gates, proportional preparation and reuse of prior work, native-subagent use free outside `BRAIN` (which is strictly individual), the objective record and progress checklist, validation, independent review, and commit discipline.
 license: MIT
 ---
 
@@ -110,6 +110,29 @@ repeated or extended when later changes, failures, or concrete doubts justify
 it. Ask the user only when a missing decision of theirs materially affects the
 result and investigation cannot resolve it; routine approval requests between
 preparation and execution do not exist.
+
+## Objective record and progress checklist
+
+An execution task with several deliverables opens the record of the objective before the
+work: the goal, where the request came from, the mandatory deliverables, and the checklist
+of what it takes to close it. Under Hermes Agent the native checklist carries it
+(`todo_list` with the objective declared once, so the record survives an interruption); in
+another host the same record is the visible checklist. Update it on material progress — a
+finished step, a relevant discovery, a blocker — not on every internal event.
+
+The record is what makes a resumption cheap: after an interruption, a compaction, or in a
+new session, the work continues from the pending item with what is already done and
+proven, instead of re-deriving the plan. An obligation does not stop existing because an
+item was cancelled, replaced, or forgotten: removing a deliverable means the user changed
+the scope, and the checklist closes only when the deliverables are met. Finished
+objectives stay as history, and simultaneous objectives do not mix their items.
+
+Before ending an execution, check the pendings against the record: while authorized and
+possible work exists, continue with the next action; a real impediment, an interruption, or
+the user's stop is reported as such — never disguised as completion — and a failure never
+cancels an obligation by itself. `BRAIN` declares no objective and keeps no record: it
+stays consultative and writes nothing. `references/delegation.md` owns the practical
+checklist for it.
 
 ## Subagents
 

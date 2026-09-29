@@ -118,15 +118,24 @@ Hermes Agent (`delegate_task`), verified on the installed version:
 
 ## Progress checklist
 
-Keep one short, visible checklist per task when it helps the user follow along.
-Update it only on material progress, not on every internal event, and keep
-numbering stable when adding subtasks. Mark `✓` only after checking evidence,
-`◌` for in-progress, and no symbol for pending. The checklist is for the user;
-it does not govern subagent architecture.
+One short, live checklist per execution task with several deliverables: declare the
+objective once (the goal, where the request came from, the mandatory deliverables) and let
+the checklist carry what it takes to close it. Under Hermes Agent the native `todo_list`
+holds that record and survives an interruption; in another host the same record is the
+visible checklist. Keep numbering stable when adding subtasks, and update it only on
+material progress — a finished step, a relevant discovery, a blocker — not on every
+internal event.
+
+Mark `✓` only after checking evidence, `◌` for in-progress, and no symbol for pending. A
+list resumed after an interruption continues from the pending item with what is already
+done and proven; an item cancelled or replaced does not erase the obligation, and closed
+objectives stay as history. The checklist is for the user and for the agent returning to
+the task; it does not govern subagent architecture.
 
 Example:
 
 ```text
+Objetivo: <meta> · origem: <pedido> · entregas: <obrigatórias>
 Andamento
 1. Preparar os dados ✓
   1.1 Conferir histórico e cache ✓

@@ -24,7 +24,11 @@ Write. The only general implementation mode; it absorbs every implementation
 strategy (simple, automatic, deep, phased). Before editing, define what
 constitutes the delivery and its validation, organized by the observable
 result and its dependencies: what can advance together advances together, and
-the part that blocks the rest goes first. Decide internally how to execute:
+the part that blocks the rest goes first. Open the record of the objective
+(goal, where the request came from, mandatory deliverables) with the checklist
+of what it takes to close it, and update it on material progress; a resumed or
+compacted session continues from the pending item without re-deriving the plan
+(`references/delegation.md`). Decide internally how to execute:
 investigate before editing, plan internally, use subagents (delegation covers
 execution too), split into phases, parallelize independent parts, prove the
 full requested path as soon as a first usable solution exists, test while
@@ -33,7 +37,10 @@ and produce a local commit. A task
 split into internal phases does not need intermediate approval; persist until
 done. Reuse valid evidence instead of re-investigating, and do not expand into
 unrelated problems indefinitely; real impediments are reported without claiming
-completion. The independent review runs over the stable change set and may
+completion. Before closing, check the pendings against the record: while
+authorized and possible work exists, continue with the next action; an
+impediment, an interruption, or the user's stop is reported as such, and a
+failure never cancels an obligation by itself. The independent review runs over the stable change set and may
 start while the final checks still run, approving only when the required checks
 are complete; with the request met, the checks complete, and the review
 approved, the delivery closes — no automatic extra audit, architecture

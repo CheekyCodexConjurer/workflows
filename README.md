@@ -70,7 +70,7 @@ aplicável, com contexto fresco não-autor.
     │   └── references/
     │       ├── modes.md          notas de operação por modo
     │       ├── size.md           política de tamanho e modularidade
-    │       ├── delegation.md     guia prático de subagentes e checklist
+    │       ├── delegation.md     guia prático de subagentes e checklist do objetivo
     │       ├── review.md         validação, revisão independente, reparo e commit
     │       ├── commit.md         gate de commit e organização do COMMIT
     │       ├── research.md       RESEARCH.DEEP
@@ -268,7 +268,8 @@ senão `%LOCALAPPDATA%\hermes`), `-BackupRoot` (default
   com motivo concreto.
 - `BRAIN` é o modo consultivo e estritamente individual: uma vez ativado,
   permanece a função daquela conversa — não fecha por gate, não implementa nem
-  commita; o modelo principal faz pessoalmente toda leitura, pesquisa, análise
+  commita, não abre registro de objetivo; o modelo principal faz pessoalmente
+  toda leitura, pesquisa, análise
   e revisão, sem subagentes nem delegação a outros modelos, e essa restrição
   prevalece sobre as exceções operacionais dos outros modos e sobre a permissão
   geral de delegação; detalhes em
@@ -290,6 +291,14 @@ senão `%LOCALAPPDATA%\hermes`), `-BackupRoot` (default
   verificações finais rodam, e a aprovação só vale com elas concluídas e sem
   achado impeditivo. A checklist de andamento fica com o agente principal e só
   marca `✓` com evidência.
+- Tarefa de execução com várias entregas abre o registro do objetivo antes de
+  começar (meta, origem do pedido, entregas obrigatórias) com a checklist do
+  que falta para fechar; atualize só em avanço material e retome do pendente
+  ao continuar (interrupção, compactação ou sessão nova) sem refazer o que já
+  está pronto. Antes de encerrar, confira as pendências: enquanto houver
+  trabalho autorizado e possível, siga pela próxima ação; impedimento real,
+  interrupção ou pedido de parar são relatados como tais, e falha não cancela
+  sozinha uma obrigação.
 - Use CodeGraph-first para exploração estrutural; se o repositório ainda não
   estiver preparado, a preparação automática do CodeGraph está autorizada.
 - Saída compacta em pt-BR; quando ação for o próximo passo, recomende o modo
@@ -330,6 +339,14 @@ $workflows mode=BRAIN             conversa consultiva permanente (não implement
   as verificações finais rodam; a aprovação só sai com as verificações
   exigidas concluídas e sem achado impeditivo. Termina em commit local, nunca
   em push.
+- Toda tarefa de execução com várias entregas abre o registro do objetivo
+  (meta, origem, entregas obrigatórias) com a checklist do que falta para
+  fechar — no Hermes Agent, a lista nativa (`todo_list`), que sobrevive a
+  interrupção e compactação. Atualize só em avanço material e retome do
+  pendente ao continuar, sem refazer o que já está pronto; antes de encerrar,
+  confira as pendências: enquanto houver trabalho autorizado e possível, siga
+  pela próxima ação, e impedimento real, interrupção ou pedido de parar são
+  relatados como tais — falha não cancela sozinha uma obrigação.
 - `REVIEW` cobre revisão de código e auditoria de qualidade (dívida e
   estrutura), sempre sem editar.
 - `COMMIT` organiza a worktree em commits locais: depois de uma tarefa, o
@@ -525,7 +542,11 @@ os pinos novos: preparação organizada por resultado e dependências, delegaç�
 cobrindo a execução com quantidade ajustável (sem número fixo), prova do
 caminho completo assim que houver a primeira solução utilizável, ambiente
 controlado antes de atribuir falha ao projeto e espera normal quando só resta
-uma dependência exigida.
+uma dependência exigida; e, na rodada do registro do objetivo, os pinos novos:
+seção do registro do objetivo e checklist, registro aberto antes do trabalho,
+obrigação que não some por item cancelado/substituído/esquecido, pendências
+conferidas antes de encerrar, falha que não cancela sozinha uma obrigação,
+`BRAIN` que não abre registro e a versão 1.7.0 do arquivo de avaliação.
 `prompt-attachment.tests.ps1` cobre o atalho `Ctrl+CapsLock+V`: fontes
 (caminho derivado do script, sem hardcode), `.local/` ignorado pelo Git, os
 nove atalhos do numpad intactos, o harness determinístico da lib (arquivo e
