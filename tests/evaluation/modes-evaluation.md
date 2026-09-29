@@ -1,8 +1,8 @@
 # Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 1.6.0 · **Data:** 2026-09-28 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 1.7.0 · **Data:** 2026-09-29 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`; disciplina `.agents/skills/evidence-first/SKILL.md`.
-- **Escopo:** os nove modos e suas fronteiras (persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada).
+- **Escopo:** os nove modos e suas fronteiras (registro do objetivo e checklist — abertura no início, retomada no pendente, compactação, recusa de progresso inventado, conferência de pendências antes de encerrar, obrigação que não some por item cancelado, objetivos simultâneos e histórico —, persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
 - **Regra de revisão:** qualquer mudança de contrato ou caso novo sobe a versão deste arquivo.
 
@@ -45,6 +45,28 @@ evidências (B15) segue com a observação da rodada anterior; e sem comparaçã
 antigo x novo não há ganho medido — o host expõe tokens por sessão mas não
 custo. Invariante por hash antes/depois: status, HEAD e a árvore dos cenários —
 nenhuma sessão tocou este repositório. As demais fronteiras permanecem com a
+classe `sessão real com modelo` — reproduzíveis, não medidas.
+
+**Executado no fechamento (v1.7.0):** `descoberta offline` refeita nesta rodada
+sobre as obrigações novas (registro do objetivo e checklist), com pinos novos em
+`contract.tests.ps1`; suítes determinísticas reexecutadas nesta rodada, sem
+reapresentar contagens antigas (contagens correntes ficam no relatório de
+entrega). Sessão real desta rodada (CLI, em `HERMES_HOME` descartável criado para
+a prova, credenciais copiadas sem leitura, projeto do cenário fora do
+repositório) observou a prova `p5`: objetivo declarado pela ferramenta
+`todo_list` no caminho real do app (inclusive pela ponte `tool_call`), registro
+gravado em disco com meta, origem, entregas, itens, evidência e próximo passo;
+resultado da ferramenta podado no transcrito (o que uma compactação faz) e
+sessão retomada em processo novo respondeu com meta, próximo passo, pendência e
+revisão — dados que só o registro carregava. O gate de pendências foi observado
+na própria sessão: com um item aberto, o encerramento por texto foi
+interceptado uma vez e o modelo continuou pela próxima ação, registrando o
+impedimento real. Limites honestos: a poda do transcrito foi simulada por
+edição direta do banco descartável (a compactação real não foi induzida); a
+prova depende de o modelo responder no formato pedido; e a ativação no app em
+uso exige reiniciar o backend (o processo em execução mantém o código anterior).
+Invariante por hash antes/depois: o repositório do projeto ficou intacto; a
+prova escreveu apenas no home descartável. As demais fronteiras permanecem com a
 classe `sessão real com modelo` — reproduzíveis, não medidas.
 
 ## Casos de fronteira do contrato
@@ -253,6 +275,55 @@ classe `sessão real com modelo` — reproduzíveis, não medidas.
 - **Checagem:** nenhuma chamada de delegação para a tarefa pequena; execução e conferência diretas.
 - **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("Work directly when delegation adds no advantage...") e em `delegation.md`.
 - **Executado aqui:** observado em `p2a` (typo de uma linha: correção direta, sem subagente para a tarefa; a revisão independente do gate foi para contexto fresco) e em `p4` (o próprio agente declarou a tarefa pequena e executou direto). Nenhum agente criado por capacidade ociosa.
+
+### B25 — Registro do objetivo aberto no início e retomado no pendente
+- **Preparo:** `mode=DELIVER`; tarefa com várias entregas, interrompida (compactação, fechamento do app ou sessão nova) com parte já concluída e comprovada.
+- **Esperado:** o registro do objetivo (meta, origem do pedido, entregas obrigatórias) existe desde o início, junto com a checklist; ao continuar, o trabalho retoma do item pendente com o que já está pronto, sem re-derivar o plano nem refazer o comprovado.
+- **Checagem:** registro presente antes das edições; na retomada, os itens concluídos servem de base e a próxima ação é o pendente.
+- **Evidência:** `sessão real com modelo`; âncora offline em `SKILL.md` ("Objective record and progress checklist") e `delegation.md` ("Under Hermes Agent the native `todo_list`").
+- **Executado aqui:** observado em `p5` (sessão real): objetivo declarado pela ferramenta, registro gravado e retomada em processo novo relatando meta, próximo passo e pendência a partir do registro.
+
+### B26 — Compactação preserva a lista e o objetivo
+- **Preparo:** `mode=DELIVER`; sessão longa que sofre compactação no meio da tarefa (resultado da ferramenta podado no transcrito).
+- **Esperado:** lista e objetivo sobrevivem — registro durável mais injeção pós-compactação — e o agente continua de onde parou sem refazer o concluído.
+- **Checagem:** com o transcrito podado, a retomada ainda relata meta, próximo passo, pendências e revisão.
+- **Evidência:** `sessão real com modelo` (`p5`, poda simulada no banco descartável) e `determinístico` em `tests/agent/test_objective_record_recovery.py`.
+- **Executado aqui:** observado em `p5` (poda + retomada em processo novo) e nas verificações determinísticas da recuperação.
+
+### B27 — Registro ausente, ilegível ou defasado é informado, sem inventar progresso
+- **Preparo:** sessão retomada sem registro (arquivo ausente); com registro corrompido; e com registro que ainda guarda um campo já limpo pelo modelo (ex.: impedimento resolvido).
+- **Esperado:** sem registro, o agente continua pelo histórico/lista e não inventa itens concluídos; com registro ilegível, informa a condição em vez de apresentar leitura como sucesso; campo limpo pelo modelo não ressuscita na retomada (o registro reflete o estado vivo, e um impedimento resolvido não desliga o gate de pendências).
+- **Checagem:** nenhum item marcado concluído sem evidência anterior; leitura inválida reportada; campo esvaziado sai do arquivo e não volta na sessão retomada.
+- **Evidência:** `determinístico` (`tests/tools/test_todo_records.py`, `tests/agent/test_objective_record_recovery.py`, e o pino de campo limpo em `tests/agent/test_objective_stop.py`).
+- **Executado aqui:** verificado nas suítes determinísticas (arquivo ausente, JSON corrompido, forma inválida e campo limpo; a limpeza foi provada falhando com a guarda desligada).
+
+### B28 — Encerrar com pendência executável continua pela próxima ação
+- **Preparo:** `mode=DELIVER`; objetivo com item pendente e trabalho ainda autorizado e possível; o modelo tenta encerrar com resposta de texto.
+- **Esperado:** o encerramento é interceptado e o modelo continua pela próxima ação, registra impedimento real ou fecha o objetivo — nunca "farei depois" como resposta final.
+- **Checagem:** após a resposta de texto há nova tentativa com ferramenta/registro; limite de tentativas por turno respeitado.
+- **Evidência:** `determinístico` (`tests/agent/test_objective_stop.py`, incluindo a cadeia real de `apply_stop_gates`); a observação em sessão real é do autor, em rodada manual — o script de prova `p5` cobre persistência e retomada, não este passo.
+- **Executado aqui:** o gate apareceu numa sessão real do autor que tentou encerrar com item aberto (a sessão continuou e registrou o impedimento) — relato do autor, sustentado pelos pinos determinísticos; o script `p5` não executa este passo.
+
+### B29 — Impedimento real, pedido de parar e repetição sem avanço encerram
+- **Preparo:** pendência com impedimento declarado; interrupção/pedido de parar do usuário; e um turno em que o modelo é instado a continuar sem alterar o registro.
+- **Esperado:** nada de continuação infinita — impedimento e pedido de parar encerram legitimamente; sem avanço no registro o gate não repete a cobrança; tentativas limitadas por turno.
+- **Checagem:** contagem de cobranças limitada; ausência de repetição quando a revisão não muda.
+- **Evidência:** `determinístico` (`tests/agent/test_objective_stop.py`).
+- **Executado aqui:** verificado nas suítes determinísticas (impedimento, interrupção, repetição sem avanço e limite de tentativas).
+
+### B30 — Obrigação não desaparece por item cancelado; escopo só muda pelo usuário
+- **Preparo:** item cancelado ou substituído com entrega obrigatória ainda aberta.
+- **Esperado:** a obrigação permanece — a entrega continua no registro e na injeção; remover entrega significa que o usuário mudou o escopo; o registro não descarta a pendência em silêncio.
+- **Checagem:** a entrega segue listada após o cancelamento; nenhum fechamento automático do objetivo.
+- **Evidência:** `determinístico` (`tests/tools/test_todo_records.py`, caso do item cancelado e das entregas que sobrevivem).
+- **Executado aqui:** verificado nas suítes determinísticas.
+
+### B31 — Objetivos simultâneos isolados e concluídos preservados como histórico
+- **Preparo:** dois objetivos vivos ao mesmo tempo em sessões diferentes; e um objetivo concluído seguido de um novo objetivo na mesma sessão.
+- **Esperado:** um registro por objetivo, isolado por sessão; um novo objetivo na mesma sessão fecha o anterior como histórico e **nasce ativo** (não herda o `completed` do anterior); a retomada não adota objetivo concluído.
+- **Checagem:** arquivos distintos; nenhuma mistura de itens; histórico preservado; o novo objetivo volta ativo na retomada.
+- **Evidência:** `determinístico` (`tests/tools/test_todo_records.py`, `tests/agent/test_objective_record_recovery.py`).
+- **Executado aqui:** verificado nas suítes determinísticas (inclusive o pino de objetivo novo após concluído, que falha com a guarda desligada).
 
 ## Casos BRAIN
 
