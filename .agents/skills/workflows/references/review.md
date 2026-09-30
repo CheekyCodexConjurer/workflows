@@ -42,11 +42,20 @@
 
 ## Independent review
 
-Material code delivery gets one integrated independent review at the end:
+Material code delivery gets integrated independent review: the delivery as a
+whole is covered, and relevant parts already stable are reviewed while they
+are being developed — reviews happen during the work, not only at the end:
 
 - The author is never the only reviewer. Open a fresh non-author subagent or an
   equivalent clean context when the review is needed; no reviewer slot has to
   be reserved or kept idle during the work.
+- Reviews distribute over the delivery: one delivery may have several
+  independent non-author reviewers working in parallel, divided by area, risk,
+  and the relations between the parts, and a part is reviewed as soon as it is
+  stable — the review of one part continues while other parts are still being
+  implemented. The number of reviewers follows useful opportunities and the
+  host's real capacity, never a fixed count; a native call that opens a single
+  reviewer is a tool, not an obligation to concentrate the whole review in it.
 - The review runs over the stable change set and may start while the final
   checks still run: the reviewer is told which results are already available
   and which are pending, and approval happens only when the required checks are
@@ -67,6 +76,11 @@ Material code delivery gets one integrated independent review at the end:
   part and its consequences; an earlier version is never treated as approved
   for the new one.
 - No per-microtask reviews and no reviewer-reviewing-the-reviewer cascades.
+- Final approval covers the assembled result and reuses the valid reviews: it
+  joins the part reviews, confirms the connections between the parts and the
+  changes made after each review, and requires the necessary checks complete
+  and zero proven P0-P2 blockers — without a single reviewer repeating
+  coverage another valid review already provides.
 - The reviewer checks the five pillars: requirements and completeness; primary,
   alternate, and historical compatibility paths; negative cases, failure
   handling, concurrency, and security; test strength and resistance to
@@ -115,9 +129,9 @@ There is no "approved with reservations" that softens a blocking finding: a
 proven P0-P2 blocks approval and goes through the repair loop, while P3/P4 stay
 notes. `APPROVED` requires green validation and zero proven P0-P2 blockers;
 `BLOCKED` requires a proven P0-P2 defect with observed evidence. P3/P4 never
-force repair cycles. One review round per delivery, with the repair loop
-re-reviewing only the corrected delta; no subjective reply loops. A
-legitimately partial or blocked close is not a blocking finding by itself:
+force repair cycles. A valid review is not repeated without a concrete change;
+the repair loop re-reviews only the corrected delta; no subjective reply loops.
+A legitimately partial or blocked close is not a blocking finding by itself:
 review the units actually delivered, report the unvalidated or pending ones as
 such, and never fabricate approval for them.
 

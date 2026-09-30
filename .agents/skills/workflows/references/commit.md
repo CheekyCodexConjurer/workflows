@@ -20,8 +20,11 @@ requested only, never run automatically after `REVIEW` or `DELIVER`.
 - The series contains only owned changes: never pre-existing, staged, or
   other-front changes. Block without changing the index on ambiguous overlap,
   secrets, or generated/cache/local/ignored candidates.
-- An independent review must yield an `APPROVED` verdict with zero blockers on
-  the integrated diff before the first commit (`references/review.md`).
+- The delivery gets integrated independent review — stable parts reviewed as
+  they are developed, several reviewers in parallel when useful, the final
+  approval reusing the valid reviews — and the review must yield an `APPROVED`
+  verdict with zero blockers covering the committed content before the first
+  commit (`references/review.md`).
 - Commit only the approved content: immediately before committing, confirm the
   staged paths and content still match what the review approved. Follow-up
   fixes are new commits: no amend, reset, rebase, or rewrite; never push.

@@ -48,13 +48,15 @@
   usuário reintroduzir a restrição conscientemente após o aviso. As permissões
   vêm do modo ativo (no-write = somente leitura) e dois agentes nunca devem
   editar os mesmos arquivos sem coordenação.
-- Entrega de código exige validação determinística e revisão independente por um
-  revisor não-autor; uma etapa intermediária concluída não comprova o pedido,
-  então confira o caminho completo assim que houver a primeira solução
-  utilizável; a revisão pode começar sobre o conjunto estável enquanto as
-  verificações finais rodam, e a aprovação só vale com elas concluídas e sem
-  achado impeditivo. A checklist de andamento fica com o agente principal e só
-  marca `✓` com evidência.
+- Entrega de código exige validação determinística e revisão independente por
+  revisor(es) não-autor(es): partes estáveis são revisadas durante o
+  desenvolvimento — em paralelo quando útil — e a aprovação final reúne as
+  revisões válidas cobrindo o resultado montado; uma etapa intermediária
+  concluída não comprova o pedido, então confira o caminho completo assim que
+  houver a primeira solução utilizável; a revisão pode começar sobre o conjunto
+  estável enquanto as verificações finais rodam, e a aprovação só vale com elas
+  concluídas e sem achado impeditivo. A checklist de andamento fica com o agente
+  principal e só marca `✓` com evidência.
 - Tarefa de execução com várias entregas abre o registro do objetivo antes de
   começar (meta, origem do pedido, entregas obrigatórias) com a checklist do
   que falta para fechar; atualize só em avanço material e retome do pendente

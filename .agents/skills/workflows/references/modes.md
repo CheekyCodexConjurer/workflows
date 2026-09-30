@@ -40,13 +40,15 @@ unrelated problems indefinitely; real impediments are reported without claiming
 completion. Before closing, check the pendings against the record: while
 authorized and possible work exists, continue with the next action; an
 impediment, an interruption, or the user's stop is reported as such, and a
-failure never cancels an obligation by itself. The independent review runs over the stable change set and may
-start while the final checks still run, approving only when the required checks
-are complete; with the request met, the checks complete, and the review
-approved, the delivery closes — no automatic extra audit, architecture
-reformulation, or optional improvement round. Preserve or improve the structure
-of the area it touches and may
-modularize as part of the implementation without a separate mode; do not
+failure never cancels an obligation by itself. Reviews distribute over the
+delivery: stable parts are reviewed while they develop, several independent
+reviewers may work in parallel, and the final approval reuses the valid reviews.
+The independent review runs over the stable change set and may start while the
+final checks still run, approving only when the required checks are complete;
+with the request met, the checks complete, and the review approved, the delivery
+closes — no automatic extra audit, architecture reformulation, or optional
+improvement round. Preserve or improve the structure of the area it touches and
+may modularize as part of the implementation without a separate mode; do not
 unnecessarily enlarge large files (`references/size.md`). Flow: understand ->
 implement -> test -> review -> local commit. Never push.
 

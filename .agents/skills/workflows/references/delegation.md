@@ -19,9 +19,11 @@ practical guide.
   components, separate checks.
 - A fresh, independent reviewer is needed for a material code delivery — open
   that context when the review is needed; no reviewer slot has to be reserved
-  or kept idle during the work. The review may start on the stable change set
-  while the final checks still run and approves only when the required checks
-  are complete.
+  or kept idle during the work. Stable parts are reviewed while they are
+  developed, several non-author reviewers may work in parallel over different
+  areas, and the final approval reuses the valid reviews. The review may start
+  on the stable change set while the final checks still run and approves only
+  when the required checks are complete.
 
 Never in `BRAIN`: the mode is strictly individual — the main model performs
 all reading, research, analysis, and review personally, and nothing is
@@ -128,11 +130,16 @@ Hermes Agent (`delegate_task`), verified on the installed version:
 - **Concurrency**: up to 10 parallel children by default
   (`delegation.max_concurrent_children`, no ceiling); `worktree_isolation` is
   off by default and stays off unless its behavior is evaluated.
+- **Budgets differ per run type**: the simultaneous-children limit above is
+  not the per-run one-shot budget (`delegation.oneshot_max_children`, 2 by
+  default). A refused batch is not the end of delegation — dispatch a smaller
+  wave that still fits, or continue directly, instead of dropping delegation.
 - **Not durable**: a background child is process-local and is lost if the parent
   process exits. Work that must outlive the session belongs to a cron job or a
   tracked background process started in the parent.
-- Independent review opens a fresh non-author child; the guardian of the
-  delivery remains the main agent.
+- Independent review opens fresh non-author children as the need arises — one
+  or several in parallel, over stable parts of the delivery; the guardian of
+  the delivery remains the main agent.
 
 ## Progress checklist
 

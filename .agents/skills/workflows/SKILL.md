@@ -148,8 +148,8 @@ parallel; the only limit is what the host application really exposes, and
 examples never imply a fixed number. Delegating needs no user authorization
 and no formal justification.
 
-The objective is speed: deliver the request as fast as possible. Outside
-`BRAIN`, parallelism is the default posture, not an option — decompose the
+Outside `BRAIN` the objective is speed: deliver the request as fast as
+possible. Parallelism is the default posture, not an option — decompose the
 request into independent fronts and dispatch every ready front in one wave
 before waiting; agents are cheap, so do not conserve their count. Serialize
 only true dependencies or shared exclusive resources; speed never weakens
@@ -195,9 +195,10 @@ constraints, and the expected result. A return states the result, changed
 files, validation, and blockers; no formal schemas, and never repeat the whole
 history. The main agent keeps the request, direction, integration, final
 verification, and the final answer. Independent review opens a fresh non-author
-context when the review is needed; no reviewer slot has to be reserved or kept
-idle during the work. See `references/delegation.md` for practical guidance and
-the progress checklist.
+context when the review is needed — stable parts are reviewed as they become
+available and several reviewers may work in parallel; no reviewer slot has to
+be reserved or kept idle during the work. See `references/delegation.md` for
+practical guidance and the progress checklist.
 
 ## Lifecycle (mental guide, not a protocol)
 
@@ -281,8 +282,11 @@ reviewed, scoped local commit series; never push. `references/review.md` owns
 approval; `references/commit.md` owns the guarantee that what is committed is
 what was approved. Invariants: confirm the baseline and the paths this task
 owns before work (proportional to the change, not a stored document); commit
-only this task's approved, validated content; one integrated review per
-delivery, which may start on the stable change set while the final checks still
+only this task's approved, validated content; integrated independent review
+that distributes over the delivery — stable parts reviewed during
+development, possibly by several non-author reviewers working in parallel, and
+the final approval reusing the valid reviews to cover the assembled result —
+which may start on the stable change set while the final checks still
 run and approves only when the required checks are complete, with no
 per-microtask reviews and no reviewer cascades; observed runtime proof when the
 change touches a live surface; follow-up fixes are new commits, never amend,
