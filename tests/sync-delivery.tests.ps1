@@ -6,6 +6,8 @@
 # exercised against a fake repo. The real HOME is never a destination: the AHK
 # target is never exercised (all runs pass -SkipAhk) and the hook run passes the
 # temp roots through $WORKFLOWS_SYNC_ARGS.
+# The hook queueing scenarios use a gate-controlled sync stub inside the fixture
+# repo (never the real sync) and only read/write inside it.
 . "$PSScriptRoot\Common.ps1"
 
 $ErrorActionPreference = 'Stop'
@@ -191,6 +193,143 @@ function Invoke-HooksInstaller {
     $run = Invoke-Native -Command $powerShellExe -Arguments $arguments
     $run | Add-Member -NotePropertyName HookBackup -NotePropertyValue $hookBackup -Force
     return $run
+}
+
+# --- fila do hook: stub de sync com gate e espera deterministica --------------
+# O stub registra cada rodada em .local\stub\runs.log, respeita gate/release e
+# exit forcado por rodada (round-<n>.gate, round-<n>.release, round-<n>.exit) e
+# grava .local\stub\version.json (o HEAD no inicio da rodada, como o sync real)
+# a cada rodada de sucesso. 'autopending' simula um produtor que enfileira
+# gatilhos durante cada rodada.
+$stubSyncScript = @'
+param([switch]$SkipAhk)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$stateDir = Join-Path $repo '.local\stub'
+New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+$runsLog = Join-Path $stateDir 'runs.log'
+$counterFile = Join-Path $stateDir 'round-counter.txt'
+$round = 1
+if (Test-Path -LiteralPath $counterFile) { $round = [int](Get-Content -LiteralPath $counterFile -Raw) + 1 }
+[IO.File]::WriteAllText($counterFile, [string]$round)
+$head = (& git -C $repo rev-parse --short HEAD).Trim()
+$date = (& git -C $repo log -1 --format=%cs).Trim()
+function Add-RunLine {
+    param([string]$Line)
+    for ($attempt = 0; $attempt -lt 50; $attempt++) {
+        try { Add-Content -LiteralPath $runsLog -Value $Line -ErrorAction Stop; return }
+        catch { Start-Sleep -Milliseconds 50 }
+    }
+    throw ("runs.log nao pode ser atualizado: {0}" -f $Line)
+}
+Add-RunLine -Line ("round {0} start {1} skipahk={2}" -f $round, (Get-Date -Format 'HH:mm:ss.fff'), $SkipAhk.IsPresent)
+if (Test-Path -LiteralPath (Join-Path $stateDir 'autopending')) {
+    $pending = Join-Path $repo '.local\sync\.pending'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $pending) | Out-Null
+    [IO.File]::WriteAllText($pending, '')
+}
+if (Test-Path -LiteralPath (Join-Path $stateDir ("round-{0}.gate" -f $round))) {
+    $release = Join-Path $stateDir ("round-{0}.release" -f $round)
+    $deadline = (Get-Date).AddSeconds(60)
+    while (-not (Test-Path -LiteralPath $release)) {
+        if ((Get-Date) -gt $deadline) { break }
+        Start-Sleep -Milliseconds 100
+    }
+}
+$exitCode = 0
+$exitFile = Join-Path $stateDir ("round-{0}.exit" -f $round)
+if (Test-Path -LiteralPath $exitFile) { $exitCode = [int](Get-Content -LiteralPath $exitFile -Raw) }
+if ($exitCode -eq 0) {
+    $version = [pscustomobject]@{ commit = $head; date = $date }
+    [IO.File]::WriteAllText((Join-Path $stateDir 'version.json'), ($version | ConvertTo-Json -Compress))
+}
+Add-RunLine -Line ("round {0} end exit={1}" -f $round, $exitCode)
+exit $exitCode
+'@
+
+function Set-StubSync {
+    param([Parameter(Mandatory)]$TestEnv)
+    Write-Utf8 -Path (Join-Path $TestEnv.Repo 'scripts\sync-delivery.ps1') -Text $stubSyncScript
+    New-Item -ItemType Directory -Force -Path (Join-Path $TestEnv.Repo '.local\stub') | Out-Null
+}
+
+function New-StubStateFile {
+    param([Parameter(Mandatory)]$TestEnv, [Parameter(Mandatory)][string]$Name, [string]$Text = '')
+    $path = Join-Path $TestEnv.Repo (".local\stub\{0}" -f $Name)
+    $parent = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+    [IO.File]::WriteAllText($path, $Text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Get-HookSyncDir {
+    param([Parameter(Mandatory)]$TestEnv)
+    return (Join-Path $TestEnv.Repo '.local\sync')
+}
+
+function Get-StubRuns {
+    param([Parameter(Mandatory)]$TestEnv)
+    $path = Join-Path $TestEnv.Repo '.local\stub\runs.log'
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    # Compartilhamento ReadWrite: o monitoramento nao pode travar as gravacoes do stub.
+    $text = $null
+    try {
+        $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            $reader = New-Object System.IO.StreamReader($stream)
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        } finally { $stream.Dispose() }
+    } catch {
+        return @()
+    }
+    if ($null -eq $text) { return @() }
+    return @($text -split "`r?`n" | Where-Object { $_.Trim() })
+}
+
+function Get-HookInvocationLogs {
+    param([Parameter(Mandatory)]$TestEnv)
+    $dir = Get-HookSyncDir -TestEnv $TestEnv
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    return @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^[0-9]{8}-[0-9]{6}-[0-9]+\.log$' } |
+        Sort-Object Name)
+}
+
+function Get-StubCounter {
+    param([Parameter(Mandatory)]$TestEnv, [Parameter(Mandatory)][string]$Pattern)
+    return @(Get-StubRuns -TestEnv $TestEnv | Where-Object { $_ -match $Pattern }).Count
+}
+
+function Get-DeferredCount {
+    param([Parameter(Mandatory)]$TestEnv)
+    $path = Join-Path (Get-HookSyncDir -TestEnv $TestEnv) 'skipped.log'
+    if (-not (Test-Path -LiteralPath $path)) { return 0 }
+    return @(Get-Content -LiteralPath $path -ErrorAction SilentlyContinue | Where-Object { $_.Trim() }).Count
+}
+
+function Invoke-FixtureCommit {
+    param([Parameter(Mandatory)]$TestEnv, [Parameter(Mandatory)][string]$Message)
+    Add-Content -LiteralPath (Join-Path $TestEnv.Repo 'hook-commits.txt') -Value $Message
+    $add = Invoke-Native -Command 'git' -Arguments @('-C', $TestEnv.Repo, 'add', '-A')
+    if ($add.ExitCode -ne 0) { throw ("git add falhou: {0}" -f $add.Output.Trim()) }
+    return Invoke-Native -Command 'git' -Arguments @('-C', $TestEnv.Repo, 'commit', '-q', '-m', $Message)
+}
+
+function Read-StubVersion {
+    param([Parameter(Mandatory)]$TestEnv)
+    $path = Join-Path $TestEnv.Repo '.local\stub\version.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    return (Read-Utf8 -Path $path | ConvertFrom-Json)
+}
+
+function Wait-Until {
+    param([Parameter(Mandatory)][scriptblock]$Condition, [int]$TimeoutSeconds = 45)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (& $Condition) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
 }
 
 function Get-HermesCliPath {
@@ -709,6 +848,172 @@ $ignore = Invoke-Native -Command 'git' -Arguments @('-C', $envHookRun.Repo, 'che
 Assert-Equal 0 $ignore.ExitCode 'hook-run: .local/ ignorado no repo (log nao suja o commit)'
 $status = Invoke-Native -Command 'git' -Arguments @('-C', $envHookRun.Repo, 'status', '--porcelain')
 Assert-True ($status.Output.Trim() -eq '') ("hook-run: arvore limpa apos o commit ({0})" -f $status.Output.Trim())
+
+Write-Host '== hook fila: commits durante a rodada enfileiram, consolidam no ultimo e nada e descartado =='
+
+$envQueue = New-TestEnv -Name 'sync-hook-queue'
+Set-StubSync -TestEnv $envQueue
+$runInstallQueue = Invoke-HooksInstaller -TestEnv $envQueue
+$previousSyncArgsNew = $env:WORKFLOWS_SYNC_ARGS
+$previousMaxRoundsNew = $env:WORKFLOWS_SYNC_MAX_ROUNDS
+Remove-Item Env:WORKFLOWS_SYNC_ARGS -ErrorAction SilentlyContinue
+Remove-Item Env:WORKFLOWS_SYNC_MAX_ROUNDS -ErrorAction SilentlyContinue
+try {
+    Assert-Equal 0 $runInstallQueue.ExitCode 'hook fila: instalador exit 0'
+    New-StubStateFile -TestEnv $envQueue -Name 'round-1.gate'
+
+    $commitQ1 = Invoke-FixtureCommit -TestEnv $envQueue -Message 'fila: commit 1'
+    Assert-Equal 0 $commitQ1.ExitCode 'hook fila: commit 1 nao falha'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envQueue -Pattern 'round 1 start') -ge 1 }) 'hook fila: rodada 1 iniciou (lenta, com gate)'
+
+    # dois commits durante a rodada 1: cada um enfileira, nenhum roda nem descarta
+    $commitQ2 = Invoke-FixtureCommit -TestEnv $envQueue -Message 'fila: commit 2'
+    $commitQ3 = Invoke-FixtureCommit -TestEnv $envQueue -Message 'fila: commit 3'
+    Assert-Equal 0 $commitQ2.ExitCode 'hook fila: commit 2 nao falha'
+    Assert-Equal 0 $commitQ3.ExitCode 'hook fila: commit 3 nao falha'
+    Assert-True (Wait-Until { (Get-DeferredCount -TestEnv $envQueue) -ge 2 }) 'hook fila: os dois gatilhos foram enfileirados'
+    Assert-Equal 2 (Get-DeferredCount -TestEnv $envQueue) 'hook fila: duas linhas de defer'
+    Assert-TextContains (Read-Utf8 -Path (Join-Path (Get-HookSyncDir -TestEnv $envQueue) 'skipped.log')) 'sync deferred: trigger queued during active run' 'hook fila: defer registrado com a mensagem nova'
+    Assert-Equal 1 (Get-StubCounter -TestEnv $envQueue -Pattern ' start ') 'hook fila: uma unica rodada ativa durante a fila'
+
+    # libera a rodada 1: o dono do lock consome a fila e roda de novo
+    New-StubStateFile -TestEnv $envQueue -Name 'round-1.release'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envQueue -Pattern 'round 2 start') -ge 1 }) 'hook fila: rodada 2 iniciou para consumir a fila'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envQueue -Pattern 'round 2 end exit=0') -ge 1 }) 'hook fila: rodada 2 concluiu com sucesso'
+    $lockDirQ = Join-Path (Get-HookSyncDir -TestEnv $envQueue) '.lock'
+    Assert-True (Wait-Until { -not (Test-Path -LiteralPath $lockDirQ) }) 'hook fila: lock liberado ao final'
+    Assert-Equal 2 (Get-StubCounter -TestEnv $envQueue -Pattern ' start ') 'hook fila: exatamente 2 rodadas (fila consolidada, sem repeticao)'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path (Get-HookSyncDir -TestEnv $envQueue) '.pending'))) 'hook fila: nenhum marcador pendente sobrou'
+
+    $deferredTextQ = Read-Utf8 -Path (Join-Path (Get-HookSyncDir -TestEnv $envQueue) 'skipped.log')
+    Assert-True (-not $deferredTextQ.Contains('previous run still active')) 'hook fila: mensagem antiga de descarte nao existe'
+    Assert-Equal 0 @(Get-StubRuns -TestEnv $envQueue | Where-Object { $_ -match ' start ' -and $_ -notmatch 'skipahk=True' }).Count 'hook fila: -SkipAhk sempre passado ao sync'
+
+    $hookLogsQ = @(Get-HookInvocationLogs -TestEnv $envQueue)
+    Assert-Equal 1 $hookLogsQ.Count 'hook fila: um unico log de invocacao'
+    if ($hookLogsQ.Count -ge 1) {
+        $hookLogQ = Read-Utf8 -Path $hookLogsQ[0].FullName
+        Assert-TextContains $hookLogQ 'post-commit sync start (repo' 'hook fila: log com o inicio da rodada 1'
+        Assert-TextContains $hookLogQ 'sync requeued: trigger queued during the run; starting round 2' 'hook fila: log registra a releitura da fila'
+        Assert-TextContains $hookLogQ 'post-commit sync end (exit 0)' 'hook fila: rodadas terminam com exit 0'
+    }
+    $headQ = Get-FixtureValue -Repo $envQueue.Repo -Arguments @('rev-parse', '--short', 'HEAD')
+    Assert-Equal $headQ (Read-StubVersion -TestEnv $envQueue).commit 'hook fila: registro de versao = ultimo commit'
+
+    Write-Host '== hook falha: exit != 0 logado, sem sucesso incompleto, sem retry do mesmo conteudo =='
+
+    $envHookFail = New-TestEnv -Name 'sync-hook-fail'
+    Set-StubSync -TestEnv $envHookFail
+    $runInstallFail = Invoke-HooksInstaller -TestEnv $envHookFail
+    Assert-Equal 0 $runInstallFail.ExitCode 'hook falha: instalador exit 0'
+    New-StubStateFile -TestEnv $envHookFail -Name 'round-1.gate'
+    New-StubStateFile -TestEnv $envHookFail -Name 'round-1.exit' -Text '1'
+
+    $commitF1 = Invoke-FixtureCommit -TestEnv $envHookFail -Message 'falha: commit 1'
+    Assert-Equal 0 $commitF1.ExitCode 'hook falha: commit 1 nao falha'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envHookFail -Pattern 'round 1 start') -ge 1 }) 'hook falha: rodada 1 iniciou'
+    $commitF2 = Invoke-FixtureCommit -TestEnv $envHookFail -Message 'falha: commit 2'
+    Assert-Equal 0 $commitF2.ExitCode 'hook falha: commit 2 nao falha'
+    Assert-True (Wait-Until { (Get-DeferredCount -TestEnv $envHookFail) -ge 1 }) 'hook falha: gatilho enfileirado durante a rodada que falha'
+    New-StubStateFile -TestEnv $envHookFail -Name 'round-1.release'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envHookFail -Pattern 'round 1 end exit=1') -ge 1 }) 'hook falha: rodada 1 termina com exit 1'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envHookFail -Pattern 'round 2 end exit=0') -ge 1 }) 'hook falha: rodada 2 consome a fila da rodada que falhou'
+    $lockDirF = Join-Path (Get-HookSyncDir -TestEnv $envHookFail) '.lock'
+    Assert-True (Wait-Until { -not (Test-Path -LiteralPath $lockDirF) }) 'hook falha: lock liberado apos a fila'
+    $logTextsF = @(Get-HookInvocationLogs -TestEnv $envHookFail | ForEach-Object { Read-Utf8 -Path $_.FullName })
+    $logRound12 = @($logTextsF | Where-Object { $_.Contains('round 1)') })
+    Assert-Equal 1 $logRound12.Count 'hook falha: um log para a invocacao com falha e resgate'
+    if ($logRound12.Count -ge 1) {
+        $failIndex = $logRound12[0].IndexOf('post-commit sync end (exit 1)')
+        $okIndex = $logRound12[0].IndexOf('post-commit sync end (exit 0)')
+        Assert-True ($failIndex -ge 0) 'hook falha: falha registrada no log (exit 1)'
+        Assert-True (($okIndex -ge 0) -and ($okIndex -gt $failIndex)) 'hook falha: sucesso registrado depois da falha'
+    }
+    $headF1 = Get-FixtureValue -Repo $envHookFail.Repo -Arguments @('rev-parse', '--short', 'HEAD')
+    Assert-Equal $headF1 (Read-StubVersion -TestEnv $envHookFail).commit 'hook falha: registro de versao = commit da fila resgatada'
+
+    # proximo gatilho com falha isolada (sem fila): uma rodada so, sem retry, sem sucesso falso
+    New-StubStateFile -TestEnv $envHookFail -Name 'round-3.exit' -Text '1'
+    $commitF3 = Invoke-FixtureCommit -TestEnv $envHookFail -Message 'falha: commit 3'
+    Assert-Equal 0 $commitF3.ExitCode 'hook falha: commit 3 nao falha'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envHookFail -Pattern 'round 3 end exit=1') -ge 1 }) 'hook falha: rodada 3 terminou com exit 1'
+    Assert-True (Wait-Until { -not (Test-Path -LiteralPath $lockDirF) }) 'hook falha: lock liberado apos a rodada que falhou'
+    Assert-Equal 3 (Get-StubCounter -TestEnv $envHookFail -Pattern ' start ') 'hook falha: nenhum retry automatico do mesmo conteudo'
+    $versionF3 = Read-StubVersion -TestEnv $envHookFail
+    $headF3 = Get-FixtureValue -Repo $envHookFail.Repo -Arguments @('rev-parse', '--short', 'HEAD')
+    Assert-Equal $headF1 $versionF3.commit 'hook falha: falha nao vira sucesso incompleto no registro'
+    Assert-True ($headF3 -ne $versionF3.commit) 'hook falha: HEAD novo ainda nao anunciado como aplicado'
+
+    # novo gatilho depois da falha roda com sucesso
+    $commitF4 = Invoke-FixtureCommit -TestEnv $envHookFail -Message 'falha: commit 4'
+    Assert-Equal 0 $commitF4.ExitCode 'hook falha: commit 4 nao falha'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envHookFail -Pattern 'round 4 end exit=0') -ge 1 }) 'hook falha: novo gatilho roda com sucesso'
+    Assert-True (Wait-Until { -not (Test-Path -LiteralPath $lockDirF) }) 'hook falha: lock liberado ao final'
+    Assert-Equal 4 (Get-StubCounter -TestEnv $envHookFail -Pattern ' start ') 'hook falha: uma rodada por gatilho no total'
+    $headF4 = Get-FixtureValue -Repo $envHookFail.Repo -Arguments @('rev-parse', '--short', 'HEAD')
+    Assert-Equal $headF4 (Read-StubVersion -TestEnv $envHookFail).commit 'hook falha: versao final = ultimo commit'
+
+    Write-Host '== hook lock stale: lock fresco enfileira; lock velho e recuperado no proximo gatilho =='
+
+    $envStale = New-TestEnv -Name 'sync-hook-stale'
+    Set-StubSync -TestEnv $envStale
+    $runInstallStale = Invoke-HooksInstaller -TestEnv $envStale
+    Assert-Equal 0 $runInstallStale.ExitCode 'hook stale: instalador exit 0'
+    $syncDirS = Get-HookSyncDir -TestEnv $envStale
+    $lockDirS = Join-Path $syncDirS '.lock'
+    $pendingS = Join-Path $syncDirS '.pending'
+
+    # lock fresco de outro processo: o commit enfileira em vez de descartar
+    New-Item -ItemType Directory -Force -Path $lockDirS | Out-Null
+    $commitS1 = Invoke-FixtureCommit -TestEnv $envStale -Message 'stale: lock fresco'
+    Assert-Equal 0 $commitS1.ExitCode 'hook stale: commit com lock fresco nao falha'
+    Assert-True (Wait-Until { (Get-DeferredCount -TestEnv $envStale) -ge 1 }) 'hook stale: lock fresco enfileira o gatilho'
+    Assert-Equal 0 (Get-StubCounter -TestEnv $envStale -Pattern ' start ') 'hook stale: nenhuma rodada enquanto o lock esta vivo'
+    Assert-True (Test-Path -LiteralPath $pendingS) 'hook stale: marcador de pendencia presente (sem descarte)'
+
+    # lock envelhecido (>10 min): o proximo gatilho retoma e consome a pendencia
+    (Get-Item -LiteralPath $lockDirS).LastWriteTime = (Get-Date).AddMinutes(-15)
+    $commitS2 = Invoke-FixtureCommit -TestEnv $envStale -Message 'stale: lock velho'
+    Assert-Equal 0 $commitS2.ExitCode 'hook stale: commit com lock velho nao falha'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envStale -Pattern 'round 1 end exit=0') -ge 1 }) 'hook stale: lock velho recuperado e sync rodou'
+    Assert-True (Wait-Until { -not (Test-Path -LiteralPath $lockDirS) }) 'hook stale: lock liberado'
+    Assert-Equal 1 (Get-StubCounter -TestEnv $envStale -Pattern ' start ') 'hook stale: exatamente uma rodada'
+    Assert-True (-not (Test-Path -LiteralPath $pendingS)) 'hook stale: pendencia consumida pela rodada de recuperacao'
+    Assert-Equal 1 (Get-DeferredCount -TestEnv $envStale) 'hook stale: so o lock fresco gerou linha de defer'
+    $headS = Get-FixtureValue -Repo $envStale.Repo -Arguments @('rev-parse', '--short', 'HEAD')
+    Assert-Equal $headS (Read-StubVersion -TestEnv $envStale).commit 'hook stale: versao final = ultimo commit'
+
+    Write-Host '== hook teto: cap de rodadas respeitado, gatilho mantido e consumido pelo proximo =='
+
+    $envCap = New-TestEnv -Name 'sync-hook-cap'
+    Set-StubSync -TestEnv $envCap
+    $runInstallCap = Invoke-HooksInstaller -TestEnv $envCap
+    Assert-Equal 0 $runInstallCap.ExitCode 'hook teto: instalador exit 0'
+    New-StubStateFile -TestEnv $envCap -Name 'autopending'
+    $env:WORKFLOWS_SYNC_MAX_ROUNDS = '3'
+    $commitC1 = Invoke-FixtureCommit -TestEnv $envCap -Message 'teto: commit 1'
+    Assert-Equal 0 $commitC1.ExitCode 'hook teto: commit 1 nao falha'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envCap -Pattern 'round 3 end exit=0') -ge 1 }) 'hook teto: terceira rodada concluida'
+    $lockDirC = Join-Path (Get-HookSyncDir -TestEnv $envCap) '.lock'
+    Assert-True (Wait-Until { -not (Test-Path -LiteralPath $lockDirC) }) 'hook teto: lock liberado no cap'
+    Assert-Equal 3 (Get-StubCounter -TestEnv $envCap -Pattern ' start ') 'hook teto: cap de 3 rodadas respeitado (sem repeticao infinita)'
+    $pendingC = Join-Path (Get-HookSyncDir -TestEnv $envCap) '.pending'
+    Assert-True (Test-Path -LiteralPath $pendingC) 'hook teto: gatilho mantido para a proxima rodada (sem perda)'
+    $hookLogsC = @(Get-HookInvocationLogs -TestEnv $envCap | ForEach-Object { Read-Utf8 -Path $_.FullName })
+    Assert-TextContains ($hookLogsC -join "`n") 'sync deferred: round cap (3) reached; trigger kept for the next run' 'hook teto: cap declarado no log'
+
+    # o proximo gatilho consome o marcador mantido
+    Remove-Item -LiteralPath (Join-Path $envCap.Repo '.local\stub\autopending') -Force
+    $commitC2 = Invoke-FixtureCommit -TestEnv $envCap -Message 'teto: commit 2'
+    Assert-Equal 0 $commitC2.ExitCode 'hook teto: commit 2 nao falha'
+    Assert-True (Wait-Until { (Get-StubCounter -TestEnv $envCap -Pattern 'round 4 end exit=0') -ge 1 }) 'hook teto: proximo gatilho roda com sucesso'
+    Assert-True (Wait-Until { -not (Test-Path -LiteralPath $lockDirC) }) 'hook teto: lock liberado ao final'
+    Assert-Equal 4 (Get-StubCounter -TestEnv $envCap -Pattern ' start ') 'hook teto: uma rodada nova para o novo gatilho'
+    Assert-True (-not (Test-Path -LiteralPath $pendingC)) 'hook teto: marcador mantido foi consumido'
+} finally {
+    if ($null -ne $previousSyncArgsNew) { $env:WORKFLOWS_SYNC_ARGS = $previousSyncArgsNew } else { Remove-Item Env:WORKFLOWS_SYNC_ARGS -ErrorAction SilentlyContinue }
+    if ($null -ne $previousMaxRoundsNew) { $env:WORKFLOWS_SYNC_MAX_ROUNDS = $previousMaxRoundsNew } else { Remove-Item Env:WORKFLOWS_SYNC_MAX_ROUNDS -ErrorAction SilentlyContinue }
+}
 
 Write-Host '== escopo: .local/ ignorado no repo real e HOME real intocado =='
 

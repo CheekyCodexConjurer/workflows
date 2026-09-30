@@ -3,8 +3,9 @@
 #
 # Installed by scripts/install-git-hooks.ps1 into <repo>/.git/hooks/post-commit.
 # Runs scripts/sync-delivery.ps1 in the background: the commit never waits for
-# the sync and never fails because of it. Logs (one file per run) go to
-# .local/sync/ inside the repository, which .gitignore already ignores.
+# the sync and never fails because of it. Logs (one file per hook invocation,
+# one block per round) go to .local/sync/ inside the repository, which
+# .gitignore already ignores.
 #
 # Always passes -SkipAhk: a git hook is not an interactive session, and the
 # Prompt Pad reload restarts a UI process (run scripts/sync-delivery.ps1 or
@@ -15,6 +16,45 @@
 # isolated local/CI runs, e.g. temporary -DistributionRoot/-CodexRoot/
 # -BackupRoot). Paths with spaces are not supported there; do not pass
 # -SkipAhk again (the hook already does).
+#
+# Queueing (triggers arriving while a sync is already running are never
+# dropped):
+#   - The lock is the same best-effort mkdir lock as before; a lock older than
+#     10 minutes is stale (the previous runner died) and is taken over with a
+#     rename followed by a fresh mkdir: only one hook reaches the runner role
+#     (the rename is not strictly atomic on every platform — on MSYS two
+#     concurrent renames of the same directory can both report success — but
+#     the mkdir is the gate that elects the single owner). A takeover only
+#     consumes a still-stale directory: a lock replaced in that instant is put
+#     back in best effort and the hook defers instead of running, closing the
+#     check->rename TOCTOU.
+#     Known limit (pre-existing, kept by design): the lock mtime is not
+#     refreshed during a round, so a round legitimately running for more than
+#     10 minutes can still be taken over by a concurrent commit; in that
+#     scenario the slow runner's final release also removes the new owner's
+#     lock, which can cascade further takeovers.
+#   - A commit that finds the lock active queues a marker
+#     (.local/sync/.pending), logs 'sync deferred: trigger queued during
+#     active run' and exits 0. It then makes one opportunistic attempt to
+#     take a lock that became free in the meantime, closing the
+#     queued-vs-released race from the committer side.
+#   - The lock owner (the runner) consumes the queue in a loop: clear the
+#     marker, run the sync (logging start and exit), and run again only when
+#     a new marker appeared during the round. Queued triggers therefore
+#     consolidate on the newest HEAD, one sync at a time.
+#   - After a clean round the runner releases the lock and re-checks the
+#     marker once: a trigger queued in that transition window is either taken
+#     back by this runner or consumed by the next lock owner, and is never
+#     lost.
+#   - Each extra round must consume a trigger queued during the previous one,
+#     and an invocation runs at most WORKFLOWS_SYNC_MAX_ROUNDS syncs (default
+#     50) so a pathological producer cannot loop forever; at the cap the
+#     queued marker is kept for the next run.
+#   - A failed sync (exit != 0) is logged as a failure and is never retried
+#     on its own: another round only happens for a trigger queued meanwhile,
+#     and any later commit triggers a fresh invocation.
+#   - WORKFLOWS_SYNC_MAX_ROUNDS overrides the round cap (positive integer;
+#     used by the tests).
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 SYNC_SCRIPT="$REPO_ROOT/scripts/sync-delivery.ps1"
@@ -25,30 +65,94 @@ LOG_DIR="$REPO_ROOT/.local/sync"
 mkdir -p "$LOG_DIR" 2>/dev/null
 LOG_FILE="$LOG_DIR/$(date +%Y%m%d-%H%M%S)-$$.log"
 LOCK_DIR="$LOG_DIR/.lock"
+PENDING_FILE="$LOG_DIR/.pending"
+DEFERRED_LOG="$LOG_DIR/skipped.log"
+
+MAX_SYNC_ROUNDS=50
+case "${WORKFLOWS_SYNC_MAX_ROUNDS:-}" in
+    ''|*[!0-9]*) : ;;
+    *) [ "$WORKFLOWS_SYNC_MAX_ROUNDS" -ge 1 ] 2>/dev/null && MAX_SYNC_ROUNDS="$WORKFLOWS_SYNC_MAX_ROUNDS" ;;
+esac
+
+# Runs the sync for every queued trigger while the lock is held. Each round
+# clears the marker, runs the sync and repeats only if a new trigger was
+# queued during the round; a clean round releases the lock and re-checks the
+# marker once to close the transition window. The loop can only end on the
+# round cap with a trigger still queued, which is kept for the next run.
+run_sync_queue() {
+    ROUND=0
+    CONTINUE_REASON=''
+    while [ "$ROUND" -lt "$MAX_SYNC_ROUNDS" ]; do
+        ROUND=$((ROUND + 1))
+        if [ -n "$CONTINUE_REASON" ]; then
+            echo "[$(date +%Y-%m-%dT%H:%M:%S)] sync $CONTINUE_REASON; starting round $ROUND"
+        fi
+        CONTINUE_REASON=''
+        rm -f "$PENDING_FILE" 2>/dev/null
+        EXTRA_ARGS="${WORKFLOWS_SYNC_ARGS:-}"
+        echo "[$(date +%Y-%m-%dT%H:%M:%S)] post-commit sync start (repo $REPO_ROOT, round $ROUND)"
+        if [ -n "$EXTRA_ARGS" ]; then
+            eval "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"\$SYNC_SCRIPT\" -SkipAhk $EXTRA_ARGS"
+        else
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$SYNC_SCRIPT" -SkipAhk
+        fi
+        SYNC_STATUS=$?
+        echo "[$(date +%Y-%m-%dT%H:%M:%S)] post-commit sync end (exit $SYNC_STATUS)"
+        if [ -f "$PENDING_FILE" ]; then
+            CONTINUE_REASON='requeued: trigger queued during the run'
+            continue
+        fi
+        rmdir "$LOCK_DIR" 2>/dev/null
+        if [ ! -f "$PENDING_FILE" ]; then
+            return 0
+        fi
+        if mkdir "$LOCK_DIR" 2>/dev/null; then
+            CONTINUE_REASON='resumed: trigger queued at lock release'
+            continue
+        fi
+        # Another runner owns the lock now and will consume the marker.
+        return 0
+    done
+    if [ -f "$PENDING_FILE" ]; then
+        echo "[$(date +%Y-%m-%dT%H:%M:%S)] sync deferred: round cap ($MAX_SYNC_ROUNDS) reached; trigger kept for the next run"
+    fi
+    rmdir "$LOCK_DIR" 2>/dev/null
+}
 
 # Best-effort lock: concurrent commits must not run two syncs over the same
 # distribution. A lock older than 10 minutes is considered stale.
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    if [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
-        rmdir "$LOCK_DIR" 2>/dev/null
-        mkdir "$LOCK_DIR" 2>/dev/null || exit 0
-    else
-        echo "[$(date +%Y-%m-%dT%H:%M:%S)] sync skipped: previous run still active" >> "$LOG_DIR/skipped.log"
-        exit 0
+LOCK_HELD=0
+if mkdir "$LOCK_DIR" 2>/dev/null; then
+    LOCK_HELD=1
+elif [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+    # Takeover: rename the stale lock away, then consume only a still-stale
+    # directory; a lock replaced between the check above and this rename
+    # (TOCTOU) is moved back in best effort and this hook defers below
+    # instead of running. The mkdir is the gate that elects the runner.
+    if mv "$LOCK_DIR" "$LOCK_DIR.stale.$$" 2>/dev/null; then
+        if [ -n "$(find "$LOCK_DIR.stale.$$" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+            rmdir "$LOCK_DIR.stale.$$" 2>/dev/null
+            if mkdir "$LOCK_DIR" 2>/dev/null; then
+                LOCK_HELD=1
+            fi
+        else
+            mv "$LOCK_DIR.stale.$$" "$LOCK_DIR" 2>/dev/null || rmdir "$LOCK_DIR.stale.$$" 2>/dev/null
+        fi
     fi
 fi
 
-(
-    EXTRA_ARGS="${WORKFLOWS_SYNC_ARGS:-}"
-    echo "[$(date +%Y-%m-%dT%H:%M:%S)] post-commit sync start (repo $REPO_ROOT)"
-    if [ -n "$EXTRA_ARGS" ]; then
-        eval "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"\$SYNC_SCRIPT\" -SkipAhk $EXTRA_ARGS"
-    else
-        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$SYNC_SCRIPT" -SkipAhk
+if [ "$LOCK_HELD" -ne 1 ]; then
+    # Another sync is active: queue this trigger instead of dropping it.
+    touch "$PENDING_FILE" 2>/dev/null
+    echo "[$(date +%Y-%m-%dT%H:%M:%S)] sync deferred: trigger queued during active run" >> "$DEFERRED_LOG"
+    # The lock may have been released between the attempt above and the queued
+    # marker; if it is free now, take it and serve the queue immediately.
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        ( run_sync_queue ) >> "$LOG_FILE" 2>&1 &
     fi
-    SYNC_STATUS=$?
-    echo "[$(date +%Y-%m-%dT%H:%M:%S)] post-commit sync end (exit $SYNC_STATUS)"
-    rmdir "$LOCK_DIR" 2>/dev/null
-) >> "$LOG_FILE" 2>&1 &
+    exit 0
+fi
+
+( run_sync_queue ) >> "$LOG_FILE" 2>&1 &
 
 exit 0
