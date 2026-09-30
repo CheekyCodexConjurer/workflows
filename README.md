@@ -28,8 +28,11 @@ resolvidas, sem esperar todas as frentes. Paralelize trabalho independente,
 evite edições conflitantes e mantenha a comunicação de delegação compacta.
 Não é necessária autorização nem justificativa especial para delegar.
 Subagentes não ficam reservados à revisão final: use-os em qualquer etapa
-(fora do `BRAIN`), e a revisão independente final continua obrigatória quando
-aplicável, com contexto fresco não-autor.
+(fora do `BRAIN`), e a revisão independente continua obrigatória nos modos de
+escrita, por revisor(es) não-autor(es) — partes estáveis revisadas durante o
+desenvolvimento, vários revisores independentes em paralelo quando útil, sem
+revisar cada micro-alteração nem cascatas; a aprovação final reúne as
+revisões válidas cobrindo o resultado montado.
 
 ## O que tem dentro
 
@@ -71,7 +74,7 @@ aplicável, com contexto fresco não-autor.
     │       ├── modes.md          notas de operação por modo
     │       ├── size.md           política de tamanho e modularidade
     │       ├── delegation.md     guia prático de subagentes (paralelismo por padrão) e checklist do objetivo
-    │       ├── review.md         validação, revisão independente, reparo e commit
+    │       ├── review.md         validação, revisão integrada e independente, reparo e commit
     │       ├── commit.md         gate de commit e organização do COMMIT
     │       ├── research.md       RESEARCH.DEEP
     │       └── brain.md          modo consultivo BRAIN
@@ -295,13 +298,15 @@ senão `%LOCALAPPDATA%\hermes`), `-BackupRoot` (default
   usuário reintroduzir a restrição conscientemente após o aviso. As permissões
   vêm do modo ativo (no-write = somente leitura) e dois agentes nunca devem
   editar os mesmos arquivos sem coordenação.
-- Entrega de código exige validação determinística e revisão independente por um
-  revisor não-autor; uma etapa intermediária concluída não comprova o pedido,
-  então confira o caminho completo assim que houver a primeira solução
-  utilizável; a revisão pode começar sobre o conjunto estável enquanto as
-  verificações finais rodam, e a aprovação só vale com elas concluídas e sem
-  achado impeditivo. A checklist de andamento fica com o agente principal e só
-  marca `✓` com evidência.
+- Entrega de código exige validação determinística e revisão independente por
+  revisor(es) não-autor(es): partes estáveis são revisadas durante o
+  desenvolvimento — em paralelo quando útil — e a aprovação final reúne as
+  revisões válidas cobrindo o resultado montado; uma etapa intermediária
+  concluída não comprova o pedido, então confira o caminho completo assim que
+  houver a primeira solução utilizável; a revisão pode começar sobre o conjunto
+  estável enquanto as verificações finais rodam, e a aprovação só vale com elas
+  concluídas e sem achado impeditivo. A checklist de andamento fica com o agente
+  principal e só marca `✓` com evidência.
 - Tarefa de execução com várias entregas abre o registro do objetivo antes de
   começar (meta, origem do pedido, entregas obrigatórias) com a checklist do
   que falta para fechar; atualize só em avanço material e retome do pendente
@@ -557,14 +562,19 @@ uma dependência exigida; e, na rodada do registro do objetivo, os pinos novos:
 seção do registro do objetivo e checklist, registro aberto antes do trabalho,
 obrigação que não some por item cancelado/substituído/esquecido, pendências
 conferidas antes de encerrar, falha que não cancela sozinha uma obrigação,
-`BRAIN` que não abre registro e a versão 1.7.0 do arquivo de avaliação;
-e, na rodada da velocidade por padrão, os pinos novos: objetivo de entregar o
+`BRAIN` que não abre registro e a versão 1.7.0 do arquivo de avaliação; e, na
+rodada da velocidade por padrão, os pinos novos: objetivo de entregar o
 pedido o mais rápido possível com o máximo de subagentes úteis, paralelismo
 como postura padrão (frentes prontas despachadas de uma só vez, agentes
 baratos), serialização restrita a dependência real ou recurso exclusivo,
 precedência sobre restrição de delegação sem motivo concreto (boilerplate
 obsoleto não vincula, motivo operacional declarado vincula) e a versão 1.8.0
-do arquivo de avaliação.
+do arquivo de avaliação. Na rodada da revisão integrada (v1.9.0), os pinos
+novos cobrem a revisão de partes estáveis durante o desenvolvimento,
+revisores independentes em paralelo e a reutilização das revisões válidas na
+aprovação final; a consolidação automática dos disparos do hook pós-commit
+fica pinada na `sync-delivery.tests.ps1`; a versão 1.9.0 do arquivo de
+avaliação fecha a rodada.
 `prompt-attachment.tests.ps1` cobre o atalho `Ctrl+CapsLock+V`: fontes
 (caminho derivado do script, sem hardcode), `.local/` ignorado pelo Git, os
 nove atalhos do numpad intactos, o harness determinístico da lib (arquivo e
