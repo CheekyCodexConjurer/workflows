@@ -405,6 +405,71 @@ Assert-TextContains $readmeFlat 'na rodada do registro do objetivo, os pinos nov
 Assert-TextContains $readmeFlat 'checklist do objetivo' 'README: arvore cita a checklist do objetivo em delegation.md'
 
 $evaluationText = Get-Content -LiteralPath $evaluationPath -Raw -Encoding UTF8
-Assert-TextContains $evaluationText '1.7.1' 'evaluation: arquivo na versao 1.7.1 desta rodada'
+Assert-TextContains $evaluationText '1.8.0' 'evaluation: arquivo na versao 1.8.0 desta rodada'
+
+Write-Host '== speed_parallel_default_contract =='
+
+# Rodada 2026-09-30 (velocidade por padrao): o objetivo passa a ser entregar o
+# pedido o mais rapido possivel, o paralelismo vira postura padrao fora do
+# BRAIN (todas as frentes prontas despachadas de uma vez, agentes baratos, sem
+# conservar contagem) e uma restricao de delegacao sem motivo concreto no
+# pedido deixa de vincular -- com motivo operacional declarado ou insistencia
+# consciente depois do aviso ela volta a valer. Velocidade nunca enfraquece
+# validacao nem revisao.
+Assert-TextContains $skillFlat 'The objective is speed: deliver the request as fast as possible' 'SKILL.md: objetivo de velocidade declarado'
+Assert-TextContains $skillFlat 'parallelism is the default posture, not an option' 'SKILL.md: paralelismo como postura padrao'
+Assert-TextContains $skillFlat 'dispatch every ready front in one wave before waiting' 'SKILL.md: frentes prontas despachadas de uma vez'
+Assert-TextContains $skillFlat 'agents are cheap, so do not conserve their count' 'SKILL.md: agentes baratos, sem conservar contagem'
+Assert-TextContains $skillFlat 'Serialize only true dependencies or shared exclusive resources' 'SKILL.md: serializa so dependencia real ou recurso exclusivo'
+Assert-TextContains $skillFlat 'speed never weakens validation or the review' 'SKILL.md: velocidade nao enfraquece validacao/revisao'
+Assert-TextContains $skillFlat 'is obsolete boilerplate and does not bind' 'SKILL.md: restricao sem motivo nao vincula'
+Assert-TextContains $skillFlat 'it is never extended to read-only investigation' 'SKILL.md: restricao nao se estende a somente-leitura'
+Assert-TextContains $skillFlat 'the agent parallelizes while recording that in one line' 'SKILL.md: registro em uma linha ao paralelizar'
+Assert-TextContains $skillFlat 'knowingly reintroduces it after the note' 'SKILL.md: insistencia consciente depois do aviso vincula'
+Assert-TextContains $skillFlat 'a deliberate exception with a named reason, never the default posture' 'SKILL.md: trabalho direto e excecao deliberada'
+
+Assert-TextContains $delegationFlat '## Speed is the objective' 'delegation.md: secao do objetivo de velocidade'
+Assert-TextContains $delegationFlat 'Deliver the request as fast as possible, in every mode outside' 'delegation.md: objetivo em todo modo fora do BRAIN'
+Assert-TextContains $delegationFlat 'The default posture is parallel' 'delegation.md: postura padrao paralela'
+Assert-TextContains $delegationFlat 'useful parallelism has no fixed or recommended number' 'delegation.md: paralelismo util sem numero fixo'
+Assert-TextContains $delegationFlat 'never trade validation or review for speed' 'delegation.md: sem trocar validacao/revisao por velocidade'
+Assert-TextContains $delegationFlat 'is obsolete boilerplate and does not bind' 'delegation.md: restricao sem motivo nao vincula'
+Assert-TextContains $delegationFlat 'states an operational reason' 'delegation.md: motivo operacional vincula'
+Assert-TextContains $delegationFlat 'a deliberate exception with a named reason, never the default posture' 'delegation.md: trabalho direto e excecao deliberada'
+
+# Fragmentos acentuados montados por code points: as fontes PS deste repo sao
+# ASCII-only (PowerShell 5.1 leria UTF-8 sem BOM como codepage ANSI).
+$maxUsefulSubagents = 'use o m' + [char]0xE1 + 'ximo de subagentes ' + [char]0xFA + 'teis'
+$deliverFastest = 'entregar o que foi pedido o mais r' + [char]0xE1 + 'pido poss' + [char]0xED + 'vel'
+$parallelizeDefault = 'paralelize por padr' + [char]0xE3 + 'o'
+$oneWave = 'despache todas as frentes independentes prontas de uma s' + [char]0xF3 + ' vez antes de esperar'
+$agentsAreCheap = 'agentes s' + [char]0xE3 + 'o baratos, ent' + [char]0xE3 + 'o n' + [char]0xE3 + 'o conserve a contagem'
+$onlyRealDependency = 'Serialize apenas depend' + [char]0xEA + 'ncia real ou recurso exclusivo compartilhado'
+$noWeaken = 'velocidade nunca enfraquece valida' + [char]0xE7 + [char]0xE3 + 'o nem revis' + [char]0xE3 + 'o'
+$obsoleteBoilerplate = 'boilerplate obsoleto: n' + [char]0xE3 + 'o vincula'
+$notExtended = 'n' + [char]0xE3 + 'o se estende a investiga' + [char]0xE7 + [char]0xE3 + 'o somente-leitura'
+$oneLineRecord = 'paraleliza registrando isso em uma linha'
+$operationalReason = 'motivo operacional declarado'
+$knowinglyAfterNote = 'reintroduzir a restri' + [char]0xE7 + [char]0xE3 + 'o conscientemente ap' + [char]0xF3 + 's o aviso'
+$speedRoundReadme = 'na rodada da velocidade por padr' + [char]0xE3 + 'o, os pinos novos'
+$treeParallel = 'paralelismo por padr' + [char]0xE3 + 'o) e checklist do objetivo'
+
+Assert-TextContains $agentsFlat $maxUsefulSubagents 'AGENTS.md: maximo de subagentes uteis'
+Assert-TextContains $agentsFlat $deliverFastest 'AGENTS.md: entregar o pedido o mais rapido possivel'
+Assert-TextContains $agentsFlat $parallelizeDefault 'AGENTS.md: paralelize por padrao'
+Assert-TextContains $agentsFlat $oneWave 'AGENTS.md: frentes prontas de uma so vez'
+Assert-TextContains $agentsFlat $agentsAreCheap 'AGENTS.md: agentes baratos, sem conservar contagem'
+Assert-TextContains $agentsFlat $onlyRealDependency 'AGENTS.md: serializa so dependencia real ou recurso exclusivo'
+Assert-TextContains $agentsFlat $noWeaken 'AGENTS.md: velocidade nao enfraquece validacao/revisao'
+Assert-TextContains $agentsFlat $obsoleteBoilerplate 'AGENTS.md: boilerplate obsoleto nao vincula'
+Assert-TextContains $agentsFlat $notExtended 'AGENTS.md: restricao nao se estende a somente-leitura'
+Assert-TextContains $agentsFlat $oneLineRecord 'AGENTS.md: registro em uma linha'
+Assert-TextContains $agentsFlat $operationalReason 'AGENTS.md: motivo operacional declarado vincula'
+Assert-TextContains $agentsFlat $knowinglyAfterNote 'AGENTS.md: insistencia consciente depois do aviso'
+
+Assert-TextContains $readmeFlat $maxUsefulSubagents 'README: bloco espelha o maximo de subagentes uteis'
+Assert-TextContains $readmeFlat $deliverFastest 'README: bloco espelha o objetivo de velocidade'
+Assert-TextContains $readmeFlat $speedRoundReadme 'README: secao Testes cita a rodada da velocidade por padrao'
+Assert-TextContains $readmeFlat $treeParallel 'README: arvore cita paralelismo por padrao em delegation.md'
 
 Complete-Tests -Suite 'contract'
