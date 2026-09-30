@@ -124,7 +124,8 @@ pós-commit: disparos recebidos durante uma atualização são enfileirados (`.p
 consolidados na versão mais recente, uma atualização por vez, sem perder pedidos na
 transição; falha encerra sem `version.json` e sem retry do mesmo conteúdo; takeover de
 lock stale por rename + mkdir (gate) consumindo só diretório ainda stale, com a
-devolução do lock roubado restrita ao caminho livre (nunca aninhada). Suítes
+devolução do lock roubado restrita ao caminho livre (residual de janela de poucos
+ms documentado; sem observação natural). Suítes
 determinísticas no estado final: contract 289, install 197, hermes-install 109,
 sync-delivery 227, ahk-reload 37 e prompt-attachment 337 (1.196 asserções, 0 falhas);
 demo isolada do hook 49/0 (commits durante a rodada consolidando no último commit,
@@ -135,16 +136,21 @@ antigo, nested=0 no reparado. Na entrega real, o mecanismo automático do hook c
 a série de cinco commits (gatilho em fila durante a rodada, "round 2" consolidando na
 versão final) e `version.json`/distribuição fecharam no HEAD sem sync manual. Revisões
 integradas durante a execução: R2a (doutrina) e R2b (mecânica, 251 pinos/0 FAIL) em
-paralelo, R1 e R1b/R1c (hook e deltas, somente leitura, com contraste no código antigo)
-— 0 achados P0-P2 em todas; os P3 foram reparados e re-verificados por re-execução
-verde; a aprovação final reusa essas revisões válidas. Delegação durante a execução:
-hook a T1 (2.421 s), README a T3 (736 s), revisores em ondas paralelas, retornos
+paralelo, R1 e R1b/R1c/R1d (hook e deltas, somente leitura, com contraste no código
+antigo) — 0 achados P0-P2 em todas; os P3 foram reparados e re-verificados por
+re-execução verde; a aprovação final reusa essas revisões válidas. Delegação
+durante a execução: hook a T1 (2.421 s), README a T3 (736 s), revisores em ondas
+paralelas, retornos
 incorporados por reparo do autor. Limites honestos: o lock não renova o mtime durante a
 rodada — o limite >10 min continua por design (documentado, com efeito de 2ª ordem no
 release do runner lento); o `mv` não é estritamente atômico no MSYS (4/40 de
 duplo-sucesso em sonda), com o mkdir como gate real da eleição; a corrida de dois
 hooks no ramo stale é coberta por sondas externas, não pela suíte; a re-revisão focal
-do delta do hardening (R1d) ficou em execução no encerramento desta rodada.
+do delta do hardening (R1d, 1.347 s) fechou o delta OK — 0 achados P0-P2 (nested=0
+contra nested=1 no contraste, 36 invocações naturais sem sobreposição, suíte e demo
+reproduzidas, hash conferido) — restando um residual de janela de ms do próprio
+hardening e duas classes pré-existentes de higiene (runner roubado sem posse segue a
+fila; sobras `.lock.stale.*` sem varredor), registradas sem bloqueio.
 
 ## Casos de fronteira do contrato
 
