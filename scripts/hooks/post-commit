@@ -25,8 +25,9 @@
 #     (the rename is not strictly atomic on every platform — on MSYS two
 #     concurrent renames of the same directory can both report success — but
 #     the mkdir is the gate that elects the single owner). A takeover only
-#     consumes a still-stale directory: a lock replaced in that instant is put
-#     back in best effort and the hook defers instead of running, closing the
+#     consumes a still-stale directory: a lock replaced in that instant is
+#     restored only while the lock path stays free (never nested into a fresh
+#     lock) and the hook defers instead of running, closing the
 #     check->rename TOCTOU.
 #     Known limit (pre-existing, kept by design): the lock mtime is not
 #     refreshed during a round, so a round legitimately running for more than
@@ -127,8 +128,9 @@ if mkdir "$LOCK_DIR" 2>/dev/null; then
 elif [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
     # Takeover: rename the stale lock away, then consume only a still-stale
     # directory; a lock replaced between the check above and this rename
-    # (TOCTOU) is moved back in best effort and this hook defers below
-    # instead of running. The mkdir is the gate that elects the runner.
+    # (TOCTOU) is put back only while the lock path is still free — a third
+    # hook may have taken it meanwhile — and this hook defers below instead
+    # of running. The mkdir is the gate that elects the runner.
     if mv "$LOCK_DIR" "$LOCK_DIR.stale.$$" 2>/dev/null; then
         if [ -n "$(find "$LOCK_DIR.stale.$$" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
             rmdir "$LOCK_DIR.stale.$$" 2>/dev/null
@@ -136,7 +138,16 @@ elif [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
                 LOCK_HELD=1
             fi
         else
-            mv "$LOCK_DIR.stale.$$" "$LOCK_DIR" 2>/dev/null || rmdir "$LOCK_DIR.stale.$$" 2>/dev/null
+            # The moved directory stopped being stale: it was a fresh lock
+            # replaced in that window. Restore it only while the path is
+            # free; moving it back onto a lock a third hook already created
+            # would nest inside it and leave a lock later releases cannot
+            # rmdir. If the path is taken, drop the leftover and defer.
+            if [ ! -e "$LOCK_DIR" ]; then
+                mv "$LOCK_DIR.stale.$$" "$LOCK_DIR" 2>/dev/null || rmdir "$LOCK_DIR.stale.$$" 2>/dev/null
+            else
+                rmdir "$LOCK_DIR.stale.$$" 2>/dev/null
+            fi
         fi
     fi
 fi
