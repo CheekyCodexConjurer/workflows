@@ -132,9 +132,8 @@ $blockMatch = [regex]::Match($readme, '(?s)## Bloco AGENTS\.md.*?```markdown\r?\
 Assert-True ($blockMatch.Success) 'README: bloco AGENTS.md presente'
 $blockText = ''
 if ($blockMatch.Success) { $blockText = $blockMatch.Groups[1].Value }
-$blockText = ($blockText -replace "`r`n", "`n"); $blockText = $blockText.TrimEnd("`n")
-$agentsNorm = ($agents -replace "`r`n", "`n"); $agentsNorm = $agentsNorm.TrimEnd("`n")
-Assert-True ($blockMatch.Success -and ($blockText -ceq $agentsNorm)) 'README: bloco AGENTS.md byte a byte identico ao arquivo'
+$agentsStrict = $agents.TrimEnd("`r", "`n")
+Assert-True ($blockMatch.Success -and ($blockText -ceq $agentsStrict)) 'README: bloco AGENTS.md byte a byte identico ao arquivo (CRLF e conteudo exatos)'
 
 Write-Host '== removed_host_absent_from_docs =='
 
@@ -276,7 +275,7 @@ Assert-TextContains $modes 'without unnecessarily rebuilding the whole investiga
 
 Assert-TextContains $skillFlat 'When one uncertainty could invalidate the solution, resolve it' 'SKILL.md: maior incerteza primeiro antes de expandir'
 Assert-TextContains $skillFlat 'confirm the baseline and the paths this task owns before work (proportional to the change, not a stored document)' 'SKILL.md: baseline proporcional no delivery gate'
-Assert-TextContains $skillFlat 'one integrated review per delivery, which may start on the stable change set while the final checks still run and approves only when the required checks are complete' 'SKILL.md: revisao integrada pode comecar com verificacoes em andamento'
+Assert-TextContains $skillFlat 'integrated independent review that distributes over the delivery' 'SKILL.md: revisao integrada distribuida na entrega'
 
 # Fragmentos acentuados montados por code points: as fontes PS deste repo sao
 # ASCII-only (PowerShell 5.1 leria UTF-8 sem BOM como codepage ANSI).
@@ -286,6 +285,36 @@ Assert-TextContains ($agents -replace '\s+', ' ') $uncertainty 'AGENTS.md: incer
 Assert-TextContains ($agents -replace '\s+', ' ') $reviewParallel 'AGENTS.md: revisao pode comecar sobre o conjunto estavel'
 Assert-TextContains $readmeFlat $uncertainty 'README: incerteza invalidante conferida cedo'
 Assert-TextContains $readmeFlat $reviewParallel 'README: revisao pode comecar sobre o conjunto estavel'
+
+# Rodada 2026-09-30 (revisao integrada distribuida): "integrated review" cobre a
+# entrega inteira — partes estaveis revisadas durante o desenvolvimento, varios
+# revisores independentes em paralelo, aprovacao final reutilizando as revisoes
+# validas — sem revisao por micro-alteracao nem cascatas.
+$modesReview = $modes -replace '\s+', ' '
+Assert-TextContains $reviewFlat 'Reviews distribute over the delivery' 'review.md: revisoes distribuidas na entrega'
+Assert-TextContains $reviewFlat 'a part is reviewed as soon as it is stable' 'review.md: parte revisada assim que estavel'
+Assert-TextContains $reviewFlat 'the review of one part continues while other parts are still being implemented' 'review.md: revisao de uma parte sobrepoe a implementacao das outras'
+Assert-TextContains $reviewFlat 'a native call that opens a single reviewer is a tool, not an obligation to concentrate the whole review in it' 'review.md: uma chamada nao obriga a concentrar a revisao'
+Assert-TextContains $reviewFlat 'Final approval covers the assembled result and reuses the valid reviews' 'review.md: aprovacao final reune as revisoes validas'
+Assert-TextContains $reviewFlat 'without a single reviewer repeating coverage another valid review already provides' 'review.md: sem revisor unico repetindo cobertura ja valida'
+Assert-TextContains $reviewFlat 'A valid review is not repeated without a concrete change' 'review.md: revisao valida nao se repete sem mudanca concreta'
+Assert-TextContains $skillFlat 'stable parts reviewed during development, possibly by several non-author reviewers working in parallel' 'SKILL.md: partes estaveis durante o desenvolvimento, revisores em paralelo'
+Assert-TextContains $skillFlat 'the final approval reusing the valid reviews to cover the assembled result' 'SKILL.md: aprovacao final reutiliza as revisoes validas'
+Assert-TextContains $skillFlat 'stable parts are reviewed as they become available and several reviewers may work in parallel' 'SKILL.md Subagents: partes estaveis revisadas, revisores em paralelo'
+Assert-TextContains $skillFlat 'Outside `BRAIN` the objective is speed' 'SKILL.md: objetivo de velocidade qualificado fora do BRAIN'
+Assert-TextContains $delegationFlat 'Stable parts are reviewed while they are developed, several non-author reviewers may work in parallel over different areas' 'delegation.md: partes estaveis revisadas, revisores em paralelo'
+Assert-TextContains $delegationFlat 'Budgets differ per run type' 'delegation.md: limites por tipo de run (one-shot x simultaneo)'
+Assert-TextContains $delegationFlat 'A refused batch is not the end of delegation' 'delegation.md: lote recusado nao encerra a delegacao'
+Assert-TextContains $delegationFlat 'Independent review opens fresh non-author children as the need arises' 'delegation.md: revisores abrem conforme a necessidade'
+Assert-TextContains $modesReview 'Reviews distribute over the delivery: stable parts are reviewed while they develop, several independent reviewers may work in parallel, and the final approval reuses the valid reviews' 'modes.md DELIVER: revisoes distribuidas na entrega'
+Assert-TextContains $commitFlat 'The delivery gets integrated independent review' 'commit.md: revisao integrada da entrega'
+Assert-TextContains $commitFlat 'zero blockers covering the committed content before the first commit' 'commit.md: zero bloqueios cobrindo o conteudo gravado'
+$reviewParts = 'partes est' + [char]0xE1 + 'veis s' + [char]0xE3 + 'o revisadas durante o desenvolvimento'
+Assert-TextContains ($agents -replace '\s+', ' ') $reviewParts 'AGENTS.md: partes estaveis revisadas durante o desenvolvimento'
+Assert-TextContains $readmeFlat $reviewParts 'README: partes estaveis revisadas durante o desenvolvimento'
+$finalApprovalReuses = 'a aprova' + [char]0xE7 + [char]0xE3 + 'o final re' + [char]0xFA + 'ne as revis' + [char]0xF5 + 'es v' + [char]0xE1 + 'lidas'
+Assert-TextContains ($agents -replace '\s+', ' ') $finalApprovalReuses 'AGENTS.md: aprovacao final reune as revisoes validas'
+Assert-TextContains $readmeFlat $finalApprovalReuses 'README: aprovacao final reune as revisoes validas'
 
 Write-Host '== execution_by_result_and_dependencies_contract =='
 
@@ -405,7 +434,8 @@ Assert-TextContains $readmeFlat 'na rodada do registro do objetivo, os pinos nov
 Assert-TextContains $readmeFlat 'checklist do objetivo' 'README: arvore cita a checklist do objetivo em delegation.md'
 
 $evaluationText = Get-Content -LiteralPath $evaluationPath -Raw -Encoding UTF8
-Assert-TextContains $evaluationText '1.8.0' 'evaluation: arquivo na versao 1.8.0 desta rodada'
+$evalVersion = '**Vers' + [char]0xE3 + 'o:** 1.9.0'
+Assert-TextContains $evaluationText $evalVersion 'evaluation: arquivo na versao 1.9.0 desta rodada'
 
 Write-Host '== speed_parallel_default_contract =='
 
@@ -416,8 +446,11 @@ Write-Host '== speed_parallel_default_contract =='
 # pedido deixa de vincular -- com motivo operacional declarado ou insistencia
 # consciente depois do aviso ela volta a valer. Velocidade nunca enfraquece
 # validacao nem revisao.
-Assert-TextContains $skillFlat 'The objective is speed: deliver the request as fast as possible' 'SKILL.md: objetivo de velocidade declarado'
-Assert-TextContains $skillFlat 'parallelism is the default posture, not an option' 'SKILL.md: paralelismo como postura padrao'
+Assert-TextContains $skillFlat 'Outside `BRAIN` the objective is speed: deliver the request as fast as possible' 'SKILL.md: objetivo de velocidade qualificado fora do BRAIN'
+$foraBrain = 'Fora do `BRAIN`, o objetivo '
+Assert-TextContains ($agents -replace '\s+', ' ') $foraBrain 'AGENTS.md: qualificador fora do BRAIN no objetivo de velocidade'
+Assert-TextContains $readmeFlat $foraBrain 'README: qualificador fora do BRAIN no objetivo de velocidade'
+Assert-TextContains $skillFlat 'Parallelism is the default posture, not an option' 'SKILL.md: paralelismo como postura padrao'
 Assert-TextContains $skillFlat 'dispatch every ready front in one wave before waiting' 'SKILL.md: frentes prontas despachadas de uma vez'
 Assert-TextContains $skillFlat 'agents are cheap, so do not conserve their count' 'SKILL.md: agentes baratos, sem conservar contagem'
 Assert-TextContains $skillFlat 'Serialize only true dependencies or shared exclusive resources' 'SKILL.md: serializa so dependencia real ou recurso exclusivo'
