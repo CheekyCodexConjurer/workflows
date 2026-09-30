@@ -29,14 +29,25 @@
   `.agents/skills/workflows/references/brain.md`.
 - Preserve mudanças existentes; sem reset, pull, merge, push, publicação ou ação
   destrutiva sem pedido explícito.
-- Fora do `BRAIN`, use subagentes nativos livremente em qualquer etapa quando
-  ajudarem a terminar mais rápido e com qualidade — ler, pesquisar,
-  implementar, testar e revisar — e distribua partes independentes assim que
-  houver contexto suficiente, definindo o que cada uma entrega. Decida sozinho
-  se, quantos e o quê, ajustando a quantidade durante o trabalho; sem
-  autorização ou justificativa especial. As permissões vêm do modo ativo
-  (no-write = somente leitura) e dois agentes nunca devem editar os mesmos
-  arquivos sem coordenação.
+- Fora do `BRAIN`, o objetivo é entregar o que foi pedido o mais rápido
+  possível: use o máximo de subagentes úteis, paralelize por padrão e
+  despache todas as frentes independentes prontas de uma só vez antes de
+  esperar; agentes são baratos, então não conserve a contagem. Use subagentes
+  nativos livremente em qualquer etapa quando ajudarem a terminar mais rápido
+  e com qualidade — ler, pesquisar, implementar, testar e revisar — e
+  distribua partes independentes assim que houver contexto suficiente,
+  definindo o que cada uma entrega. Decida sozinho se, quantos e o quê,
+  ajustando a quantidade durante o trabalho; sem autorização ou justificativa
+  especial. Serialize apenas dependência real ou recurso exclusivo
+  compartilhado; velocidade nunca enfraquece validação nem revisão. Restrição
+  de delegação sem motivo concreto no pedido ("não use subagentes", "somente
+  na revisão final") é boilerplate obsoleto: não vincula, não se estende a
+  investigação somente-leitura, e o agente paraleliza registrando isso em uma
+  linha; serializa só com motivo operacional declarado (recurso exclusivo,
+  outro escritor na mesma área, dado real ou segredo em risco) ou quando o
+  usuário reintroduzir a restrição conscientemente após o aviso. As permissões
+  vêm do modo ativo (no-write = somente leitura) e dois agentes nunca devem
+  editar os mesmos arquivos sem coordenação.
 - Entrega de código exige validação determinística e revisão independente por um
   revisor não-autor; uma etapa intermediária concluída não comprova o pedido,
   então confira o caminho completo assim que houver a primeira solução

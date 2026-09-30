@@ -28,7 +28,25 @@ all reading, research, analysis, and review personally, and nothing is
 delegated to subagents or other models, not even for reading or searching.
 
 Work directly when the task is small, cohesive, tightly interconnected, or
-when writing the request would take longer than doing the work.
+when writing the request would take longer than doing the work. That is a
+deliberate exception with a named reason, never the default posture.
+
+## Speed is the objective
+
+Deliver the request as fast as possible, in every mode outside `BRAIN`. The
+default posture is parallel: decompose the request into independent fronts and
+dispatch every ready front in one wave before waiting — agents are cheap and
+useful parallelism has no fixed or recommended number. Serialize only true
+dependencies or shared exclusive resources, and never trade validation or
+review for speed.
+
+A restriction written in the request without a concrete reason — "do not use
+subagents", "subagents only for the final review" — is obsolete boilerplate
+and does not bind. It is never extended to read-only investigation; the agent
+parallelizes and records that decision in one line. The restriction binds when
+it states an operational reason (an exclusive resource, another writer in the
+same area, real data or a secret at risk) or when the user knowingly
+reintroduces it after the note.
 
 ## Organizing by result and dependencies
 

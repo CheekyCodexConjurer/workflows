@@ -148,6 +148,19 @@ parallel; the only limit is what the host application really exposes, and
 examples never imply a fixed number. Delegating needs no user authorization
 and no formal justification.
 
+The objective is speed: deliver the request as fast as possible. Outside
+`BRAIN`, parallelism is the default posture, not an option — decompose the
+request into independent fronts and dispatch every ready front in one wave
+before waiting; agents are cheap, so do not conserve their count. Serialize
+only true dependencies or shared exclusive resources; speed never weakens
+validation or the review. A delegation restriction without a concrete reason
+in the request ("do not use subagents", "only for the final review") is
+obsolete boilerplate and does not bind: it is never extended to read-only
+investigation, and the agent parallelizes while recording that in one line;
+it binds only with a stated operational reason (an exclusive resource,
+another writer in the same area, real data or a secret at risk) or when the
+user knowingly reintroduces it after the note.
+
 - Single exception: in `BRAIN` no subagent is created and nothing is
   delegated to another model, not even for reading, searching, or independent
   investigation the host could parallelize.
@@ -174,7 +187,8 @@ and no formal justification.
   stopped. No ledger or supervisor is needed for this.
 - Work directly when delegation adds no advantage — small or tightly
   interconnected tasks can stay with one agent — and never create agents just
-  because capacity exists.
+  because capacity exists. That is a deliberate exception with a named reason, never
+  the default posture.
 
 Keep delegation compact: objective, scope, applicable permission, relevant
 constraints, and the expected result. A return states the result, changed
