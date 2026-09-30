@@ -26,9 +26,10 @@
 #     concurrent renames of the same directory can both report success — but
 #     the mkdir is the gate that elects the single owner). A takeover only
 #     consumes a still-stale directory: a lock replaced in that instant is
-#     restored only while the lock path stays free (never nested into a fresh
-#     lock) and the hook defers instead of running, closing the
-#     check->rename TOCTOU.
+#     restored only while the lock path stays free and the hook defers
+#     instead of running, closing the check->rename TOCTOU. A residual
+#     check->move window of a few ms remains: a lock created inside it can
+#     still be nested and is then dropped as an orphan on recovery.
 #     Known limit (pre-existing, kept by design): the lock mtime is not
 #     refreshed during a round, so a round legitimately running for more than
 #     10 minutes can still be taken over by a concurrent commit; in that
