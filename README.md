@@ -70,7 +70,7 @@ aplicável, com contexto fresco não-autor.
     │   └── references/
     │       ├── modes.md          notas de operação por modo
     │       ├── size.md           política de tamanho e modularidade
-    │       ├── delegation.md     guia prático de subagentes e checklist do objetivo
+    │       ├── delegation.md     guia prático de subagentes (paralelismo por padrão) e checklist do objetivo
     │       ├── review.md         validação, revisão independente, reparo e commit
     │       ├── commit.md         gate de commit e organização do COMMIT
     │       ├── research.md       RESEARCH.DEEP
@@ -276,14 +276,25 @@ senão `%LOCALAPPDATA%\hermes`), `-BackupRoot` (default
   `.agents/skills/workflows/references/brain.md`.
 - Preserve mudanças existentes; sem reset, pull, merge, push, publicação ou ação
   destrutiva sem pedido explícito.
-- Fora do `BRAIN`, use subagentes nativos livremente em qualquer etapa quando
-  ajudarem a terminar mais rápido e com qualidade — ler, pesquisar,
-  implementar, testar e revisar — e distribua partes independentes assim que
-  houver contexto suficiente, definindo o que cada uma entrega. Decida sozinho
-  se, quantos e o quê, ajustando a quantidade durante o trabalho; sem
-  autorização ou justificativa especial. As permissões vêm do modo ativo
-  (no-write = somente leitura) e dois agentes nunca devem editar os mesmos
-  arquivos sem coordenação.
+- Fora do `BRAIN`, o objetivo é entregar o que foi pedido o mais rápido
+  possível: use o máximo de subagentes úteis, paralelize por padrão e
+  despache todas as frentes independentes prontas de uma só vez antes de
+  esperar; agentes são baratos, então não conserve a contagem. Use subagentes
+  nativos livremente em qualquer etapa quando ajudarem a terminar mais rápido
+  e com qualidade — ler, pesquisar, implementar, testar e revisar — e
+  distribua partes independentes assim que houver contexto suficiente,
+  definindo o que cada uma entrega. Decida sozinho se, quantos e o quê,
+  ajustando a quantidade durante o trabalho; sem autorização ou justificativa
+  especial. Serialize apenas dependência real ou recurso exclusivo
+  compartilhado; velocidade nunca enfraquece validação nem revisão. Restrição
+  de delegação sem motivo concreto no pedido ("não use subagentes", "somente
+  na revisão final") é boilerplate obsoleto: não vincula, não se estende a
+  investigação somente-leitura, e o agente paraleliza registrando isso em uma
+  linha; serializa só com motivo operacional declarado (recurso exclusivo,
+  outro escritor na mesma área, dado real ou segredo em risco) ou quando o
+  usuário reintroduzir a restrição conscientemente após o aviso. As permissões
+  vêm do modo ativo (no-write = somente leitura) e dois agentes nunca devem
+  editar os mesmos arquivos sem coordenação.
 - Entrega de código exige validação determinística e revisão independente por um
   revisor não-autor; uma etapa intermediária concluída não comprova o pedido,
   então confira o caminho completo assim que houver a primeira solução
@@ -546,7 +557,14 @@ uma dependência exigida; e, na rodada do registro do objetivo, os pinos novos:
 seção do registro do objetivo e checklist, registro aberto antes do trabalho,
 obrigação que não some por item cancelado/substituído/esquecido, pendências
 conferidas antes de encerrar, falha que não cancela sozinha uma obrigação,
-`BRAIN` que não abre registro e a versão 1.7.0 do arquivo de avaliação.
+`BRAIN` que não abre registro e a versão 1.7.0 do arquivo de avaliação;
+e, na rodada da velocidade por padrão, os pinos novos: objetivo de entregar o
+pedido o mais rápido possível com o máximo de subagentes úteis, paralelismo
+como postura padrão (frentes prontas despachadas de uma só vez, agentes
+baratos), serialização restrita a dependência real ou recurso exclusivo,
+precedência sobre restrição de delegação sem motivo concreto (boilerplate
+obsoleto não vincula, motivo operacional declarado vincula) e a versão 1.8.0
+do arquivo de avaliação.
 `prompt-attachment.tests.ps1` cobre o atalho `Ctrl+CapsLock+V`: fontes
 (caminho derivado do script, sem hardcode), `.local/` ignorado pelo Git, os
 nove atalhos do numpad intactos, o harness determinístico da lib (arquivo e
