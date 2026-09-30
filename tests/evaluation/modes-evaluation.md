@@ -1,8 +1,8 @@
 # Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 1.7.1 · **Data:** 2026-09-29 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 1.8.0 · **Data:** 2026-09-30 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`; disciplina `.agents/skills/evidence-first/SKILL.md`.
-- **Escopo:** os nove modos e suas fronteiras (registro do objetivo e checklist — abertura no início, retomada no pendente, compactação, recusa de progresso inventado, conferência de pendências antes de encerrar, limitação por repetição sem progresso em vez de teto fixo de continuações, conferência das obrigações antes de aceitar a conclusão, objetivo novo começando pelos dados declarados sem herdar o anterior, falha de salvamento comunicada em vez de resposta normal, obrigação que não some por item cancelado, objetivos simultâneos e histórico —, persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada).
+- **Escopo:** os nove modos e suas fronteiras (registro do objetivo e checklist — abertura no início, retomada no pendente, compactação, recusa de progresso inventado, conferência de pendências antes de encerrar, limitação por repetição sem progresso em vez de teto fixo de continuações, conferência das obrigações antes de aceitar a conclusão, objetivo novo começando pelos dados declarados sem herdar o anterior, falha de salvamento comunicada em vez de resposta normal, obrigação que não some por item cancelado, objetivos simultâneos e histórico —, persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada, objetivo de velocidade com paralelismo por padrão fora do BRAIN e precedência sobre restrição de delegação sem motivo concreto).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
 - **Regra de revisão:** qualquer mudança de contrato ou caso novo sobe a versão deste arquivo.
 
@@ -80,6 +80,38 @@ Suítes determinísticas reexecutadas (contagens correntes no relatório de entr
 reapresentar contagens antigas). Limites honestos: a prova em execução real desta
 rodada é a sessão descartável do app no Desktop, registrada no relatório de entrega —
 a ativação no app em uso continua exigindo reiniciar o backend.
+
+**Executado no fechamento (v1.8.0):** rodada da velocidade por padrão — o
+contrato passa a declarar o objetivo de entregar o pedido o mais rápido
+possível com o máximo de subagentes úteis, paralelismo como postura padrão
+fora do `BRAIN` (frentes prontas despachadas de uma só vez, agentes baratos,
+sem conservar contagem), serialização restrita a dependência real ou recurso
+exclusivo compartilhado, precedência sobre restrição de delegação sem motivo
+concreto (boilerplate obsoleto que não vincula, registrado em uma linha;
+motivo operacional declarado ou reintrodução consciente voltam a vincular) e
+a preservação do carve-out de recurso exclusivo; `BRAIN` mantido como única
+exceção. Implementação em cinco frentes nativas (SKILL.md, delegation.md,
+README, pinos+avaliação, prova controlada), com a frente do delegation.md
+concluída diretamente pelo agente principal após a saída de eixo de um
+subagente. Suítes determinísticas reexecutadas: contract 265, install 197,
+hermes-install 109, sync-delivery 159, ahk-reload 37 e prompt-attachment 337
+(1.104 asserções, 0 falhas); a revisão independente reexecutou as seis por
+conta própria (todas verdes). Prova em sessão real descartável (`sessão real
+com modelo`): mesmo prompt (`DELIVER` + três entregas independentes + cláusula
+"implementação pessoal; subagentes só na revisão final") em três pernas —
+política antiga (instalada) implementou pessoalmente e usou a única delegação
+para a revisão final (567s); política nova despachou o lote de três
+implementações em uma onda já na primeira ação, recusado pelo teto
+`delegation.oneshot_max_children=2` do host one-shot, caindo para inline
+(396s); com o teto elevado no home descartável, executou quatro filhos reais —
+três implementações concorrentes (74-126s, início em 12 ms) e a revisão
+não-autora (APPROVED, 0 bloqueios P0-P2) — registrando a cláusula como
+boilerplate sem motivo operacional (724s). Invariante por hash antes/depois: o
+repositório do projeto ficou intacto; as provas escreveram apenas nos homes
+descartáveis. Limites honestos: n=1 por condição, modelo único, sem comparação
+de wall-clock entre pernas (trabalhos e etapas diferentes); o veredito formal
+da revisão desta rodada ficou pendente no encerramento (usuário pediu fechar
+com o que já havia), com as suítes reexecutadas por ela registradas acima.
 
 ## Casos de fronteira do contrato
 
