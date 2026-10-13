@@ -1,36 +1,16 @@
-# File Size and Modularity
+# Tamanho do arquivo tocado
 
-Language-independent guidance for any stack, structural rather than syntactic.
-Size is a signal of possible structural complexity, never a quality metric,
-never a hard limit, and never the goal of a delivery.
+O limite obrigatorio vem de maxFileLines em `.workflows.json` do projeto.
+Sem configuracao, acima de 300 linhas e so alerta: tamanho nao e defeito
+sozinho nem meta de fragmentacao. Divida responsabilidades
+naturais completas, preservando comportamento/API e evitando ciclos.
+Nao refatore area alheia por uma correcao pequena; mantenha a area nao pior.
 
-- Up to 300 lines: healthy.
-- 301-500: attention; keep the responsibility clear and avoid growing the file
-  significantly when a natural extraction is available.
-- Above 500: strong candidate for division when a material change touches it.
-- Above 800: explicit structural debt; a material change normally includes some
-  reduction or modularization, and any exception must be explainable simply.
-
-Split when the file holds naturally separable responsibilities, for example
-domain vs infrastructure, logic vs presentation, parsing vs execution, API vs
-persistence, types vs implementation, or independent commands. Extraction moves
-complete responsibilities. Never split only to satisfy a line counter, and
-prefer one large coherent file over fragments, useless wrappers, or artificial
-abstractions.
-
-Apply the policy to the area the task really touches, never to every large file
-in the repository: a trivial fix never triggers a large refactor, and
-modularization outside the touched slice is out of scope.
-
-The thresholds do not apply when size does not represent monolithic code:
-databases, binaries, media, datasets, generated files, bundles, lockfiles,
-generated snapshots, vendored or third-party code, build artifacts, caches,
-coverage output, large data fixtures, migrations whose division would change
-semantics, declarative schemas, and large tables that are clearer together.
-Judge by the nature of the file.
-
-When splitting: preserve behavior and public APIs when possible, move complete
-responsibilities, update imports and references, avoid circular dependencies,
-run adequate tests, and confirm the split improved cohesion — a smaller line
-count alone is not success. This policy is guidance, not enforcement: it
-requires no CI, hook, linter, or script.
+wf-gate acusa arquivo **tocado** acima do limite configurado e exige dividir
+por responsabilidade ou justificar em
+`sizeExceptions: {"arquivo": "motivo concreto"}` no livro, com revisao.
+Justificativas legitimas: dados, binarios/midia, generated/bundle/lock,
+terceiros, fixtures grandes, migracao indivisivel, schema/tabela coesa.
+A excecao nao dispensa teste/revisao nem autoriza aumentar monolito por rotina.
+Nomes dizem a funcao; arquivo criado so para caber no contador e achado de
+organizacao. Reduzir contador sem melhorar estrutura nao e prova.

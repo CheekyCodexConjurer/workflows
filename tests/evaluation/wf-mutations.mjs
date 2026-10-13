@@ -1,0 +1,62 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { args, need } from '../../.agents/skills/workflows/scripts/state.mjs';
+import { changedRanges } from '../../.agents/skills/workflows/scripts/changes.mjs';
+
+const root = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
+const source = path.join(root, '.agents/skills/workflows/scripts');
+const options = args();
+const diff = fs.readFileSync(need(options, 'diff'), 'utf8'), ranges = changedRanges(diff);
+const changed = (relative, line) => ranges[relative]?.some(([start, end]) => start <= line && line <= end);
+let detected = 0, skipped = 0;
+const mutations = [
+  ['guard', 'wf-guard.mjs', 'if (!inside(target, scratch))', 'if (false)'],
+  ['ledger', 'wf-ledger.mjs', 'd => d.key === key && d.status === \'active\'', 'd => false'],
+  ['watch', 'wf-watch.mjs', "if (previous.length === 2 && previous.every(r => r.key === key && r.exitCode !== 0 && r.phase !== 'red'))", 'if (false)'],
+  ['gate', 'wf-gate.mjs', "if (delivery.status !== 'complete' && !later)", 'if (false)'],
+  ['gate', 'wf-gate.mjs', 'stagedDeleted.has(relative) ? null', "current[relative] === '<deleted>' ? null"],
+  ['handoff', 'wf-handoff.mjs', 'before.compactions + (options.compacted ? 1 : 0)', '0'],
+  ['hooks', 'wf-hook.mjs', "if (event !== 'guard')", "if (event === 'guard') return {};\n  if (event !== 'guard')"],
+  ['hooks', 'wf-hook.mjs', '{ injectSteps: [{ ephemeralMessage: text }] }', '{ ephemeralMessage: text }'],
+  ['hooks', 'wf-hook.mjs', "const allowed = host === 'antigravity' ? { decision: 'allow' } : {};", 'const allowed = {};'],
+  ['project', 'requirements.mjs', 'return blocks.map', 'return blocks.slice(0, 1).map'],
+  ['gate', 'project-config.mjs', 'maxFileLines: max,', 'maxFileLines: null,'],
+  ['project', 'changes.mjs', 'return [...added].filter', 'return [...added].slice(0, 0).filter']
+];
+for (const [suite, file, needle, replacement] of mutations) {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), `wf-mutation-${suite}-`));
+  const scripts = path.join(scratch, 'scripts'); fs.cpSync(source, scripts, { recursive: true });
+  const target = path.join(scripts, file), old = fs.readFileSync(target, 'utf8');
+  assert.ok(old.includes(needle), `mutacao ${suite} precisa atingir causa real`);
+  const line = old.slice(0, old.indexOf(needle)).split('\n').length;
+  if (!changed(`.agents/skills/workflows/scripts/${file}`, line)) { skipped++; console.log(`${file}:${line}: fora das linhas alteradas, pulado`); continue; }
+  fs.writeFileSync(target, old.replace(needle, replacement));
+  const run = spawnSync(process.execPath, ['--test', path.join(root, `tests/wf-${suite}.test.mjs`)], {
+    encoding: 'utf8', timeout: 60000, windowsHide: true, env: { ...process.env, WF_SCRIPTS: scripts }
+  });
+  fs.writeFileSync(path.join(scratch, 'red.stdout.log'), run.stdout || '');
+  fs.writeFileSync(path.join(scratch, 'red.stderr.log'), run.stderr || '');
+  assert.equal(run.status, 1, `${suite}: mutacao deveria causar falha de assercao, nao timeout/erro de execucao`);
+  assert.match(run.stdout, /AssertionError|assertion/);
+  detected++; console.log(`${file}:${line}: RED real detectou a mutacao; evidencia ${scratch}`);
+}
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-mutation-score-'));
+fs.mkdirSync(path.join(scratch, 'evaluation'));
+fs.copyFileSync(path.join(root, 'tests/wf-ab.test.mjs'), path.join(scratch, 'wf-ab.test.mjs'));
+const scorePath = path.join(scratch, 'evaluation/wf-score.mjs');
+const original = fs.readFileSync(path.join(root, 'tests/evaluation/wf-score.mjs'), 'utf8');
+const scoreLine = original.slice(0, original.indexOf('return result;')).split('\n').length;
+if (changed('tests/evaluation/wf-score.mjs', scoreLine)) {
+fs.writeFileSync(scorePath, original.replace('return result;', 'return Object.fromEntries(metrics.map(k => [k, 0]));'));
+const red = spawnSync(process.execPath, ['--test', path.join(scratch, 'wf-ab.test.mjs')], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+fs.writeFileSync(path.join(scratch, 'red.stdout.log'), red.stdout || '');
+assert.equal(red.status, 1); assert.match(red.stdout, /AssertionError|assertion/);
+console.log(`score: RED detectou avaliador que fabricava zeros; evidencia ${scratch}`);
+detected++;
+} else skipped++;
+assert.ok(detected > 0, 'Nenhuma mutacao aplicavel as linhas alteradas; nao declarar prova');
+console.log(`${detected} mutacoes detectadas nas linhas alteradas; ${skipped} fora do diff. Amostragem de causas, nao cobertura de cada linha; scratch sintetico preservado.`);

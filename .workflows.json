@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "maxFileLines": 300,
+  "tests": {
+    "wf-scripts": {"command": ["node", "--test", "tests/wf-ledger.test.mjs", "tests/wf-guard.test.mjs", "tests/wf-watch.test.mjs", "tests/wf-gate.test.mjs", "tests/wf-handoff.test.mjs", "tests/wf-hooks.test.mjs", "tests/wf-ab.test.mjs", "tests/wf-promotion.test.mjs", "tests/wf-project.test.mjs"], "timeoutSeconds": 180, "kind": "live"},
+    "wf-contract": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/contract.tests.ps1"], "timeoutSeconds": 30}
+  },
+  "mutation": {"command": ["node", "tests/evaluation/wf-mutations.mjs", "--diff", "{diff}"], "timeoutSeconds": 180},
+  "protectedPaths": [".git", ".local/rework-before-20261013"],
+  "scratch": ".local/workflows/scratch",
+  "liveSurfaces": [{"id": "process-tree", "paths": [".agents/skills/workflows/scripts/process.mjs", ".agents/skills/workflows/scripts/windows-job.ps1", ".agents/skills/workflows/scripts/wf-watch.mjs"], "test": "wf-scripts"}],
+  "userLanguage": "pt-BR"
+}

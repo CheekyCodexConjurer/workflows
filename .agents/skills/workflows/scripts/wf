@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -eu
+action="${1:?Use ledger/gate/watch/guard/handoff/hook}"
+shift
+case "$action" in ledger|gate|watch|guard|handoff|hook) ;; *) echo 'Acao desconhecida' >&2; exit 2 ;; esac
+wf_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+exec node "$wf_dir/wf-$action.mjs" "$@"
