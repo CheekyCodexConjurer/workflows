@@ -122,7 +122,10 @@ No DSH, configure `toolFilter` / preset `read-only` nos revisores; se um host
 nao oferecer perfil read-only nativo para filhos, restrinja pelas ferramentas de
 leitura do host e nunca exponha shell irrestrito como read-only. A frente nasce
 com a permissao do modo: em modo no-write o filho nao escreve no produto, e no
-DSH ele herda o modo do pai (`scripts/dsh-plugin.mjs`), o que mantem a mesma
-proibicao de escrita, de Git mutante e de delegacao em cascata (`hooks.md`).
+DSH ele herda o modo do pai (`scripts/dsh-plugin.mjs`), mantendo a mesma
+proibicao de escrita e de Git mutante. A delegacao do filho segue a regra do
+proprio modo, nao uma cascata livre: frente de leitura em modo no-write,
+escritor com escopo em modo executor, nenhuma em `BRAIN`/`ALINHAMENTO` e nenhuma
+a partir de revisor designado (`hooks.md`).
 Revisoes de superficies estaveis correm em paralelo com outras implementacoes e
 consolidam no fechamento (`review.md`).
