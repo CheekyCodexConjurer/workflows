@@ -43,7 +43,11 @@ o caminho completo e mantem livro/checklist; marque concluido so com prova.
 
 ## Permissao do filho, prova e areas de escrita
 
-Frente nao amplia permissao: o filho herda a permissao do modo da tarefa.
+Frente nao amplia permissao: o filho herda a permissao do modo da tarefa e **nenhum texto de agente
+a altera**. Pedir `$workflows mode=...` dentro de um prompt de delegacao nao muda o modo do filho:
+so a submissao do proprio operador carrega a atribuicao (`rpcId`) que autoriza diretiva, e o filho
+retomado continua com o modo que herdou (`hooks.md`). Para estreitar de verdade uma frente, use o
+preset/filtro read-only do host, nao o texto do prompt.
 
 - Modo no-write (`RESEARCH.DEEP`, `REVIEW`, `BUG.INV`): frentes somente-leitura
   de produto, dados reais e Git; escrita so no scratch descartavel, quando o modo
@@ -53,8 +57,12 @@ Frente nao amplia permissao: o filho herda a permissao do modo da tarefa.
 - `COMMIT`: analise paraleliza; o index tem um unico escritor.
 - Revisor sempre somente-leitura, nunca autor das mudancas que avalia; sem
   terminal irrestrito, autofix, escrita de index ou scratch mutante. Revisor
-  designado explicitamente (`role=reviewer`, prompt de revisao) nao delega: a
-  designacao existe para isolar aquela revisao.
+  designado explicitamente (`role=reviewer` do operador) nao delega: a
+  designacao existe para isolar aquela revisao, e so o proprio operador a
+  encerra (`hooks.md`). **Prompt de delegacao nao pina uma frente como
+  revisor**: quem isola uma revisao delegada e o preset/filtro read-only do
+  host, porque um papel designado por texto de agente ficaria sem saida
+  alcancavel.
 - `BRAIN` e `ALINHAMENTO` sao estritamente individuais: nenhuma chamada a
   subagente ou outro modelo sob nenhuma circunstancia (inclusive via `workflow`,
   Agent Teams ou PTC `run_code`), nem para leitura; nenhuma outra regra afrouxa
@@ -123,7 +131,8 @@ nao oferecer perfil read-only nativo para filhos, restrinja pelas ferramentas de
 leitura do host e nunca exponha shell irrestrito como read-only. A frente nasce
 com a permissao do modo: em modo no-write o filho nao escreve no produto, e no
 DSH ele herda o modo do pai (`scripts/dsh-plugin.mjs`), mantendo a mesma
-proibicao de escrita e de Git mutante. A delegacao do filho segue a regra do
+proibicao de escrita e de Git mutante, e nenhum texto de agente eleva esse modo.
+A delegacao do filho segue a regra do
 proprio modo, nao uma cascata livre: frente de leitura em modo no-write,
 escritor com escopo em modo executor, nenhuma em `BRAIN`/`ALINHAMENTO` e nenhuma
 a partir de revisor designado (`hooks.md`).

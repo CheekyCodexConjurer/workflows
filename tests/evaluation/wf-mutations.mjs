@@ -54,8 +54,19 @@ const mutations = [
   ['dsh', 'dsh-plugin.mjs', "const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit', 'str_replace_editor']);", "const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit']);"],
   ['dsh', 'dsh-plugin.mjs', "if (typeof book.updatedAt !== 'string' || !writeModes.includes(book.mode)", 'if (!writeModes.includes(book.mode)'],
   ['dsh', 'dsh-plugin.mjs', "const delegation = roleSource === 'mode' && subagentTools.has(tool);", 'const delegation = subagentTools.has(tool);'],
-  ['dsh', 'dsh-plugin.mjs', "return reviewerRolePattern.test(input) || reviewerCuePattern.test(input) || reviewerEnglishPattern.test(input);", 'return true;'],
-  ['dsh', 'dsh-plugin.mjs', 'if (releaseRolePattern.test(userText)) {', 'if (false) {'],
+  // Autoridade da diretiva e registro de falhas: cada mutacao reverte exatamente o defeito que a
+  // correcao eliminou (filho elevado por texto de agente, citacao virando revisor, papel designado
+  // sem saida alcancavel e registro persistente em modo sem escrita).
+  ['dsh', 'dsh-plugin.mjs', 'return reviewerRolePattern.test(input) || reviewerDirectivePattern.test(input);', 'return true;'],
+  ['dsh', 'dsh-plugin.mjs', 'for (const msg of payload.messages) if (isHumanInstruction(msg?.source)) chunks.push(...messageText(msg));', 'for (const msg of payload.messages) chunks.push(...messageText(msg));'],
+  ['dsh', 'dsh-plugin.mjs', '} else if (directive && isReviewerDesignation(directive)) {', '} else if (directive) {'],
+  ['dsh', 'dsh-plugin.mjs', '} else if (directive && releaseRolePattern.test(directive)) {', '} else if (false) {'],
+  ['dsh', 'dsh-plugin.mjs', 'return mayRecordFailures(session.mode)', "return session.mode !== 'BRAIN'"],
+  // A designacao e uma DIRETIVA (ancorada) e a invocacao e um TOKEN: soltar a ancora ou voltar a
+  // substring faz uma descricao de terceiros, um log ou um caminho virarem papel/contrato.
+  ['dsh', 'dsh-plugin.mjs', '^[ \\\\t]*(?:[-*][ \\\\t]+)?${reviewerCueSource}', '${reviewerCueSource}'],
+  ['dsh', 'dsh-plugin.mjs', 'const reviewerRolePattern = /^[ \\t]*role\\s*=\\s*reviewer\\b/im;', 'const reviewerRolePattern = /\\brole\\s*=\\s*reviewer\\b/i;'],
+  ['dsh', 'dsh-plugin.mjs', 'const skillInvocationPattern = /(?:\\$workflows\\b|(?:^|\\s)\\/workflows(?=\\s|$))/i;', 'const skillInvocationPattern = /\\$workflows|\\/workflows/i;'],
   ['selection', 'wf-gate.mjs', 'const required = requiredTests(book, config, changed);', 'const required = new Map(Object.keys(config.tests).map(id => [id, \'mutado\']));'],
   ['selection', 'wf-gate.mjs', 'const observed = observedPaths(book, id, config);', 'const observed = null;'],
   ['project', 'changes.mjs', 'return [...added].filter', 'return [...added].slice(0, 0).filter']

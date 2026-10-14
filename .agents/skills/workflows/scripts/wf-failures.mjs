@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { args, atomic, cli, digest, fail, now } from './state.mjs';
+import { args, atomic, cli, digest, fail, now, writeModes } from './state.mjs';
 
 export const STORE_SCHEMA = 1;
 // Uma causa repetida tantas vezes vira licao CANDIDATA; candidata nunca e apresentada ao agente.
@@ -24,6 +24,13 @@ export const MAX_FAILURES = 200;
 export const MAX_SUMMARY = 400;
 export const CLI_SELF = fileURLToPath(import.meta.url);
 export const SHELL_TOOLS = new Set(['pwsh', 'powershell', 'bash', 'sh', 'cmd', 'persistent-pwsh', 'persistent-bash', 'terminal', 'run_command']);
+// Gravacao PERSISTENTE so nos modos executores de escrita. Modo sem escrita nao toca estado
+// persistente e COMMIT e git-only sem metadados (`modes.md`); o revisor e somente-leitura por
+// contrato. A tabela de permissoes vem de `state.mjs`, sem lista propria para divergir.
+export const RECORDING_MODES = new Set(writeModes);
+export function mayRecordFailures(mode) {
+  return RECORDING_MODES.has(String(mode || ''));
+}
 // O harness marca saida diferente de zero como texto (`[exit code: N]`), nao como `isError`;
 // sem esta leitura estreita (so ferramenta de terminal, so o marcador no fim do texto) a maior
 // parte das falhas reais de comando ficaria invisivel. Nao substitui o desfecho: e heuristica.

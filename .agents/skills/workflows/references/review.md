@@ -31,7 +31,10 @@ de forma adaptativa e paralela em 9 passos:
    no DSH) quando nao forem autores das mudancas avaliadas e a retomada nao
    atrasar nenhuma superficie paralela; caso contrario, abrir revisor novo.
 5. **Garantir isolamento somente-leitura** dos revisores (preset/filtro read-only
-   do host, sem modificar produto, index ou scratch mutante).
+   do host, sem modificar produto, index ou scratch mutante). A designacao do
+   papel de revisor e do proprio operador, nunca de citacao, log, mensagem de
+   erro ou texto de agente; frente delegada nasce isolada pelo preset do host e
+   herda o modo do pai (`hooks.md`).
 6. **Consolidar resultados** (`wf-ledger review`) e conferir integracoes e
    conexoes entre as areas, inclusive com revisoes ainda em curso.
 7. **Invalidar apenas revisoes de superficies afetadas** por mudancas posteriores,

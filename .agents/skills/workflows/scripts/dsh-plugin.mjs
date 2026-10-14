@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { inside, plainPath, writeModes, noWriteModes, ledger } from './state.mjs';
 import { projectConfig, protectedPath } from './project-config.mjs';
 import { inspect, words } from './wf-guard.mjs';
-import { attachFailureLearning } from './wf-failures.mjs';
+import { attachFailureLearning, mayRecordFailures } from './wf-failures.mjs';
 
 export const name = 'workflows-guard';
 export const inject = ['tools', 'skills'];
@@ -19,26 +19,59 @@ const shellTools = new Set(['pwsh', 'powershell', 'bash', 'sh', 'cmd', 'persiste
 const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit', 'str_replace_editor']);
 const cancelBrainPattern = /\b(?:cancel(?:ar)?\s+brain|sair\s+do\s+brain|encerrar\s+brain|exit\s+brain|stop\s+brain)\b/i;
 const modePattern = /(?:^|\s)(?:\$workflows|\/workflows)\s+mode=([A-Za-z.]+)\b/i;
-// Naming the reviewer ROLE is a designation; merely mentioning it is not. The cue verb has to sit
-// in the same sentence as the role wording, because a delegated child that only QUOTES this guard's
-// own refusal message used to be pinned read-only with no way back: it cannot produce the user
-// message `role=executor` that releases the designation, and shell, writes and delegation are all
-// refused by that very role. Measured: a child whose task text quoted
-// "Revisor somente-leitura: ferramenta de execucao/escrita/delegacao recusada" could neither edit
-// nor run a test nor report back.
-const reviewerRolePattern = /\brole\s*=\s*reviewer\b/i;
-const reviewerCuePattern = /(?:\batue\b|\batua\b|\batuar\b|\baja\b|\bagir\b|\bassuma\b|\bseja\b|\bvoc[eê]\s+[eé]\b|\byou\s+are\b|\bact\s+as\b|\bassume\b|\bpapel\s*:|\brole\s*:)[^.!?]{0,120}?\b(?:revisor|reviewer)\b[^.!?]{0,120}?\b(?:somente-leitura|read-only)\b/i;
-// `read-only independent reviewer` is the English wording the previous pattern accepted: it must keep
-// designating, or a session told in English to review without writing would stay free to write.
-const reviewerEnglishPattern = /\bread-only\s+(?:independent\s+)?reviewer\b/i;
-export function isReviewerDesignation(text) {
-  const input = String(text || '');
-  return reviewerRolePattern.test(input) || reviewerCuePattern.test(input) || reviewerEnglishPattern.test(input);
+// A invocacao do contrato e o TOKEN `$workflows` / `/workflows`. Uma substring de caminho
+// (`E:/Repositories/workflows/...`) ou de URL nao e pedido de modo e nao injeta o contrato.
+const skillInvocationPattern = /(?:\$workflows\b|(?:^|\s)\/workflows(?=\s|$))/i;
+
+// QUEM pode carregar uma diretiva de permissao (modo ou papel). O host atribui a submissao do
+// operador com `source.kind: 'user'` MAIS um `rpcId` cunhado pelo cliente: `session.prompt` e
+// `subagents.prompt` gravam `rpcId: request.requestId` (dsh-api-session-controller/dsh-subagent).
+// O prompt de delegacao chega ao filho como `{ kind: 'user' }` SEM `rpcId` e uma mensagem entre
+// agentes e `{ kind: 'agent-message', form: 'relay', senderSessionId }`. Nenhum agente produz
+// `rpcId`, entao "texto de agente nunca muda permissao" e propriedade do runtime, nao uma lista de
+// frases. Medido: um filho criado em REVIEW recebeu `$workflows mode=DELIVER` no prompt e passou a
+// escrever, porque o prompt de delegacao era lido como texto de usuario.
+export function isHumanInstruction(source) {
+  return Boolean(source) && source.kind === 'user' && typeof source.rpcId === 'string';
 }
-// The designation is deliberately sticky, so it needs a way back: only a user message can carry
-// it, and an agent cannot forge one, so an explicit release is safe and avoids a session that can
-// never write or use the terminal again because a quoted phrase tripped the pattern above.
-const releaseRolePattern = /\brole\s*=\s*executor\b/i;
+// Citar nao e instruir: um log, uma mensagem de erro, um relatorio ou o proprio texto desta recusa
+// entre crases ou aspas nunca designa papel nem libera designacao. Linha de log/erro e removida pelo
+// PREFIXO, que denuncia a origem: nada ali e instrucao do operador.
+const quotedOrCode = [
+  [/```[\s\S]*?```/g, ' '],
+  [/`[^`\r\n]*`/g, ' '],
+  [/"[^"\r\n]*"/g, ' '],
+  [/“[^”\r\n]*”/g, ' '],
+  [/«[^»\r\n]*»/g, ' '],
+  [/^[ \t]*(?:RECUSADO|ERRO|ERROR|Error|WARN|WARNING|Falha|Exception|Traceback|panic)\b.*$/gm, ' ']
+];
+export function directiveText(text) {
+  let out = String(text || '');
+  for (const [pattern, replacement] of quotedOrCode) out = out.replace(pattern, ' ');
+  return out;
+}
+// Naming the reviewer ROLE is a designation; merely mentioning it is not. A designacao e uma
+// DIRETIVA: o verbo governa o papel no inicio de uma linha (opcionalmente apos marcador de lista),
+// como o `role=executor` que encerra o papel. Descrever a revisao de terceiros — "peca ao subagente
+// para agir como revisor somente-leitura" — ou colar um log no meio de uma frase nao designa quem
+// esta falando. O bare English phrase tambem nao basta: citar "read-only reviewer" numa conversa
+// DELIVER virava revisor e travava o terminal. Instrucao real escrita SEM marcacao de citacao
+// designa; a forma citada nao designa de proposito (errar para o lado seguro).
+const reviewerRolePattern = /^[ \t]*role\s*=\s*reviewer\b/im;
+const reviewerCueSource = String.raw`(?:\batue\b|\batua\b|\batuar\b|\baja\b|\bagir\b|\bassuma\b|\bseja\b|\bvoc[eê]\s+[eé](?=\s|$)|\byou\s+are\b|\byou're\b|\bact\s+as\b|\bacting\s+as\b|\bassume\b|\bserve\s+as\b|\bbe\s+(?:a|the)\b|\b(?:take|play)\s+the\s+role\s+of\b|\bpapel\s*:|\brole\s*:)`;
+const reviewerDirectivePattern = new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?${reviewerCueSource}[^.!?\\n]{0,160}?(?:\\brevisor\\b[^.!?\\n]{0,120}?\\b(?:somente-leitura|read-only)\\b|\\bread-only\\s+(?:independent\\s+)?reviewer\\b)`, 'im');
+export function isReviewerDesignation(text) {
+  const input = directiveText(text);
+  return reviewerRolePattern.test(input) || reviewerDirectivePattern.test(input);
+}
+// A designacao vive na conversa de quem a fez, entao a saida mora no mesmo lugar: `role=executor`
+// numa LINHA PROPRIA da submissao do operador. Continua valendo o mesmo limite de autoridade: um
+// agente nao forja `rpcId`, e texto citado (log, recusa, relatorio) nao libera nada.
+const releaseRolePattern = /^\s*role\s*=\s*executor\b/im;
+// A recusa do revisor precisa nomear a saida ALCANCAVEL: sem isso um papel designado seria
+// permanente e travaria terminal, escrita e delegacao para sempre.
+const designatedReviewerRefusal = 'Revisor somente-leitura: ferramenta de execucao/escrita/delegacao recusada (o operador encerra o papel com role=executor numa linha propria)';
+const impliedReviewerRefusal = 'Revisor somente-leitura: ferramenta de execucao/escrita/delegacao recusada (sai do papel ao trocar REVIEW por outro modo)';
 // CodeGraph preparation is the one subcommand family authorized in every mode.
 const codegraphSubcommands = new Set(['init', 'index', 'sync', 'status', 'serve']);
 // Shell composition is what makes a concatenated command a different command. `words()`
@@ -166,7 +199,9 @@ export function evaluateToolExecution({ mode = 'ALINHAMENTO', role = 'executor',
     // without widening a single permission. Shell and writes stay refused for both.
     const delegation = roleSource === 'mode' && subagentTools.has(tool);
     if (shellTools.has(tool) || writeTools.has(tool) || tool === 'run_code' || (subagentTools.has(tool) && !delegation)) {
-      return { allow: false, reason: 'Revisor somente-leitura: ferramenta de execucao/escrita/delegacao recusada' };
+      // A recusa nomeia a saida do papel: a designacao so vem do operador, entao so ele a encerra,
+      // e sem dizer como o papel seria permanente e travaria terminal, escrita e delegacao.
+      return { allow: false, reason: roleSource === 'mode' ? impliedReviewerRefusal : designatedReviewerRefusal };
     }
     return { allow: true, mode: activeMode };
   }
@@ -279,21 +314,33 @@ function getService(targetCtx, serviceName) {
   }
 }
 
+function messageText(msg) {
+  if (typeof msg?.content === 'string') return [msg.content];
+  const blocks = Array.isArray(msg?.content) ? msg.content : [];
+  return blocks.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text);
+}
+
+// Contexto do passo, de qualquer fonte: serve apenas para decidir a injecao do contrato da skill.
 function extractMessagesText(payload) {
   if (Array.isArray(payload?.messages)) {
     const chunks = [];
     for (const msg of payload.messages) {
       if (msg?.source?.kind && msg.source.kind !== 'user') continue;
-      if (typeof msg?.content === 'string') chunks.push(msg.content);
-      else if (Array.isArray(msg?.content)) {
-        for (const block of msg.content) {
-          if (block?.type === 'text' && typeof block.text === 'string') chunks.push(block.text);
-        }
-      }
+      chunks.push(...messageText(msg));
     }
     if (chunks.length > 0) return chunks.join('\n');
   }
   return String(payload?.userText || payload?.prompt || payload?.message?.content || '');
+}
+
+// Texto que PODE carregar diretiva de permissao: so a submissao do operador (`isHumanInstruction`).
+// Sem atribuicao humana nao ha diretiva, nem mesmo a partir de `userText`/`prompt` do payload: um
+// campo generico pode ter sido preenchido por outro agente.
+export function extractDirectiveText(payload) {
+  if (!Array.isArray(payload?.messages)) return '';
+  const chunks = [];
+  for (const msg of payload.messages) if (isHumanInstruction(msg?.source)) chunks.push(...messageText(msg));
+  return chunks.join('\n');
 }
 
 function renderSkillBlock(skill) {
@@ -325,13 +372,16 @@ export function apply(ctx, pluginConfig = {}) {
   const stateBySession = new Map();
   // Aprendizado de falhas: observa `tools/result` e devolve as licoes JA VALIDADAS deste projeto.
   // Nao participa de nenhuma decisao de permissao: o guard continua sendo a unica autoridade.
-  // BRAIN veda artefato persistente e o revisor e somente-leitura por contrato, entao nenhum dos
-  // dois grava registro; a decisao usa o MESMO estado de sessao que o guard ja mantem.
+  // Registro PERSISTENTE so nos modos executores de escrita (`mayRecordFailures`): modo sem escrita
+  // nao toca estado persistente (`modes.md`) e COMMIT e git-only, sem metadados. O revisor e
+  // somente-leitura por contrato e tambem nao grava. A decisao usa o MESMO estado de sessao que o
+  // guard ja mantem, e a mesma regra vale para os filhos, que herdam o modo do pai.
   const learning = attachFailureLearning(ctx, {
     defaultRepo: pluginConfig.repo || process.cwd(), shellTools,
     recordingAllowed: carrier => {
       const session = getSessionState(carrier);
-      return session.mode !== 'BRAIN' && resolveRole(session.mode, session.role, session.roleSource) !== 'reviewer';
+      return mayRecordFailures(session.mode)
+        && resolveRole(session.mode, session.role, session.roleSource) !== 'reviewer';
     }
   });
   const resolveSessionKey = carrier => carrier?.agent?.session?.id || carrier?.agent?.session?.header?.id || carrier?.session?.id || carrier?.session?.header?.id || carrier?.sessionId || carrier?.agent?.id || 'default';
@@ -385,16 +435,23 @@ export function apply(ctx, pluginConfig = {}) {
   if (typeof ctx?.on === 'function') {
     ctx.on('agent/pre-step', async (payload, next) => {
       const session = getSessionState(payload);
-      const userText = extractMessagesText(payload);
-      if (releaseRolePattern.test(userText)) {
+      const contextText = extractMessagesText(payload);
+      // Diretivas de permissao (modo e papel) so existem na submissao do operador. Texto vindo de
+      // outro agente continua sendo contexto util — decide a injecao do contrato da skill — mas
+      // nunca autoriza, nunca designa e nunca libera.
+      const directive = extractDirectiveText(payload);
+      if (payload?.role === 'reviewer' || payload?.agent?.role === 'reviewer') {
+        // Autoridade do host (preset/filtro do agente), nao do texto.
+        session.role = 'reviewer'; session.roleSource = 'designated';
+      } else if (directive && releaseRolePattern.test(directive)) {
         session.role = 'executor'; session.roleSource = 'designated';
-      } else if (payload?.role === 'reviewer' || payload?.agent?.role === 'reviewer' || isReviewerDesignation(userText)) {
+      } else if (directive && isReviewerDesignation(directive)) {
         session.role = 'reviewer';
         session.roleSource = 'designated';
       }
       let nextMode;
-      if (userText) {
-        nextMode = detectModeChange(userText, session.mode);
+      if (directive) {
+        nextMode = detectModeChange(directive, session.mode);
         session.mode = nextMode.mode;
       }
       // Entering REVIEW implies the reviewer role; leaving it for an executor mode drops exactly
@@ -417,7 +474,11 @@ export function apply(ctx, pluginConfig = {}) {
 
       const currentMessages = Array.isArray(decision.messages) ? decision.messages : [];
       const injected = [];
-      if (nextMode?.skillTriggered) {
+      // A injecao do contrato e contexto, nao permissao: vale para qualquer texto do passo, porque
+      // uma frente delegada com a invocacao no prompt deve receber as regras que vai seguir. A
+      // invocacao e o token, nunca uma substring de caminho ou URL.
+      const skillTriggered = nextMode?.skillTriggered === true || skillInvocationPattern.test(contextText);
+      if (skillTriggered) {
         const skills = getService(ctx, 'skills');
         if (typeof skills?.get === 'function') {
           const cwd = payload?.agent?.session?.header?.cwd || pluginConfig.repo || process.cwd();

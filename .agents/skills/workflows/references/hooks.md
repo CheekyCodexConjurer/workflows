@@ -14,13 +14,15 @@ No DSH, combine as tres camadas nativas com o plugin Cordis minimo do repositori
    autorizada e `read-only` (ou restricao de ferramentas do agente) para `BRAIN`,
    `ALINHAMENTO`, `REVIEW`, `RESEARCH.DEEP`, `BUG.INV` e subagentes revisores.
 2. **Plugin Cordis minimo (`scripts/dsh-plugin.mjs`)**: declara `export const inject = ['tools', 'skills']` (leitura segura via `ctx.get('tools')` / `ctx.get('skills')`) e integra-se as assinaturas oficiais do Cordis/DSH, conferidas no runtime instalado:
-   - `agent/pre-step`: waterfall `(payload, next)` usando `payload.messages`, `payload.agent` e `await next()`, preservando a decisao (`{ ...decision, messages }`) e injetando `<skill_content name="workflows">` quando `$workflows mode=...` e acionado.
+   - `agent/pre-step`: waterfall `(payload, next)` usando `payload.messages`, `payload.agent` e `await next()`, preservando a decisao (`{ ...decision, messages }`) e injetando `<skill_content name="workflows">` quando a **invocacao** (`$workflows` ou `/workflows`) aparece no texto do passo — inclusive no prompt de uma frente delegada, que assim recebe o contrato que vai seguir. A invocacao e o token: um caminho (`E:/Repositories/workflows/...`) ou uma URL nao injetam nada.
    - `tools/pre-execute`: waterfall `(exec, next)` usando `exec.name`, `exec.arguments` e `next()`, retornando `{ kind: 'deny', reason: 'RECUSADO: ...' }` quando bloqueado. `exec.deny()` **nao existe** no runtime: a recusa e o retorno do objeto.
    - `ctx.tools.guard`: `tools.guard(execution => string | undefined)`; string recusa, `undefined` libera. Roda depois do waterfall e so quando a decisao foi `allow`.
-   - **Livro do objetivo**: o plugin resolve o livro ativo do repo da sessao em `.local/workflows/**` (livro utilizavel mais recente daquele repo); `ledgerFile` no `config` do patch fixa um livro explicito, e o instalador grava esse pino **apenas no perfil dedicado**, nunca no perfil desktop, que serve todas as sessoes. Um `ledgerFile` configurado e ausente/invalido **falha fechado** para ferramentas de escrita e de terminal nos modos executores (`DELIVER`, `BUG.FIX`, `DEBUG`, `AUDIT.FIX`); leitura segue liberada e `COMMIT` nao e afetado. Um pino de outro repo e ignorado de proposito (naquele repo vale o livro dele) e, sem livro utilizavel, nao ha escopo declarado a fiscalizar.
+   - **Config do patch**: o instalador grava `config: enforced: true` na entrada `workflows-guard` e preserva esse campo em toda reinstalacao. O plugin **nao le** `enforced`: a protecao vem do codigo do guard, nunca do campo. Nao presuma enforcement adicional por ele.
+   - **Livro do objetivo**: o plugin resolve o livro ativo do repo da sessao em `.local/workflows/**` (livro utilizavel mais recente daquele repo); `ledgerFile` no `config` do patch fixa um livro explicito, e o instalador grava esse pino **apenas no perfil dedicado**, nunca no perfil desktop, que serve todas as sessoes. Um `ledgerFile` configurado e ausente/invalido **falha fechado** para ferramentas de escrita e de terminal nos modos executores (`DELIVER`, `BUG.FIX`, `DEBUG`, `AUDIT.FIX`); leitura segue liberada e `COMMIT` nao e afetado. Um pino de outro repo e ignorado de proposito (naquele repo vale o livro dele) e, sem livro utilizavel, nao ha escopo declarado a fiscalizar. Como a escolha e pelo livro mais recente **daquele repo**, uma tarefa nova precisa criar o proprio livro antes de escrever: enquanto isso, o livro da tarefa anterior continua governando o escopo.
    - **CodeGraph**: somente a forma literal `codegraph <init|index|sync|status|serve>` e liberada como preparo; comando encadeado (`codegraph sync; git reset --hard`) nao herda essa autorizacao e cai no `wf-guard.mjs`, que recusa composicao. `command` e `argv` juntos sao recusados como ambiguos: o host executa apenas um deles e validar o outro nao valida nada.
-   - **Papel reviewer**: pertence a atividade de revisao. O papel implicado por `REVIEW` vale enquanto `REVIEW` estiver ativo; sair para qualquer outro modo (inclusive `COMMIT`, `BUG.INV`, `RESEARCH.DEEP`, `ALINHAMENTO` e `BRAIN`) limpa o papel, sem deixar escrita, terminal e delegacao travados. Revisor designado explicitamente (prompt de revisao ou `role=reviewer` no carrier) continua somente-leitura em qualquer modo; `role=executor` numa mensagem do usuario desfaz essa designacao, que de outro modo seria permanente.
-     Revisor designado nao delega: a designacao existe para isolar aquela revisao. No
+   - **Papel reviewer**: pertence a atividade de revisao. O papel implicado por `REVIEW` vale enquanto `REVIEW` estiver ativo; sair para qualquer outro modo (inclusive `COMMIT`, `BUG.INV`, `RESEARCH.DEEP`, `ALINHAMENTO` e `BRAIN`) limpa o papel, sem deixar escrita, terminal e delegacao travados.
+     **A designacao de revisor so vem do operador.** Exige uma instrucao real — verbo de designacao governando o papel na MESMA frase, no INICIO de uma linha (opcionalmente apos marcador de lista), fora de citacao, crase ou bloco de codigo — na submissao do proprio operador: `role=reviewer` numa linha propria, ou a forma equivalente em portugues/ingles. Citar a expressao **nao** designa: texto entre aspas/crases, linha de log ou mensagem de erro (reconhecida pelo prefixo, como `RECUSADO:` ou `Error:`) e descricao da revisao de terceiros no meio da frase nunca viram papel. Instrucao real escrita **com** marcacao de citacao tambem nao designa, de proposito: errar para o lado seguro e a forma sem marcacao continua valendo. Texto escrito por outro agente tambem nao designa nem libera, porque so a submissao do operador chega com `rpcId` (`{ kind: 'user', rpcId }`); o prompt de delegacao chega como `{ kind: 'user' }` sem `rpcId` e a mensagem entre agentes como `{ kind: 'agent-message', form: 'relay', senderSessionId }`. Medido: uma conversa `DELIVER` que apenas citava `read-only reviewer` virou revisor e travou o terminal, e um filho pinado pelo proprio prompt nao tinha como voltar.
+     **A saida do papel e alcancavel e segura**: `role=executor` numa linha propria da submissao do operador encerra a designacao que ele mesmo fez, e a recusa do guard nomeia essa saida. Revisor designado nao delega: a designacao existe para isolar aquela revisao; uma frente delegada continua isolada pelo preset/filtro read-only do host, nunca pelo prompt. No
      modo `REVIEW`, o papel implicado pelo modo pode despachar frentes de
      investigacao **somente-leitura** em paralelo, porque o filho herda `REVIEW` (ou
      cai no padrao no-write) e continua sem escrita no produto, sem terminal e sem
@@ -29,7 +31,14 @@ No DSH, combine as tres camadas nativas com o plugin Cordis minimo do repositori
      desfecho final ja congelado) e registra o que falhou — inclusive as recusas do proprio guard,
      porque uma chamada negada vira resultado `{ isError: true, error: { message: 'RECUSADO: ...' } }`
      no pipeline do runtime. O observador e somente-leitura: nao altera permissao, decisao nem o
-     resultado observado, e erro ao registrar e contido. O registro fica **por projeto** em
+     resultado observado, e erro ao registrar e contido. **Gravacao persistente so nos modos
+     executores de escrita** (`DELIVER`, `BUG.FIX`, `DEBUG`, `AUDIT.FIX`). Modo sem escrita nao toca
+     estado persistente (`modes.md`), `COMMIT` e git-only sem metadados e o revisor e somente-leitura
+     por contrato: em todos esses nao se cria nem se altera o arquivo. A tabela vem de
+     `RECORDING_MODES`/`mayRecordFailures` em `wf-failures.mjs`, a mesma de `state.mjs`, sem lista
+     propria para divergir, e a decisao de papel usa o MESMO estado de sessao que o guard mantem.
+     Medido: antes desta correcao o plugin criava `.local/workflows/failures/<projeto>-<hash>.json`
+     durante `ALINHAMENTO`. O registro fica **por projeto** em
      `.local/workflows/failures/<projeto>-<hash>.json`; o subdiretorio e deliberado, porque um
      `*.json` solto em `.local/workflows/` seria lido como livro invalido pela varredura do livro
      ativo, e a chave do projeto mistura nome legivel com digest do caminho, de modo que dois
@@ -48,10 +57,8 @@ No DSH, combine as tres camadas nativas com o plugin Cordis minimo do repositori
      (`{ kind: 'plugin', plugin: 'workflows-fail-learning', form: 'notice' }`): o texto e gerado de
      campos estruturados (ferramenta, causa, contagem), **nunca** do texto bruto do erro, e o bloco
      se declara dado historico, nao instrucao. O plugin **nunca** escreve em `SKILL.md` nem em
-     configuracao versionada. O registro vale em qualquer modo executor e em `ALINHAMENTO` (e
-     telemetria no `.local/` ignorado, nao escrita no produto), mas e suspenso em `BRAIN`, que veda
-     artefato persistente, e para o papel de revisor, que e somente-leitura por contrato: nos dois a
-     decisao sai do mesmo estado de sessao que o guard ja mantem. A mensagem injetada e reconstruida
+     configuracao versionada, e nao reescreve a skill automaticamente em nenhuma circunstancia.
+     A mensagem injetada e reconstruida
      de primitivos validados (id `L<n>`, ferramenta saneada, contagem inteira, causa da tabela fixa),
      nunca lida do arquivo, e um registro adulterado ou malformado nao derruba o passo. A gravacao
      usa trava curta: com o registro ocupado a ocorrencia e descartada em silencio (melhor esforco) e
