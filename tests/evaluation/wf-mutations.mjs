@@ -34,6 +34,9 @@ const mutations = [
   ['size', 'project-config.mjs', "if (justified) return { ok: true, band: 'new-justified',", 'if (false) return { ok: true, band: \'new-justified\','],
   ['git-guard', 'wf-guard.mjs', 'const found = destructiveGit.find(item => item.sub === sub);', 'const found = null;'],
   ['git-guard', 'wf-guard.mjs', 'if (inside(full, scratch)) continue;', 'if (false) continue;'],
+  ['git-guard', 'wf-guard.mjs', "{ name: 'commit-amend', sub: 'commit', flags: /^--amend(?:=|$)/, why: 'git commit --amend reescreve historico' },", ''],
+  ['git-guard', 'wf-guard.mjs', "if (!token.startsWith('-')) { out.push(...tokens.slice(i)); break; }", ''],
+  ['dsh', 'wf-ledger.mjs', "case 'review-surface':", "case 'review-surface-mutado':"],
   ['selection', 'wf-gate.mjs', 'const required = requiredTests(book, config, changed);', 'const required = new Map(Object.keys(config.tests).map(id => [id, \'mutado\']));'],
   ['selection', 'wf-gate.mjs', 'const observed = observedPaths(book, id, config);', 'const observed = null;'],
   ['project', 'changes.mjs', 'return [...added].filter', 'return [...added].slice(0, 0).filter']

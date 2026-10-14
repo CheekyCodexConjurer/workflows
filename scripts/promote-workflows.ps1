@@ -2,7 +2,7 @@
 param([Parameter(Mandatory=$true)][string]$Ledger,
       [Parameter(Mandatory=$true)][string]$Table,
       [Parameter(Mandatory=$true)][string]$AbResult,
-      [string]$DistributionRoot, [string]$CodexRoot,
+      [string]$DistributionRoot, [string]$CodexRoot, [string]$DshRoot,
       [string]$BackupRoot,
       [switch]$CheckOnly, [switch]$DryRun)
 $ErrorActionPreference = 'Stop'
@@ -13,7 +13,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($CheckOnly) { exit 0 }
 $syncArgs = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',
     (Join-Path $PSScriptRoot 'sync-delivery.ps1'),'-RepoRoot',$promotionRepo,'-SkipAhk')
-foreach ($name in @('DistributionRoot','CodexRoot','BackupRoot')) {
+foreach ($name in @('DistributionRoot','CodexRoot','DshRoot','BackupRoot')) {
     $value = Get-Variable -Name $name -ValueOnly
     if ($value) { $syncArgs += @('-'+$name,$value) }
 }

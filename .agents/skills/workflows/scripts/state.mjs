@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 export const writeModes = ['DELIVER', 'BUG.FIX', 'DEBUG', 'AUDIT.FIX'];
+export const noWriteModes = ['ALINHAMENTO', 'BRAIN', 'RESEARCH.DEEP', 'REVIEW', 'BUG.INV'];
 export const now = () => new Date().toISOString();
 export const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 export const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));

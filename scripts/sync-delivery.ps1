@@ -41,11 +41,15 @@
   Raiz das skills globais (default: %USERPROFILE%\.agents\skills).
 .PARAMETER CodexRoot
   Raiz de configuracao do Codex (default: %USERPROFILE%\.codex).
+.PARAMETER DshRoot
+  Raiz de configuracao do DeepSeek Harness (default: %USERPROFILE%\.dsh quando em modo padrao).
 .PARAMETER BackupRoot
   Raiz dos backups (default: %USERPROFILE%\.workflows-backups), layout
-  <timestamp-id>\<origem>\... com origens skills e codex.
+  <timestamp-id>\<origem>\... com origens skills, codex e dsh.
 .PARAMETER SkipCodex
   Nao toca o bloco gerenciado do AGENTS.md do Codex.
+.PARAMETER SkipDsh
+  Nao sincroniza o AGENTS.md nem as skills locais do DSH.
 .PARAMETER SkipAhk
   Nao recarrega o Prompt Pad.
 .PARAMETER DryRun
@@ -56,17 +60,24 @@ param(
     [string]$RepoRoot,
     [string]$DistributionRoot,
     [string]$CodexRoot,
+    [string]$DshRoot,
     [string]$BackupRoot,
     [switch]$SkipCodex,
+    [switch]$SkipDsh,
     [switch]$SkipAhk,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
 
+$script:explicitDsh = -not [string]::IsNullOrWhiteSpace($DshRoot)
+$script:customLegacyRoots = (-not [string]::IsNullOrWhiteSpace($DistributionRoot)) -or (-not [string]::IsNullOrWhiteSpace($CodexRoot))
 if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 if (-not $DistributionRoot) { $DistributionRoot = Join-Path $HOME '.agents\skills' }
 if (-not $CodexRoot) { $CodexRoot = Join-Path $HOME '.codex' }
+if (-not $DshRoot -and -not $script:customLegacyRoots) {
+    $DshRoot = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME '.dsh' }
+}
 if (-not $BackupRoot) { $BackupRoot = Join-Path $HOME '.workflows-backups' }
 
 $newSkills      = @('workflows', 'codegraph', 'evidence-first')
@@ -191,13 +202,16 @@ function Get-SafeBackupLeaf {
     return "_abs_${leaf}_$hex"
 }
 
-# Origem do backup: skills / codex (identifica o alvo de onde veio).
+# Origem do backup: skills / codex / dsh (identifica o alvo de onde veio).
 function Get-BackupRelativePath {
     param([string]$FullPath)
     $roots = @(
         [pscustomobject]@{ Label = 'skills'; Path = (Get-NormalizedFullPath -Path $DistributionRoot) },
         [pscustomobject]@{ Label = 'codex'; Path = (Get-NormalizedFullPath -Path $CodexRoot) }
     )
+    if (-not [string]::IsNullOrWhiteSpace($DshRoot)) {
+        $roots += [pscustomobject]@{ Label = 'dsh'; Path = (Get-NormalizedFullPath -Path $DshRoot) }
+    }
     foreach ($root in $roots) {
         if ($FullPath.Equals($root.Path, [StringComparison]::OrdinalIgnoreCase)) {
             return (Join-Path $root.Label (Split-Path -Leaf $FullPath))
@@ -326,8 +340,8 @@ function Get-ExpectedCodexBlock {
 }
 
 function Get-CodexBlockState {
-    param([string]$ExpectedBlock)
-    $path = Join-Path (Get-NormalizedFullPath -Path $CodexRoot) 'AGENTS.md'
+    param([string]$ExpectedBlock, [string]$RootPath = $CodexRoot)
+    $path = Join-Path (Get-NormalizedFullPath -Path $RootPath) 'AGENTS.md'
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         return [pscustomobject]@{ State = 'Missing'; Path = $path }
     }
@@ -345,13 +359,13 @@ function Get-CodexBlockState {
 }
 
 function Sync-CodexTarget {
-    param([string]$ExpectedBlock)
-    $state = Get-CodexBlockState -ExpectedBlock $ExpectedBlock
+    param([string]$ExpectedBlock, [string]$RootPath = $CodexRoot, [string]$Label = 'codex')
+    $state = Get-CodexBlockState -ExpectedBlock $ExpectedBlock -RootPath $RootPath
     $path = $state.Path
     $blockText = ($ExpectedBlock -replace "`r`n", "`n")
     if ($state.State -eq 'Current') { return 'unchanged' }
     if ($DryRun) {
-        Add-Change ("[DryRun] codex: escreveria o bloco gerenciado em {0}" -f $path)
+        Add-Change ("[DryRun] {0}: escreveria o bloco gerenciado em {1}" -f $Label, $path)
         return 'planned'
     }
     $directory = Split-Path -Parent $path
@@ -363,8 +377,8 @@ function Sync-CodexTarget {
         $content = $workflowsBegin + $nl + ($blockText -replace "`n", $nl) + $nl + $workflowsEnd + $nl
         Save-Text $path $content
         if ((Read-Text $path) -cne $content) { throw "AGENTS.md nao pode ser verificado apos a criacao: $path" }
-        Add-Change ("codex: AGENTS.md criado com o bloco gerenciado: {0}" -f $path)
-        Add-Note 'codex: o Codex App pode exigir reabrir a conversa para reler o AGENTS.md.'
+        Add-Change ("{0}: AGENTS.md criado com o bloco gerenciado: {1}" -f $Label, $path)
+        if ($Label -eq 'codex') { Add-Note 'codex: o Codex App pode exigir reabrir a conversa para reler o AGENTS.md.' }
         return 'created'
     }
     $original = Read-Text $path
@@ -380,20 +394,21 @@ function Sync-CodexTarget {
     Backup-Path $path
     Save-Text $path $text
     if ((Read-Text $path) -cne $text) { throw "AGENTS.md nao pode ser verificado apos a escrita: $path" }
-    Add-Change ("codex: bloco gerenciado atualizado em {0}" -f $path)
-    Add-Note 'codex: o Codex App pode exigir reabrir a conversa para reler o AGENTS.md.'
+    Add-Change ("{0}: bloco gerenciado atualizado em {1}" -f $Label, $path)
+    if ($Label -eq 'codex') { Add-Note 'codex: o Codex App pode exigir reabrir a conversa para reler o AGENTS.md.' }
     return 'updated'
 }
 
 function Sync-SkillsTarget {
-    $root = Get-NormalizedFullPath -Path $DistributionRoot
+    param([string]$RootPath = $DistributionRoot, [string]$Label = 'skills')
+    $root = Get-NormalizedFullPath -Path $RootPath
     $result = 'unchanged'
     foreach ($name in $newSkills) {
         $source = Join-Path $script:repoRootFull ".agents\skills\$name"
         $target = Join-Path $root $name
         if (Test-TreeEqual -Source $source -Target $target) { continue }
         if ($DryRun) {
-            Add-Change ("[DryRun] skills: substituiria {0} pela versao do repositorio" -f $target)
+            Add-Change ("[DryRun] {0}: substituiria {1} pela versao do repositorio" -f $Label, $target)
             $result = 'planned'
             continue
         }
@@ -404,10 +419,36 @@ function Sync-SkillsTarget {
         if (-not (Test-TreeEqual -Source $source -Target $target)) {
             throw "Copia nao pode ser verificada: $target"
         }
-        Add-Change ("skills: {0} sincronizada" -f $name)
+        Add-Change ("{0}: {1} sincronizada" -f $Label, $name)
         $result = 'synced'
     }
     return $result
+}
+
+function Test-DshActive {
+    return ((-not $SkipDsh) -and (-not [string]::IsNullOrWhiteSpace($DshRoot)) -and ($script:explicitDsh -or (Test-Path -LiteralPath $DshRoot -PathType Container)))
+}
+
+function Test-DshCurrent {
+    param([string]$ExpectedBlock)
+    $dshFull = Get-NormalizedFullPath -Path $DshRoot
+    $block = Get-CodexBlockState -ExpectedBlock $ExpectedBlock -RootPath $dshFull
+    if ($block.State -ne 'Current') { return $false }
+    $skillsDir = Join-Path $dshFull 'skills'
+    foreach ($name in $newSkills) {
+        if (-not (Test-TreeEqual -Source (Join-Path $script:repoRootFull ".agents\skills\$name") -Target (Join-Path $skillsDir $name))) { return $false }
+    }
+    return $true
+}
+
+function Sync-DshTarget {
+    param([string]$ExpectedBlock)
+    $dshFull = Get-NormalizedFullPath -Path $DshRoot
+    $r1 = Sync-CodexTarget -ExpectedBlock $ExpectedBlock -RootPath $dshFull -Label 'dsh'
+    $r2 = Sync-SkillsTarget -RootPath (Join-Path $dshFull 'skills') -Label 'dsh'
+    if ($r1 -eq 'unchanged' -and $r2 -eq 'unchanged') { return 'unchanged' }
+    if ($DryRun) { return 'planned' }
+    return 'synced'
 }
 
 # ---- Prompt Pad (AHK) ------------------------------------------------------
@@ -543,6 +584,21 @@ function Assert-Preflight {
             throw "BackupRoot nao pode ser igual a nem estar dentro de $protected : $BackupRoot"
         }
     }
+    if (-not [string]::IsNullOrWhiteSpace($DshRoot)) {
+        if (-not [IO.Path]::IsPathRooted($DshRoot)) { throw "Raiz nao absoluta: $DshRoot" }
+        if (Test-PathOverlap -PathA $DshRoot -PathB $script:repoRootFull) {
+            throw "DshRoot e RepoRoot nao podem ser iguais nem estar um dentro do outro: $DshRoot / $RepoRoot"
+        }
+        if (Test-PathOverlap -PathA $DistributionRoot -PathB $DshRoot) {
+            throw "DistributionRoot e DshRoot nao podem ser iguais nem estar um dentro do outro: $DistributionRoot / $DshRoot"
+        }
+        if (Test-PathOverlap -PathA $CodexRoot -PathB $DshRoot) {
+            throw "CodexRoot e DshRoot nao podem ser iguais nem estar um dentro do outro: $CodexRoot / $DshRoot"
+        }
+        if (Test-PathInside -Path $BackupRoot -Root $DshRoot) {
+            throw "BackupRoot nao pode ser igual a nem estar dentro de $DshRoot : $BackupRoot"
+        }
+    }
     foreach ($name in $newSkills) {
         $skillMd = Join-Path $script:repoRootFull ".agents\skills\$name\SKILL.md"
         if (-not (Test-Path -LiteralPath $skillMd -PathType Leaf)) {
@@ -566,12 +622,14 @@ function Invoke-SyncDelivery {
     $versionJson = Get-VersionJson -Commit $script:version.Commit -Date $script:version.Date -SkillHashes $script:skillHashes
     $distRoot = Get-NormalizedFullPath -Path $DistributionRoot
     $versionPath = Join-Path $distRoot 'version.json'
+    $dshActive = Test-DshActive
 
     Write-Host '== workflows sync-delivery =='
     Write-Host ("Repo:      {0}" -f $script:repoRootFull)
     Write-Host ("Versao:    {0} sha256:{1}" -f $versionText, $script:contentHash.Substring(0, 16))
     Write-Host ("Dist:      {0}" -f $distRoot)
     if ($SkipCodex) { Write-Host 'Codex:     pulado (-SkipCodex)' } else { Write-Host ("Codex:     {0}" -f (Get-NormalizedFullPath -Path $CodexRoot)) }
+    if ($SkipDsh) { Write-Host 'Dsh:       pulado (-SkipDsh)' } elseif ($dshActive) { Write-Host ("Dsh:       {0}" -f (Get-NormalizedFullPath -Path $DshRoot)) }
     if ($SkipAhk) { Write-Host 'Ahk:       pulado (-SkipAhk)' } else { Write-Host 'Ahk:       recarga se o Prompt Pad estiver rodando' }
     Write-Host ("Backup:    {0}" -f (Get-NormalizedFullPath -Path $BackupRoot))
     if ($DryRun) { Write-Host '[DryRun] plano somente; nada sera escrito.' }
@@ -593,12 +651,16 @@ function Invoke-SyncDelivery {
             $codexCurrent = $false
         }
     }
+    $dshCurrent = $true
+    if ($dshActive) {
+        try { $dshCurrent = Test-DshCurrent -ExpectedBlock $expectedBlock } catch { $dshCurrent = $false }
+    }
     $versionCurrent = $false
     if (Test-Path -LiteralPath $versionPath -PathType Leaf) {
         try { $versionCurrent = (((Read-Text $versionPath) -replace "`r`n", "`n") -ceq $versionJson) } catch { $versionCurrent = $false }
     }
 
-    if ($skillsCurrent -and $codexCurrent -and $versionCurrent) {
+    if ($skillsCurrent -and $codexCurrent -and $dshCurrent -and $versionCurrent) {
         Write-Host ("Nada a fazer; distribuicao ja sincronizada (versao {0})." -f $versionText)
         return 0
     }
@@ -623,6 +685,18 @@ function Invoke-SyncDelivery {
         } catch {
             $results['codex'] = 'failed'
             Add-Problem ("codex: {0}" -f $_.Exception.Message)
+        }
+    }
+
+    if ($SkipDsh) {
+        $results['dsh'] = 'skipped'
+        Add-Note 'dsh: sincronizacao do DSH nao tentada (-SkipDsh).'
+    } elseif ($dshActive) {
+        try {
+            $results['dsh'] = Sync-DshTarget -ExpectedBlock $expectedBlock
+        } catch {
+            $results['dsh'] = 'failed'
+            Add-Problem ("dsh: {0}" -f $_.Exception.Message)
         }
     }
 

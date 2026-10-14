@@ -41,48 +41,50 @@ explicito e aguarde.
    publicacao ou destruicao sem pedido explicito. Nunca exponha segredos.
    Correcao posterior e commit novo; nao amend/rebase nem reescreva historia.
 4. **Livro antes da execucao com varias entregas.** Um arquivo por objetivo,
-   pedido original, exigencias literais numeradas congeladas e autorizacoes
-   datadas; acrescimos nao apagam exigencias. Primeira acao
-   apos compactacao, reinicio ou espera longa: `wf-ledger show`. Um bloqueio
-   cita o item faltante; autorizacao ja registrada nao e bloqueio (`ledger.md`).
+   pedido original, exigencias consolidadas por secao (`## `) congeladas e
+   autorizacoes datadas (`consolidate` migra legados); acrescimos nao apagam
+   exigencias. Primeira acao apos compactacao, reinicio ou espera longa:
+   `wf-ledger show`. Autorizacao ja registrada nao e bloqueio (`ledger.md`).
 5. **Evidencia nova substitui conclusao velha.** `wf-ledger decide` com a mesma
-   chave supera a decisao anterior. Reuse provas validas; confira o que mudou.
-   Nao use decisao superada nem repita uma investigacao sem motivo concreto.
-6. **Velocidade com paralelismo util** nos modos executores: despache frentes
-   prontas juntas, sem contagem fixa; BRAIN e ALINHAMENTO nunca delegam.
+   chave supera a decisao anterior. Reuse provas validas enquanto os caminhos
+   observados (`observedPaths`) nao mudarem; nao repita investigacao sem motivo.
+6. **Velocidade com paralelismo util** nos modos executores (`DELIVER`,
+   `BUG.FIX`, `DEBUG`, `AUDIT.FIX`): quando nao houver proibicao do usuario na
+   tarefa atual, despache frentes independentes e revisoes em paralelo por padrao
+   para minimizar o tempo total ate a conclusao correta. **Instrucoes explicitas
+   do usuario na tarefa atual sempre prevalecem sobre padroes genericos de
+   delegacao (nunca ignorar um pedido consciente de nao usar subagentes).**
+   `BRAIN` e `ALINHAMENTO` nunca usam subagentes sob nenhuma circunstancia.
    Reaproveite frente continuavel concluida com contexto/permissao adequados em
-   vez de abrir outra, sem sacrificar paralelismo util por isso.
-   Restricao generica sem motivo concreto ("nao use
-   subagentes") e boilerplate obsoleto e nao vincula; serialize so por motivo
-   operacional real (recurso exclusivo, outro escritor na mesma area, dado/segredo
-   em risco) ou reintroducao consciente apos aviso. Dois escritores nunca na
-   mesma area; revisores sempre somente-leitura; nenhum agente cria links para
-   pastas do repo (`delegation.md`).
+   vez de abrir outra, sem sacrificar paralelismo util por isso. Dois escritores
+   nunca na mesma area; revisores sempre somente-leitura; nenhum agente cria
+   links para pastas do repo (`delegation.md`).
 7. **Execucao com prazo e protecao.** Use `wf-watch` (prazo obrigatorio e fim da
    arvore); duas falhas identicas exigem nova informacao/abordagem. `wf-guard`
-   recusa remocao fora do scratch e links para o repo. Isso nao e sandbox:
-   ferramentas e scripts arbitrarios exigem isolamento do host (`hooks.md`).
-8. **Prova observa o resultado.** Teste novo tem RED antes de GREEN ou mutacao
-   demonstrada; paridade nao pode ser apenas bloqueado= bloqueado ou contagem de
-   chamadas. Entregue exigencia -> arquivo/commit -> teste, inclusive parcial.
-   `wf-gate` confere 100% da lista, arquivos e provas; ausente = nao feito.
-   Tudo e geral: scripts leem `.workflows.json` do projeto; sem ele, avisos e
-   padroes seguros. Dominio fica no AGENTS.md (`project.md`); tamanho tem fonte
-   unica em `size.md`.
-9. **Revisao independente antes de commit.** Revisor nao-autor compara tabela
-   com pedido original, nao so diff; APROVADA exige verificacoes concluidas,
-   criterios fixos, sete notas e zero impeditivos P0-P2; controles/camadas sem
-   justificativa bloqueiam. Superficie ao vivo declarada exige execucao real;
-   mutacao configurada cobre linhas alteradas, ausente = pulado. Sem capacidade
-   ou autorizacao de revisao, reporte pendencia; nunca invente aprovacao.
-10. **Sessao curta, mesmo idioma do usuario.** Ao fim de etapa ou em 3
-    compactacoes, `wf-handoff` gera passagem e recomenda sessao nova.
-    Enquanto houver trabalho autorizado e possivel, continue do pendente;
-    falha nao cancela entrega e uma etapa nao comprova o pedido (`long-run.md`).
-    Primeira linha: Feito | Em andamento | Aguardando você (motivo) | Bloqueado
-    (motivo e quem decide); linguagem simples, mudou -> proximo, ~8 linhas, sem
-    citar codigos internos (substitua direto pelo efeito). Consulte autorizacoes
-    antes de perguntar; idioma travado (`communication.md`).
+   recusa remocao fora do scratch e links para o repo. Isso e analise textual,
+   nao sandbox: isolamento real vem do sandbox/permissoes do host (`hooks.md`).
+8. **Prova observa o resultado.** Selecione testes por risco, dependencias e
+   caminhos afetados (`requiredTests`/`observedPaths`). Exija prova efetiva de
+   regressao/resultado sem RED/GREEN ou mutacao cerimoniais quando nao aplicavel;
+   falha de infraestrutura, spawn ou timeout nunca vale como RED. Entregue
+   exigencia -> arquivo/commit -> teste. `wf-gate` confere 100% da lista,
+   arquivos e provas. Scripts leem `.workflows.json`; dominio fica no AGENTS.md
+   (`project.md`); tamanho tem fonte unica em `size.md`.
+9. **Revisao independente antes de commit.** Revisor nao-autor somente-leitura
+   avalia superficies estaveis em paralelo (`review-surface`) e consolida no
+   fechamento (`review`), comparando a tabela com o pedido original completo.
+   Saida objetiva: cobertura (`checkedRequirements`), evidencias/testes
+   examinados, problemas P0-P2 demonstrados (`blockers`), veredito (`APROVADA`,
+   `REPROVADA` ou `PARCIAL`) e identificacao real do revisor (sem cerimonia de 7
+   notas obrigatorias; legados com `scores` seguem legiveis). Superficie ao vivo
+   exige execucao real; nunca invente aprovacao (`review.md`).
+10. **Sessao adaptativa, mesmo idioma do usuario.** Ao fim de etapa ou em `N=3`
+    compactacoes, `wf-handoff` gera passagem e recomenda sessao nova, mas nunca
+    encerra automaticamente agentes ativos ou trabalho util so por atingir um
+    contador (`long-run.md`). Primeira linha: Feito | Em andamento | Aguardando
+    você (motivo) | Bloqueado (motivo e quem decide); resumo direto (~8 linhas)
+    no idioma do usuario, explicando funcoes, arquivos, erros ou variaveis quando
+    necessario para clareza (`communication.md`).
 
 ## Ciclo: preparar -> fazer -> provar -> revisar -> fechar
 
@@ -90,10 +92,11 @@ explicito e aguarde.
   profundidade proporcional. Resolva cedo incerteza que invalidaria a solucao.
   Reuse orientacao/evidencia anterior, inclusive BRAIN. Sem aprovacao extra.
 - Fazer: execute pelo livro, paralelizando onde permitido, sem ampliar escopo.
-- Provar: confira cedo o caminho completo, depois as regressoes relevantes;
-  marque entrega concluida so com evidencia. Falha pede informacao nova.
-- Revisar: cubra partes estaveis durante o trabalho; una as revisoes validas
-  sobre o resultado montado. Mudanca invalida somente a prova/revisao afetada.
+- Provar: confira cedo o caminho completo e regressoes relevantes; reuso valido
+  enquanto `observedPaths` nao mudarem. Marque concluida so com evidencia.
+- Revisar: separe superficies independentes, inicie revisores somente-leitura
+  assim que cada area estabilizar (`review-surface`) e consolide em `review`;
+  mudanca posterior invalida apenas a superficie afetada.
 - Fechar: `wf-gate` antes do commit local; confira as entregas do livro e
   informe pendencias. Sem gate exigido satisfeito, nao declare sucesso.
 

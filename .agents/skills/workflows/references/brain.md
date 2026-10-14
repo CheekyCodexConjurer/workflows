@@ -9,11 +9,13 @@ Somente cancelamento inequivoco do proprio BRAIN sai dele; exemplo/citacao de
 comando nao ativa modo. Outros chats mantem suas permissoes normais.
 
 O principal faz pessoalmente toda leitura, pesquisa, analise e revisao.
-Nenhum subagente ou delegacao a outro modelo, nem para consulta independente.
-Sem livro, checklist persistente, implementacao, commit ou passagem em arquivo.
-Mantenha objetivo/decisoes/pendencias na conversa. Permanente e comportamental:
-se host perde contexto, texto sozinho nao recupera destino. Nao invente memoria,
-arquivo de sessao, roteador, daemon ou gerenciador para "garantir" permanencia.
+Nenhum subagente ou delegacao a outro modelo sob nenhuma circunstancia
+(inclusive via `workflow`, Agent Teams ou PTC `run_code`), nem para consulta
+independente. Sem livro, checklist persistente, implementacao, commit ou
+passagem em arquivo. Mantenha objetivo/decisoes/pendencias na conversa.
+Permanente e comportamental: se host perde contexto, texto sozinho nao recupera
+destino. Nao invente memoria, arquivo de sessao, roteador, daemon ou gerenciador
+para "garantir" permanencia.
 
 ## Julgamento e evidencia
 

@@ -862,6 +862,32 @@ try {
     if ($null -ne $previousMaxRoundsNew) { $env:WORKFLOWS_SYNC_MAX_ROUNDS = $previousMaxRoundsNew } else { Remove-Item Env:WORKFLOWS_SYNC_MAX_ROUNDS -ErrorAction SilentlyContinue }
 }
 
+Write-Host '== dsh: sincronizacao de AGENTS.md e skills locais, idempotencia, -SkipDsh e overlap =='
+
+$envDsh = New-TestEnv -Name 'sync-dsh'
+$dshDir = Join-Path $envDsh.Root 'dsh'
+$runDsh1 = Invoke-Sync -TestEnv $envDsh -ExtraArgs @('-DshRoot', $dshDir)
+Assert-Equal 0 $runDsh1.ExitCode 'dsh: primeira sincronizacao com -DshRoot exit 0'
+Assert-TextContains $runDsh1.Output 'dsh=synced' 'dsh: alvo dsh reportado como synced'
+Assert-FileExists -Path (Join-Path $dshDir 'AGENTS.md') -Message 'dsh: AGENTS.md criado no DshRoot'
+foreach ($name in $skillsNames) {
+    Assert-FileExists -Path (Join-Path $dshDir "skills\$name\SKILL.md") -Message "dsh: skill $name sincronizada no DshRoot"
+}
+
+$runDsh2 = Invoke-Sync -TestEnv $envDsh -ExtraArgs @('-DshRoot', $dshDir)
+Assert-Equal 0 $runDsh2.ExitCode 'dsh: segunda execucao idempotente exit 0'
+Assert-TextContains $runDsh2.Output 'Nada a fazer; distribuicao ja sincronizada' 'dsh: segunda execucao idempotente'
+
+$envDshSkip = New-TestEnv -Name 'sync-dsh-skip'
+$dshSkipDir = Join-Path $envDshSkip.Root 'dsh-skip'
+$runDshSkip = Invoke-Sync -TestEnv $envDshSkip -ExtraArgs @('-DshRoot', $dshSkipDir, '-SkipDsh')
+Assert-Equal 0 $runDshSkip.ExitCode 'dsh: execucao com -SkipDsh exit 0'
+Assert-TextContains $runDshSkip.Output 'dsh=skipped' 'dsh: -SkipDsh reporta dsh=skipped'
+Assert-True (-not (Test-Path -LiteralPath $dshSkipDir)) 'dsh: -SkipDsh nao cria nem toca DshRoot'
+
+$runDshOverlap = Invoke-Sync -TestEnv $envDsh -ExtraArgs @('-DshRoot', $envDsh.Repo)
+Assert-True ($runDshOverlap.ExitCode -ne 0) 'dsh: sobreposicao de DshRoot com RepoRoot falha no preflight'
+
 Write-Host '== escopo: .local/ ignorado no repo real e HOME real intocado =='
 
 $realIgnore = Invoke-Native -Command 'git' -Arguments @('-C', $repoRoot, 'check-ignore', '.local/sync/x.log')

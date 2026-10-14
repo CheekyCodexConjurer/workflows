@@ -66,7 +66,8 @@ const destructive = {
   // against real git (`git switch -f outra` replaced an edited file with HEAD). `checkout-index -f`
   // overwrites working-tree files from the index (verified: `-a -f` restored an edited file).
   switch: [['git', 'switch', '-f', 'outra'], ['git', 'switch', '--discard-changes', 'outra'], ['git', 'switch', '-C', 'nova']],
-  'checkout-index': [['git', 'checkout-index', '-a', '-f'], ['git', 'checkout-index', '--force', '-a']]
+  'checkout-index': [['git', 'checkout-index', '-a', '-f'], ['git', 'checkout-index', '--force', '-a']],
+  'commit-amend': [['git', 'commit', '--amend'], ['git', 'commit', '--amend', '-m', 'x']]
 };
 // The literal Portuguese contract of one message per rule, kept as the test contract.
 const why = {
@@ -85,7 +86,8 @@ const why = {
   bisect: 'bisect reset descarta o estado da bisseccao',
   worktree: 'remocao de worktree nao autorizada',
   switch: 'git switch -f descarta alteracoes locais',
-  'checkout-index': 'git checkout-index -f sobrescreve o working tree'
+  'checkout-index': 'git checkout-index -f sobrescreve o working tree',
+  'commit-amend': 'git commit --amend reescreve historico'
 };
 
 test('toda forma destrutiva de git e recusada por padrao, sem executar nada', () => {

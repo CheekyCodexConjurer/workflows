@@ -31,8 +31,10 @@ Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
 
 Regra dura e exclusiva desses dois modos: o principal faz pessoalmente toda
 leitura, pesquisa, analise e revisao, sem subagente nem delegacao a outro
-modelo. Nenhuma outra regra afrouxa isso. Todos os demais modos paralelizam
-normalmente (`delegation.md`). BRAIN detalhado em `brain.md`.
+modelo sob nenhuma circunstancia (inclusive via `workflow`, Agent Teams ou PTC
+`run_code`). Nenhuma outra regra afrouxa isso. Todos os demais modos paralelizam
+por padrao quando nao ha proibicao explicita do usuario na tarefa atual
+(`delegation.md`). BRAIN detalhado em `brain.md`.
 
 ## RESEARCH.DEEP / REVIEW / BUG.INV
 

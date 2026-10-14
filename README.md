@@ -1,19 +1,20 @@
 # workflows
 
 Pacote enxuto de workflows, skills e permissões de comportamento para usar no
-**Codex App**, usando as capacidades nativas que o host expõe. Sem MCP próprio,
-daemon ou bridge; o único servidor MCP envolvido é o do CodeGraph, reaproveitado
-pelo mecanismo oficial do host; CodeGraph-first para exploração estrutural
-([veja abaixo](#codegraph-first)).
+**DeepSeek Harness (DSH)** e no **Codex App**, usando as capacidades nativas que
+cada host expõe. Sem MCP próprio, daemon ou bridge; o único servidor MCP envolvido
+é o do CodeGraph, reaproveitado pelo mecanismo oficial do host (`@deepseek-ai/dsh-mcp-client`
+no DSH); CodeGraph-first para exploração estrutural ([veja abaixo](#codegraph-first)).
 
 Adaptado do repositório `codex-workflows-prompt-pad` (MIT): o que era útil foi
-extraído e reescrito; o acoplamento com a origem foi removido. Este repositório
-funciona sozinho.
+extraído, reescrito e simplificado para operação nativa de alto desempenho.
 
 ## Subagentes
 
 Fora do `BRAIN` (e do `ALINHAMENTO`), delegue e paralelize por padrão, sem
 número fixo de agentes; os dois modos consultivos são estritamente individuais.
+Instruções explícitas do usuário na tarefa atual sempre prevalecem sobre padrões
+genéricos de delegação (nunca ignorar um pedido consciente de não usar subagentes).
 Fonte única: `.agents/skills/workflows/references/delegation.md`; permissões por
 modo em `.agents/skills/workflows/references/modes.md`.
 
@@ -30,8 +31,9 @@ modo em `.agents/skills/workflows/references/modes.md`.
 │   │   └── prompt_attachment.ahk .md local + caminho absoluto no clipboard
 │   └── reload-prompt-pad.ps1     recarrega a instância deste script
 ├── scripts/
-│   ├── install.ps1               migração/sincronização global (idempotente)
-│   ├── sync-delivery.ps1         sincronização única da distribuição validada
+│   ├── install-dsh.ps1           instalação nativa idempotente no DSH (~/.dsh)
+│   ├── install.ps1               migração/sincronização global (Codex App)
+│   ├── sync-delivery.ps1         sincronização única da distribuição validada (DSH + Codex)
 │   ├── install-git-hooks.ps1     instala o hook post-commit do sync
 │   ├── promote-workflows.ps1     promove a distribuição após A/B e gate
 │   ├── check-workflows-promotion.mjs  verificação de promoção (A/B + gate)
@@ -41,12 +43,13 @@ modo em `.agents/skills/workflows/references/modes.md`.
 │       └── Toml.ps1              edição de TOML consciente de sintaxe
 ├── tests/
 │   ├── Common.ps1                helpers de asserção
-│   ├── install.tests.ps1         suíte do instalador (raízes temporárias)
+│   ├── install.tests.ps1         suíte do instalador Codex (raízes temporárias)
+│   ├── dsh-install.tests.ps1     suíte do instalador nativo DSH (raízes temporárias)
 │   ├── ahk-reload.tests.ps1      suíte da recarga do Prompt Pad
 │   ├── prompt-attachment.tests.ps1  suíte do atalho Ctrl+CapsLock+V
 │   ├── contract.tests.ps1        contrato da skill (núcleo, modos, referências)
 │   ├── sync-delivery.tests.ps1   suíte do sync da distribuição e do hook
-│   ├── wf-*.test.mjs             suíte dos controles (ledger, gate, guard, watch, hooks, promoção)
+│   ├── wf-*.test.mjs             suíte dos controles (ledger, gate, guard, watch, hooks, DSH, promoção)
 │   ├── ahk/                      harness determinístico e driver do atalho
 │   ├── fixtures/                 fixtures de instalação
 │   └── evaluation/               casos de avaliação, A/B, mutações e cenários
@@ -80,15 +83,31 @@ ela. Os nomes e a função de cada referência estão listados na árvore acima.
 
 ## Instalação
 
+### DeepSeek Harness (DSH)
+
+Para instalar as skills no DSH e configurar o CodeGraph MCP oficial (`@deepseek-ai/dsh-mcp-client`) e a guarda Cordis (`scripts/dsh-plugin.mjs`):
+
+```powershell
+powershell -NoProfile -File scripts\install-dsh.ps1
+```
+
+O instalador é idempotente, seguro e verificável:
+- Sincroniza as 3 skills (`workflows`, `codegraph`, `evidence-first`) em `~\.agents\skills` e em `~\.dsh\skills` (garantindo que uma versão antiga em `~\.dsh\skills` nunca mascare a nova).
+- Configura o bloco gerenciado em `~\.dsh\AGENTS.md` preservando qualquer texto pessoal fora dos marcadores.
+- Cria e configura o perfil `workflows` em `~\.dsh\profiles\workflows` e integra o MCP do CodeGraph e o plugin de guarda em `~\.dsh\profiles\desktop\cordis.patch.yml`.
+- **Isolamento de credenciais:** nunca lê, copia, modifica ou faz backup de `~\.dsh\.credentials.yaml` ou qualquer arquivo de segredos.
+
+### Codex App
+
 O Codex App usa skills de `.agents/skills/<nome>/SKILL.md` e regras de projeto.
 
-### Neste repositório (já funciona)
+#### Neste repositório (já funciona)
 
 Trabalhando em `E:\Repositories\workflows` ou em subpastas, o Codex App
 descobre `.agents/skills/` e o `AGENTS.md` da raiz automaticamente; não é
 preciso instalar nada.
 
-### Global (migração/sincronização)
+#### Global (migração/sincronização)
 
 ```powershell
 powershell -NoProfile -File scripts\install.ps1
@@ -332,15 +351,16 @@ PowerShell 5.1 e restritas a raízes temporárias (nunca o HOME real):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\install.tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\dsh-install.tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\ahk-reload.tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\prompt-attachment.tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\contract.tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\sync-delivery.tests.ps1
-node --test tests/wf-ledger.test.mjs tests/wf-size.test.mjs tests/wf-gate.test.mjs
+node --test tests/wf-ledger.test.mjs tests/wf-size.test.mjs tests/wf-gate.test.mjs tests/wf-dsh.test.mjs
 ```
 
 Os controles em Node são executados por `node --test tests/wf-*.test.mjs`
-(`ledger`, tamanho, `gate`, `guard`, `watch`, `handoff`, `hooks`, projeto,
+(`ledger`, tamanho, `gate`, `guard`, `watch`, `handoff`, `hooks`, `dsh`, projeto,
 promoção e A/B); `tests/evaluation/` reúne cenários, mutações e o comparador.
 
 `install.tests.ps1` cobre instalação nova sem `AGENTS.md`, idempotência,
@@ -492,16 +512,13 @@ como prova):
   `-DryRun`, falha por alvo e o hook em segundo plano); o HOME real fica
   intocado.
 
-Avaliação de comportamento: os casos estão versionados em
-`tests/evaluation/modes-evaluation.md` (v1.9.0, a rodada da revisão integrada;
-os casos anteriores seguem no arquivo — B14–B19 da validação/revisão, B20–B24 da
-execução por resultado e dependências e N1–N19 do BRAIN). As sessões reais desta rodada
-estão listadas no fechamento daquele arquivo e nas evidências acima; o
-protocolo de comparação antigo x novo não foi
-executado e o host expõe tokens por sessão mas não custo, então não há ganho medido
-— apenas o protocolo reproduzível registrado no arquivo. A permanência do BRAIN é
-comportamento, não bloqueio técnico: nenhuma regra de texto garante a retomada
-depois que o host perde o contexto.
+Avaliação de comportamento e benchmarks: os casos e resultados estão versionados em
+`tests/evaluation/modes-evaluation.md` (v2.0.0, incluindo a bateria dos 3 perfis de
+execução, as 6 comparações controladas — sequencial vs. paralelo, subagente novo vs.
+reutilizado, revisão única vs. paralela por superfície, CodeGraph vs. descoberta textual,
+ferramentas nativas vs. PTC e antes vs. depois da simplificação — e a telemetria
+observacional das 18 sessões reais do DeepSeek Harness). A permanência do BRAIN é
+garantida tanto pelo contrato quanto pelo plugin Cordis (`scripts/dsh-plugin.mjs`).
 
 ## Limitações
 

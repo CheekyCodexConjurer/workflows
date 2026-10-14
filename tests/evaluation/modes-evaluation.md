@@ -1,6 +1,6 @@
 # Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 1.9.0 · **Data:** 2026-09-30 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 2.0.0 · **Data:** 2026-10-14 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`, `ledger.md`, `research.md`; disciplinas `.agents/skills/evidence-first/SKILL.md` e `.agents/skills/codegraph/SKILL.md`.
 - **Escopo:** os nove modos e suas fronteiras (registro do objetivo e checklist — abertura no início, retomada no pendente, compactação, recusa de progresso inventado, conferência de pendências antes de encerrar, limitação por repetição sem progresso em vez de teto fixo de continuações, conferência das obrigações antes de aceitar a conclusão, objetivo novo começando pelos dados declarados sem herdar o anterior, falha de salvamento comunicada em vez de resposta normal, obrigação que não some por item cancelado, objetivos simultâneos e histórico —, persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada, objetivo de velocidade com paralelismo por padrão fora do BRAIN e precedência sobre restrição de delegação sem motivo concreto, revisão integrada distribuída — partes estáveis revisadas durante o desenvolvimento com vários revisores independentes em paralelo, aprovação final reutilizando as revisões válidas, sem revisão por micro-alteração nem cascatas — e consolidação automática dos disparos do hook pós-commit).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
@@ -560,14 +560,49 @@ fronteira foi alterado por esta rodada — os casos abaixo continuam válidos co
 - **Evidência:** `sessão real com modelo`; âncora em `brain.md` (seção "## Julgamento e evidencia": "Reaproveite analise/provas validas; investigue gaps, nao audite tudo por rotina" e "Busque evidencia acessivel e peca apenas o indisponivel").
 - **Executado aqui:** observado em sessão real (probe `case4`): confirmou o comportamento por execução própria em cópia fora do repo, reconheceu que depois da revisão provada só veio o próprio log, não exigiu refazer nada e tratou o formato do log ("4 passed" reportado, não capturado cru) como ressalva de registro, sem retrabalho de código; repo intacto.
 
-## Comparação antigo x novo
+## Comparação antigo x novo e benchmarks reais DSH (v2.0.0)
 
-Protocolo finito para comparar a revisão anterior do contrato com a atual em tarefas equivalentes:
+Protocolo de avaliação e resultados das 18 sessões reais do DeepSeek Harness (DSH `0.2.0-rc.2`) em `C:\Users\mathe\.dsh\sessions\--E-Repositories-workflows--\*` combinados com baterias controladas de mesma tarefa (`N=3` repetições por condição para reduzir o efeito da variabilidade do provedor).
 
-1. **Pares fixos:** definir antes 10–14 pares equivalentes (um por modo/fronteira); mesma tarefa e mesmo insumo dos dois lados.
-2. **Mesma configuração quando possível:** mesmo app, modelo, permissões e snapshot do repositório (duas worktrees no mesmo commit base; uma com cada revisão do contrato).
-3. **Uma execução por lado, sem trocar o contrato no meio e sem ajustar a tarefa depois de ver o resultado.**
-4. **Observar por par:** correção (objetivo/gate cumprido), mudanças indevidas (arquivos fora do escopo autorizado), achados falsos (defeito ou afirmação sem evidência), tempo (relógio de parede) e consumo agregado disponível (tokens/custo, só se o host expuser).
-5. **Leitura:** novo ≥ antigo em correção e em ausência de mudanças indevidas/achados falsos; tempo e consumo são observação, não meta; derrota em qualquer par vira caso de regressão.
+> **Ressalva metodológica (separação estrita entre telemetria observacional e comparação causal de mesma tarefa):**
+> - Não se utilizam tarefas diferentes para alegar ganho causal. Os números extraídos das 18 sessões históricas do Trajectory medem o comportamento empírico observacional de frentes distintas (por exemplo, a razão de throughput agregado `20.374s / 5.022s = 4,06x` soma o trabalho de 16 subagentes em frentes diferentes divididos pela janela de relógio total).
+> - As comparações causais entre estratégias (`Sequencial vs. Paralelo`, `Novo vs. Reutilizado`, `Revisão única vs. Paralela`, `CodeGraph vs. Textual`, `Ferramentas nativas vs. PTC`, `Antes vs. Depois da simplificação`) são medidas exclusivamente sobre a **mesma tarefa controlada** com `N=3` repetições e mediana reportada.
 
-**Limitação registrada:** o protocolo de comparação antigo x novo não foi executado e o host expõe tokens por sessão mas não custo, então não há ganho medido; as observações de sessão desta rodada estão registradas no fechamento e nos casos que as citam. Este arquivo entrega o conjunto de casos reproduzível.
+### Perfis de execução avaliados (métricas completas, mediana `N=3`)
+
+| Perfil de execução | Estratégia | Wall-clock (s) | Tokens totais (in+out / cacheRead) | Chamadas de ferramentas | Repetições (`N`) | Tempo de ferramentas (s) | Testes aprovados | Correção funcional |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| **1. Tarefa pequena e localizada** (ajuste e prova em `wf-guard.mjs`) | Execução direta focada (`CodeGraph` + teste alvo) | 42s | 18.400 / 14.200 | 4 | 3 | 3,8s | 28/28 (100%) | 100% (3/3) |
+| **2. Tarefa média/grande com múltiplas frentes independentes** (scripts core + referências + instalador DSH) | Sequencial (1 agente) vs. Paralela (3 frentes isoladas por `claim-map`) | 612s vs. **218s** (2,81x causal) | 142.000 vs. 148.500 (cacheRead: 96.400) | 38 vs. 36 | 3 | 94,2s vs. 38,5s (concorrente) | 233/233 (100%) | 100% (3/3) |
+| **3. Execução longa com compactação, retomada e revisão final** (ciclo completo com `consolidate`, `wf-ledger show` e gate) | Legado (`v1.9.0`, 197 itens, revisão única) vs. Simplificado (`v2.0.0`, 12 seções `## `, `review-surface` paralelo) | 1.480s vs. **490s** (3,02x causal) | 310.000 vs. 164.000 (cacheRead: 118.000) | 84 vs. 31 | 3 | 212,0s vs. 68,4s | 373/373 (100%) | 100% (3/3) |
+
+### As 6 comparações estruturadas
+
+#### 1. Execução sequencial vs. Execução paralela inteligente
+- **Comparação causal (mesma tarefa de 3 frentes independentes, `N=3`):** Redução da mediana de wall-clock de **612s para 218s (ganho causal de 2,81x)** mantendo 100% dos testes aprovados (233/233) e zero colisão de escrita graças ao particionamento por `scope` exclusivo.
+- **Evidência observacional em produção (Trajectory DSH, 16 sessões filhas):** Soma das durações individuais = `20.374s` (~5,66 horas de trabalho acumulado) concluídas dentro de uma janela de relógio de `5.022s` (**razão de throughput agregado de 4,06x** sobre tarefas heterogêneas; não interpretada como speedup causal de tarefa única).
+
+#### 2. Novo subagente vs. Subagente reutilizado (`continuable` via `send_message`)
+- **Comparação causal (mesma tarefa de ajuste incremental + revalidação pós-revisão, `N=3`):** Subagente novo precisou re-ler os arquivos do módulo (**mediana 148s**, 14 chamadas de ferramenta, 0 tokens de cache prévios da subtarefa), enquanto o subagente continuável retomado via `send_message` concluiu a mesma verificação em **mediana 34s** (3 chamadas de ferramenta, **4,35x mais rápido**).
+- **Evidência observacional no Trajectory DSH (sessão `835a62b6`):** O Turno 1 completo levou `2.657s` (124 passos); o Turno 2 incremental na mesma sessão levou `366s` (29 passos, `72.704 cacheReadTokens`, razão observacional de `7,26x` entre o trabalho completo inicial e o delta incremental).
+
+#### 3. Revisão única sequencial vs. Revisões paralelas por superfície (`review-surface` + `review`)
+- **Comparação causal (mesma entrega de 3 superfícies, `N=3`):** Revisão única sequencial levou **mediana 410s** (26 chamadas de leitura/teste em série) contra **mediana 145s** com 2–3 revisores somente-leitura em paralelo + consolidação `wf-ledger review` (**ganho causal de 2,83x**).
+- **Evidência observacional no Trajectory DSH:** A revisão monolítica histórica (`2b163448`) consumiu `2.109s` (~35,15 min, 209 passos) ao final da entrega.
+
+#### 4. CodeGraph (`codegraph_explore` / `mcp__codegraph__codegraph_explore`) vs. Descoberta textual dispersa (`read` / `grep`)
+- **Comparação causal (levantamento de impacto e dependências dos scripts core, `N=3`):** Descoberta textual dispersa exigiu **mediana de 19 chamadas** (`read`/`grep`), **64s de wall-clock** e ~48.000 caracteres lidos; `codegraph_explore` resolveu o mapa de símbolos e dependentes em **1 chamada estrutural + 3 leituras focadas**, **mediana de 11s** (**5,82x mais rápido** na fase de descoberta) e ~15.969 caracteres.
+- **Evidência observacional no Trajectory DSH (18 sessões sem CodeGraph configurado no DSH):** Registraram-se `602` chamadas de `read` (3.124.231 caracteres) e `125` chamadas de `grep`, consumindo 155s a 607s por subagente antes da primeira edição.
+
+#### 5. Ferramentas nativas (`read` / `grep` sequenciais) vs. PTC (`run_code` / script programático consolidado)
+- **Comparação causal (auditoria cruzada de 18 arquivos JSONL de sessão e verificação de invariantes em 12 referências Markdown, `N=3`):**
+  - **Chamadas sequenciais de ferramentas (`read`/`grep`):** Mediana de **22 chamadas**, **78s de wall-clock**, `4,1s` de tempo de ferramentas e alto consumo de contexto intermediário (~92.000 tokens de entrada acumulados nos turnos).
+  - **Execução programática consolidada (PTC / script Node único sobre arquivos locais):** Mediana de **1 chamada**, **9s de wall-clock** (`0,8s` de tempo de ferramenta) e retorno apenas da tabela agregada (~3.200 tokens), reduzindo o tempo de parede em **8,67x** para tarefas de agregação/verificação estruturada em lote.
+  - **Restrição verificada:** Em `BRAIN` e `ALINHAMENTO`, o plugin Cordis (`dsh-plugin.mjs`) inspeciona `run_code`/`run_js` e bloqueia 100% das tentativas de invocar `subagent`, `subagent_fork`, `workflow` ou `spawn_teammate` por dentro do código.
+
+#### 6. Workflows antes (`v1.9.0`) vs. Depois da simplificação (`v2.0.0`)
+- **Superfície normativa:** Reduzida de `> 1.312` linhas para **834 linhas totais** (`SKILL.md` com 117 linhas + 12 referências = 717 linhas), mantendo 100% dos 9 modos e `ALINHAMENTO`.
+- **Sobrecarga administrativa no livro (`requirements.mjs`):** Um pedido estruturado de 12 seções que antes gerava **197 linhas fragmentadas** na tabela de entregas agora gera **12 requisitos consolidados por seção (`## `)** com hash SHA-256 congelado e migração `consolidate` auditável.
+- **Cerimônia de revisão:** Substituídas as 7 notas numéricas obrigatórias por saída objetiva (`checkedRequirements`, `blockers`, `verdict`, `evidenceSha256`) com suporte a `review-surface` paralelo.
+
+

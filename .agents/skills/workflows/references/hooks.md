@@ -1,50 +1,56 @@
-# Hooks: fonte oficial e ligacao opcional (Codex App)
+# Isolamento, plugins e hooks (DeepSeek Harness e Codex App)
 
-Conferido em 2026-10-14. O Codex documenta hooks; configuracao aceita na
-documentacao nao prova que sua versao/sessao local carregou e bloqueou.
-Nao instale automaticamente nem ignore consentimento. Exemplos exigem Node
-existente; caminhos absolutos, livro da **tarefa/sessao**, nunca livro global
-de outro objetivo. Troque SKILLDIR, LIVRO e TABELA pelos paths reais.
-Antes de confiar, tente comando sintetico proibido e confira que nao executou.
+Conferido em 2026-10-14. Distinga sempre **isolamento real do host/sistema
+operacional** (sandbox `workspace-write`/`read-only`, presets de permissao e
+`toolFilter` por agente) da **analise textual de linha de comando**
+(`wf-guard.mjs`). Exemplos usam Node existente e caminhos absolutos do livro da
+**tarefa/sessao** (troque `SKILLDIR`, `LIVRO` e `TABELA` pelos paths reais).
 
-## Codex
+## DeepSeek Harness (DSH)
+
+No DSH, combine as tres camadas nativas com o plugin Cordis minimo do repositorio:
+
+1. **Sandbox nativo e presets de permissao**: `workspace-write` para execucao
+   autorizada e `read-only` (ou `toolFilter` somente-leitura) para `BRAIN`,
+   `ALINHAMENTO`, `REVIEW`, `RESEARCH.DEEP`, `BUG.INV` e subagentes revisores.
+2. **Plugin Cordis minimo (`scripts/dsh-plugin.mjs`)**: integra-se aos eventos
+   nativos `agent/pre-step`, `tools/pre-execute` e `ctx.tools.guard` do DSH para:
+   - Injetar contexto compacto do livro ativo na sessao (`agent/pre-step`).
+   - Bloquear ferramentas de subagentes (`subagent`, `subagent_fork`,
+     `send_message`, `workflow`, `spawn_teammate`, `run_code`) quando o modo
+     ativo for `BRAIN` ou `ALINHAMENTO`.
+   - Bloquear mutacoes (`edit`, `write`, `str_replace_editor`) em modos
+     `no-write`, em arquivos fora do `scope` do livro ou em `protectedPaths`.
+   - Exigir que comandos de terminal (`bash`, `pwsh`) passem pelas verificacoes
+     de `wf-guard.mjs` e que `git commit` so ocorra com `wf-gate` aprovado.
+
+## Codex App
 
 [Fonte oficial](https://learn.chatgpt.com/docs/hooks): `hooks.json` junto da
-camada ativa (projeto ou usuario, `~/.codex/hooks.json`), ou as mesmas tabelas
-**inline** `[hooks]` em `config.toml` daquela camada; todos os arquivos/camadas
-que casam rodam. `description` e metadado opcional irmao de `hooks`, nao muda o
-que roda. Eventos SessionStart/PostCompact/PreToolUse. Stdin comum traz
-`session_id`, `transcript_path`, `cwd`, `hook_event_name` e `model`; `tool_name`
-e `tool_input` sao **especificos do evento** (PreToolUse/PostToolUse/
-PermissionRequest), nao do payload comum. `deny` em `hookSpecificOutput`.
-`timeout` em segundos (padrao 600, exceto SessionEnd/Interrupt: 1s, max 3).
-Hooks nao gerenciados precisam ser revisados/confiados em `/hooks`; nao use
-bypass dessa confianca. Prefira uma representacao por camada. Mescle no arquivo
-existente, nao sobrescreva configuracao pessoal:
+camada ativa (projeto ou `~/.codex/hooks.json`), ou inline `[hooks]` em
+`config.toml`. Eventos `SessionStart`/`PostCompact`/`PreToolUse`. `tool_name` e
+`tool_input` sao especificos do evento `PreToolUse`; `deny` vai em
+`hookSpecificOutput`. Mescle sem sobrescrever configuracao pessoal:
 
 ```json
 {"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node SKILLDIR/scripts/wf-hook.mjs --host codex --event resume --ledger LIVRO","timeout":10}]}],"PreToolUse":[{"matcher":"Bash|apply_patch|Edit|Write","hooks":[{"type":"command","command":"node SKILLDIR/scripts/wf-hook.mjs --host codex --event guard --ledger LIVRO --table TABELA","timeout":10}]}],"PostCompact":[{"hooks":[{"type":"command","command":"node SKILLDIR/scripts/wf-hook.mjs --host codex --event handoff --ledger LIVRO --compacted","timeout":10}]}]}}
 ```
 
-`--host` aceita somente `codex`; qualquer outro valor e recusado, para que
-nenhum host removido possa dirigir o guard por engano.
+No adaptador CLI `wf-hook.mjs`, `--host` aceita somente `codex` (o DSH usa
+diretamente `scripts/dsh-plugin.mjs` via Cordis).
 
-## Mecanismos e limites
+## Mecanismos e limites (`wf-guard.mjs` vs Sandbox do Host)
 
-Guard do hook exige terminal via `node SKILLDIR/scripts/wf-watch.mjs --ledger
-LIVRO --timeout SEG --command-json '["executavel","argumento"]'`. Confere prazo,
-watcher daquele pacote, mesmo livro e operacao; git commit passa tambem por gate.
-Em perfil de revisor acrescente `--role reviewer`: nenhuma execucao/escrita
-casada pelo hook e liberada; mantenha somente ferramentas de leitura no host.
-Book/resume nunca inventam autorizacao. Codex PostCompact gera handoff; sem hook
-carregado, conte compactacoes observadas manualmente e execute handoff por etapa.
+`wf-guard.mjs` e o hook de comando exigem terminal via `wf-watch.mjs --ledger
+LIVRO --timeout SEG --command-json '[...]'`, recusando `rm`/remocao fora do
+scratch, escrita redirecionada fora do escopo, links (`ln`, `mklink`, `New-Item
+-ItemType SymbolicLink/Junction`) para pastas do repo e `git commit` sem gate.
+Em perfil de revisor acrescente `--role reviewer`.
 
-Isso e um controle de comandos conhecidos, **nao sandbox contra codigo arbitrario**.
-Interpretadores/scripts, ferramentas nao cobertas, shell interativo/write_stdin,
-TOCTOU e integracoes remotas exigem isolamento/permissoes do host. O gate verifica
-hashes e execucoes, nao prova que uma assercao e semanticamente suficiente ou que
-um nome de revisor e autentico. O revisor independente confere esses limites.
-Sem hooks carregados/confiados ou sem capacidade compativel: show ao retomar,
-guard antes de comandos, watch com prazo, handoff por etapa e gate antes do commit
-sao **passos obrigatorios**, nunca alegue que enforcement automatico esta ativo.
-No-write/BRAIN nao ativam hooks que criam livro/handoff ou rodam comandos mutantes.
+**Limite fundamental**: `wf-guard.mjs` analisa apenas o texto dos argumentos do
+comando; **nao e um sandbox de sistema operacional contra codigo arbitrario**
+(scripts, interpretadores, `node -e`, `python -c`, TOCTOU ou processos filhos).
+Protecao real contra codigo arbitrario depende do sandbox nativo do host (como o
+sandbox de processo/filesystem do DSH ou do Codex). Sem plugin/hooks ativos,
+`show`, `guard`, `watch`, `handoff` e `gate` continuam passos obrigatorios;
+nunca alegue enforcement automatico sem verifica-lo.

@@ -155,24 +155,26 @@ test('A5: verbo imperativo e diagnostico nao autorizam implementacao', () => {
   assert.match(modes, /nem converter investigacao em implementacao/i, 'modes.md: investigacao nao vira implementacao');
 });
 
-// Scope change (REQ-181..190): Hermes Agent and Google Antigravity integrations were removed;
-// only Codex App remains. Delegation must therefore be host-neutral in the shared references,
-// with the Codex path still spelled out. `.agents/skills/workflows/references/**` and `SKILL.md`
-// are the shared contract for every host, so a removed host name there is a stale claim.
-test('A6: delegacao nos references e neutra de host, com o caminho Codex presente', () => {
+// Scope change (REQ-181..190 + DSH integration): Hermes Agent and Google Antigravity integrations
+// were removed; DeepSeek Harness (DSH) and Codex App are the supported hosts. `.agents/skills/workflows/**`
+// must never cite a removed host name.
+test('A6: delegacao e hooks documentam DeepSeek Harness (DSH) e Codex App, sem hosts removidos', () => {
   const removedHosts = /Hermes|Antigravity|antigravity|hermes|delegate_task|invoke_subagent|manage_subagents/;
   const shared = contractFiles(contractRoot).filter(rel => rel.startsWith('.agents/skills/workflows/'));
   const stale = shared.filter(rel => removedHosts.test(text(rel)));
   assert.deepEqual(stale, [], `references/ + SKILL.md nao podem citar host removido: ${stale.join(', ')}`);
 
   const delegation = text('.agents/skills/workflows/references/delegation.md');
+  assert.match(delegation, /DeepSeek Harness/, 'delegation.md deve documentar o DeepSeek Harness (DSH)');
   assert.match(delegation, /Codex/, 'delegation.md deve manter o caminho de delegacao do Codex');
-  assert.match(delegation, /ferramentas de subagentes do host/, 'delegacao e capacidade nativa do host, sem protocolo por host');
-  assert.match(delegation, /individua/i, 'a regra dura de BRAIN/ALINHAMENTO sobrevive a remocao dos hosts');
+  assert.match(delegation, /ferramentas de subagentes do host/, 'delegacao e capacidade nativa do host');
+  assert.match(delegation, /individua/i, 'a regra dura de BRAIN/ALINHAMENTO sobrevive');
 
   const hooks = text('.agents/skills/workflows/references/hooks.md');
-  assert.match(hooks, /Codex App/, 'hooks.md deve ser explicitamente do Codex App');
-  assert.match(hooks, /--host`? aceita somente `codex`/i, 'hooks.md deve declarar que so codex e aceito');
+  assert.match(hooks, /DeepSeek Harness \(DSH\)/, 'hooks.md deve documentar o DeepSeek Harness (DSH)');
+  assert.match(hooks, /scripts\/dsh-plugin\.mjs/, 'hooks.md deve referenciar o plugin Cordis do DSH');
+  assert.match(hooks, /Codex App/, 'hooks.md deve documentar o Codex App');
+  assert.match(hooks, /--host`? aceita somente `codex`/i, 'hooks.md deve declarar que wf-hook.mjs aceita somente codex');
 });
 
 // REQ-191: reuse of an already-completed continuable subagent is preferred over opening a new
@@ -199,6 +201,26 @@ test('A7: reuso de subagente continuavel e preferido, sem sacrificar paralelismo
   const sources = contractFiles(contractRoot).filter(rel => /continu[aá]vel ja conclu[ií]do/i.test(text(rel)));
   assert.deepEqual(sources, ['.agents/skills/workflows/references/delegation.md'],
     `a regra de reuso deve ter fonte detalhada unica; encontrada em: ${sources.join(', ')}`);
+});
+
+test('A8: instrucoes explicitas do usuario prevalecem sobre delegacao padrao ([P0-F]) e revisao final e paralela/objetiva', () => {
+  const noBoilerplateOverride = /boilerplate obsoleto/i;
+  for (const rel of [
+    '.agents/skills/workflows/SKILL.md',
+    '.agents/skills/workflows/references/delegation.md',
+    '.agents/skills/workflows/references/review.md',
+    'AGENTS.md',
+  ]) {
+    assert.doesNotMatch(text(rel), noBoilerplateOverride, `${rel} nao pode descartar instrucao do usuario como boilerplate obsoleto`);
+    assert.match(text(rel), /Instrucoes explicitas\s+do usuario na tarefa atual sempre prevalecem/i,
+      `${rel} deve declarar que instrucoes explicitas do usuario prevalecem`);
+  }
+
+  const review = text('.agents/skills/workflows/references/review.md');
+  assert.match(review, /Revisao Final Paralela e Inteligente/i, 'review.md deve definir a Revisao Final Paralela e Inteligente');
+  assert.match(review, /review-surface/, 'review.md deve documentar review-surface por superficie estavel');
+  assert.match(review, /saida objetiva/i, 'review.md deve definir a saida objetiva da revisao');
+  assert.match(review, /sem cerimonia obrigatoria de sete\s+notas numericas/i, 'review.md deve remover a cerimonia obrigatoria de 7 notas');
 });
 
 // ---------------------------------------------------------------- layer B: real scripts
@@ -276,17 +298,24 @@ test('B8a: gate recusa arquivo de outra tarefa e o livro recusa escopo invalido'
     /Excecao de tamanho ja registrada: work\.txt/);
 });
 
-// A delivery that cites a file outside the book scope cannot be honoured: the gate resolves
-// every delivered path through `scopePath` and refuses the escaping one.
-test('B8b: entrega citando arquivo fora do escopo do livro e recusada no gate', () => {
+// A delivery that cites a file outside the book scope cannot be honoured: both `deliver` and
+// `gate` refuse paths outside `book.scope`.
+test('B8b: entrega citando arquivo fora do escopo do livro e recusada no deliver e no gate', () => {
   const f = init(fixture());
   ok(git(f, 'init'));
   ok(git(f, 'add', '--', 'work.txt'));
   ok(watch(f, assertion(f), ['--test', 'result']));
   const delivery = read(f.file).deliveries[0].id;
-  ok(call('ledger', 'deliver', '--file', f.file, '--item', delivery, '--status', 'complete',
-    '--where', JSON.stringify(['../escape.txt']), '--tests', JSON.stringify(['result'])));
-  assert.deepEqual(read(f.file).deliveries[0].where, ['../escape.txt'], 'deliver grava o caminho como declarado');
+  refused(call('ledger', 'deliver', '--file', f.file, '--item', delivery, '--status', 'complete',
+    '--where', JSON.stringify(['../escape.txt']), '--tests', JSON.stringify(['result'])),
+    /Fora da tarefa: \.\.\/escape\.txt/);
+
+  // Even if forged on disk, gate still refuses the escaping path.
+  const book = read(f.file);
+  book.deliveries[0].status = 'complete';
+  book.deliveries[0].where = ['../escape.txt'];
+  book.deliveries[0].tests = ['result'];
+  write(f.file, book);
 
   const prepared = { ...f, table: path.join(f.root, 'table.md'), review: path.join(f.root, 'review.json') };
   approve(prepared);

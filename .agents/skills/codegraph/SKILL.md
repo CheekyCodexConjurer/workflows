@@ -1,14 +1,17 @@
 ---
 name: codegraph
-description: Use CodeGraph-first for structural work — architecture, modules, symbols, call paths, dependencies, file discovery, and change impact — with `codegraph_explore`, and prepare it automatically (pre-authorized) when the tool or the project index is missing. Falls back cleanly to built-in tools when unavailable.
+description: Use CodeGraph-first for structural work — architecture, modules, symbols, call paths, dependencies, file discovery, and change impact — with `codegraph_explore` (or `mcp__codegraph__codegraph_explore` in DeepSeek Harness via `@deepseek-ai/dsh-mcp-client`), and prepare it automatically (pre-authorized) when the tool or the project index is missing. Falls back cleanly to built-in tools when unavailable.
 license: MIT
 ---
 
 # CodeGraph
 
 CodeGraph-first structural map for code work: a local `.codegraph/` SQLite graph
-served by an external MCP server. Use it as the first option to obtain
-structural context and save tokens, context, broad reads, and grep/read cycles.
+served by an external MCP server (in DeepSeek Harness via the official
+`@deepseek-ai/dsh-mcp-client` with `serverName: codegraph`, exposing
+`mcp__codegraph__codegraph_explore`; or `codegraph_explore` in hosts that keep
+unprefixed tool names). Use it as the first option to obtain structural context
+and save tokens, context, broad reads, and grep/read cycles.
 
 Preparing and maintaining CodeGraph is pre-authorized auxiliary infrastructure,
 not a product edit. It is allowed even in `ALINHAMENTO` and no-write modes,
@@ -17,9 +20,9 @@ including the consultative `BRAIN`, and never widens a mode's permission.
 ## Use it first
 
 When CodeGraph is healthy and applicable, consult it before broad structural
-exploration, prefer `codegraph_explore` as the general first option, and use the
-returned context instead of immediately repeating the same discovery with `rg`,
-globs, or manual reads out of habit.
+exploration, prefer `codegraph_explore` / `mcp__codegraph__codegraph_explore` as
+the general first option, and use the returned context instead of immediately
+repeating the same discovery with `rg`, globs, or manual reads out of habit.
 
 Use it for: architecture, modules, symbols, callers and callees, call paths,
 component flows, dependencies, locating an implementation, change impact, blast

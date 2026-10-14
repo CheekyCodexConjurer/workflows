@@ -86,14 +86,15 @@ export function check(options) {
       // A declared path may be a glob (e.g. `tests/*.test.mjs`): resolve it against the scope so the
       // files it really observes are compared, instead of silently matching no snapshot entry.
       const watched = new Set();
+      const candidates = new Set([...Object.keys(current), ...Object.keys(green.snapshot || {})]);
       for (const entry of observed) {
         if (!entry.includes('*')) { watched.add(entry); continue; }
-        for (const relative of Object.keys(current)) if (matches(relative, [entry])) watched.add(relative);
+        for (const relative of candidates) if (matches(relative, [entry])) watched.add(relative);
       }
       for (const relative of watched) {
         const file = scopePath(book, relative);
         const now = fs.existsSync(file) ? digest(fs.readFileSync(file)) : '<deleted>';
-        if (green.snapshot?.[relative] !== undefined && green.snapshot[relative] !== now) fail(`Teste ${id} ficou antigo: conteudo/configuracao mudou`);
+        if (!green.snapshot || !(relative in green.snapshot) || green.snapshot[relative] !== now) fail(`Teste ${id} ficou antigo: conteudo/configuracao mudou`);
       }
     } else if (!same(green.snapshot, current)) fail(`Teste ${id} ficou antigo: conteudo/configuracao mudou`);
     for (const kind of ['stdout', 'stderr']) {
@@ -102,9 +103,14 @@ export function check(options) {
     const declared = config.tests[id];
     if (declared && (!same(green.argv, declared.command) || path.resolve(green.cwd) !== path.resolve(book.repo))) fail(`Teste ${id} nao usou comando configurado`);
     if (book.newTests?.includes(id)) {
-      const red = book.runs.find(r => r.id === id && r.phase === 'red' && r.exitCode !== 0 && !r.timedOut && r.exitCode !== 125 && r.startedAt < green.startedAt);
+      const red = book.runs.find(r => r.id === id && r.phase === 'red' && r.exitCode !== 0 && !r.timedOut && r.exitCode !== 125 && r.exitCode !== 124 && !r.executorError && r.startedAt < green.startedAt);
       if (!red || !same(red.argv, green.argv)) fail(`Teste novo ${id} sem RED anterior do mesmo teste (codigo antigo/mutacao)`);
       for (const kind of ['stdout', 'stderr']) if (digest(fs.readFileSync(red[kind])) !== red[`${kind}Sha256`]) fail(`RED de ${id} adulterado`);
+      const redText = `${fs.readFileSync(red.stdout, 'utf8')}\n${fs.readFileSync(red.stderr, 'utf8')}`;
+      if (/\b(Cannot find module|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|SyntaxError|ReferenceError|ENOENT|command not found|is not recognized|CommandNotFoundException|Falha de inicializacao do executor|Windows Job falhou)\b/i.test(redText)
+          && !/AssertionError|ERR_ASSERTION|\bnot ok\b|\bfail\b/i.test(redText)) {
+        fail(`Teste novo ${id} sem RED valido: falha de infraestrutura/inicializacao nao comprova regressao`);
+      }
     }
     return green;
   };
@@ -115,7 +121,7 @@ export function check(options) {
     const run = book.runs.findLast(r => r.id === surface.test && r.phase === 'green');
     if (run.kind !== 'live') fail(`Superficie ao vivo ${surface.id} sem prova em execucao real; simulado nao basta`);
   }
-  if (config.mutation) {
+  if (config.mutation && diff.trim()) {
     const run = checkTest('mutation') || book.runs.findLast(r => r.id === 'mutation' && r.phase === 'green');
     if (run.kind !== 'mutation' || run.diffSha256 !== digest(diff) || digest(fs.readFileSync(run.diffFile)) !== run.diffSha256
         || !same(run.argv, config.mutation.command.map(v => v.replaceAll('{diff}', run.diffFile)))) fail('Mutacao nao cobre as linhas alteradas atuais');
@@ -124,6 +130,7 @@ export function check(options) {
     const later = delivery.phase === 'post-commit' && book.review?.pendingAfterCommit?.includes(delivery.id);
     if (delivery.status !== 'complete' && !later) fail(`Entrega ${delivery.id} ${delivery.status}: nao pode fechar`);
     if (!delivery.where.length || !delivery.tests.length) fail(`Entrega ${delivery.id} sem local/prova`);
+    for (const w of delivery.where) if (!book.scope.includes(String(w).replaceAll('\\', '/'))) fail(`Fora da tarefa: ${w}`);
     delivery.tests.forEach(checkTest);
   }
   const review = book.review;
@@ -134,7 +141,7 @@ export function check(options) {
   if (!Array.isArray(review.checkedRequirements) || book.deliveries.some(d => !review.checkedRequirements.includes(d.id))) fail('Revisao nao cobre todas as exigencias originais');
   if (!Array.isArray(review.blockers) || review.blockers.length) fail('Revisao com impeditivos');
   const aspects = ['requirements', 'communication', 'simplicity', 'organization', 'safety', 'tests', 'commits'];
-  if (aspects.some(a => !Number.isInteger(review.scores?.[a]) || review.scores[a] < 1 || review.scores[a] > 5)) fail('Revisao exige sete notas de 1 a 5');
+  if (review.scores !== undefined && aspects.some(a => !Number.isInteger(review.scores?.[a]) || review.scores[a] < 1 || review.scores[a] > 5)) fail('Revisao exige sete notas de 1 a 5');
   for (const control of controls) {
     if (!book.justifications?.[control]?.trim()) fail(`Simplicidade: ${control} sem justificativa explicita`);
     if (!review.checkedControls?.includes(control)) fail(`Revisor nao conferiu controle novo: ${control}`);
@@ -146,7 +153,7 @@ export function check(options) {
     pendingAfterCommit: book.deliveries.filter(d => d.status !== 'complete').map(d => d.id),
     tableSha256: digest(expected), requirementsSha256: book.requirementsSha256, controls,
     testsRequired: [...required.keys()], testsSkipped: skippedTests,
-    mutation: config.mutation ? 'executado' : 'pulado', preflight: Boolean(options.preflight) };
+    mutation: !config.mutation ? 'pulado' : diff.trim() ? 'executado' : 'nao-aplicavel', preflight: Boolean(options.preflight) };
 }
 cli(() => {
   if (!process.argv[1]?.endsWith('wf-gate.mjs')) return;

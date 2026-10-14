@@ -1,40 +1,39 @@
 # Prova curta e verificavel
 
 Antes de mudar, nomeie comportamento esperado, falha e verificacao suficiente.
-**Todo teste novo deve falhar no codigo antigo**: execute RED antes de GREEN,
-ou altere deliberadamente a causa numa copia descartavel e demonstre que o
-teste detecta essa mutacao. Ausencia do script antigo demonstra recurso novo,
-nao a qualidade de todas as recusas: confira tambem casos negativos reais.
-Nunca ajuste a expectativa so para reproduzir a implementacao.
+Selecione os testes por risco, dependencias e caminhos afetados
+(`requiredTests` / `observedPaths`): um teste declarado e exigido quando citado
+por entrega, atingido por arquivo alterado (`paths`), vinculado a
+`liveSurface`, marcado `always: true` ou quando configuracao/dependencia real
+muda; os demais ficam registrados como pulados com motivo. Reaproveite recibos
+de prova enquanto os caminhos observados (`observedPaths`) e a configuracao nao
+mudarem: edicoes em outras areas nao invalidam provas validas.
+
+Exija prova efetiva de resultado e regressao sem impor RED/GREEN ou mutacao
+cerimoniais onde nao se aplicam. Quando um teste novo de regressao exigir RED
+(`newTests: [IDs]` no spec) ou mutacao demonstrada, execute RED antes de GREEN
+com `wf-watch --ledger livro --timeout SEG --test ID --phase red --expect-failure
+--command-json '["executavel","teste"]'`. **Falha de infraestrutura, erro de
+spawn (`exitCode: 125`) ou timeout nunca valem como prova RED.** Depois rode o
+mesmo comando em `green`, sem `--expect-failure`.
 
 Asserte resultado, valores, estado persistido e efeitos; contar chamadas ou
 procurar frases nao prova comportamento. Paridade exercita ao menos resultado
 permitido **e** rejeitado, motivos e estado/lifecycle relevante; duas saidas
-vazias ou bloqueado= bloqueado nao demonstram equivalencia util.
-Confira cedo o caminho completo e as regressoes afetadas. Prova real de
-processo/integracao/concorrencia usa execucao observada, nao somente leitura.
-
-`wf-watch --ledger livro --timeout SEG --test ID --phase red --expect-failure
---command-json '["executavel","teste"]'` guarda falha real, prazo, saidas e hashes.
-Depois rode o mesmo teste em green, sem expect-failure. Use `newTests: [IDs]`
-no spec para exigir RED no gate. RED por timeout nao vale. Guarde a base/mutacao
-usada; comandos, codigo, ambiente e resultados precisam corresponder.
+vazias ou bloqueado=bloqueado nao demonstram equivalencia util.
 
 `wf-ledger table --file livro --output tabela.md` gera:
 
 | Exigencia original | Onde (arquivo/commit) | Teste que prova | Estado |
 |---|---|---|---|
-| cada item literal numerado, sem omissoes | caminho/revisao | ID e evidencia observada | atendido/parcial/nao feito/bloqueado |
+| cada exigencia consolidada congelada, sem omissoes | caminho/revisao | ID e evidencia observada | atendido/parcial/nao feito/bloqueado |
 
 O revisor recebe **pedido original e lista congelada**; compara cada linha,
 nao so diff ou relato. Item sem linha/prova e nao feito; o gate recusa omissao.
-Marque explicitamente parcial/nao feito; nao chame autoinspecao de independente.
-Teste faltante/antigo deixa gate aberto. `wf-gate --ledger livro --table tabela.md`
-confere scope staged, conteudo, tamanho/excecao (`size.md`), todas as entregas e
-testes obrigatorios, RED para
-newTests, hashes e revisao APROVADA. `--preflight` confere antes de stage, mas
-nao autoriza commit e nao enfraquece prova/revisao. Superficies ao vivo em
-`.workflows.json` exigem execucao real, nao so simulado. Se houver ferramenta de
+`wf-gate --ledger livro --table tabela.md` confere scope staged, conteudo,
+tamanho/excecao (`size.md`), entregas, testes obrigatorios (`requiredTests`),
+RED valido para `newTests`, hashes e revisao APROVADA. `--preflight` confere
+antes de stage, mas nao autoriza commit. Superficies ao vivo em
+`.workflows.json` exigem execucao real (`kind: "live"`). Se houver ferramenta de
 mutacao configurada, rode nas linhas alteradas; sem ela, registre **pulado**.
-Recibos vinculam comandos, saidas, diff, configuracao e conteudo. Fechamento
-local: `commit.md`.
+Fechamento local: `commit.md`.

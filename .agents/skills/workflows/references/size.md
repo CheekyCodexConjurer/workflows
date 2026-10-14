@@ -17,13 +17,15 @@ exige ate 300 linhas continua exigindo. Sem ele, valem as faixas de codigo.
 | ate 300 | ideal, nada a exigir |
 | 301-450 | permitido com uma responsabilidade clara; sem justificativa obrigatoria |
 | 451-600 | justificativa arquitetural **e** excecao registrada, conferida pelo revisor |
-| acima de 600 | novo: bloqueado; legado: so com excecao registrada + justificativa |
+| acima de 600 | exige modularizacao por responsabilidade, ou excecao estrutural comprovada (`wf-ledger size-exception`) verificada pelo revisor |
 
-Arquivo **novo** (ausente em `HEAD`) tem bloqueio duro acima de 600: modularize
-por responsabilidade. Arquivo **legado** acima do limite aceita correcao
-localizada, sem refatorar o arquivo inteiro, e nao pode crescer de forma
-injustificada. Nunca crie arquivo artificial so para caber no contador: reduzir
-contador sem melhorar estrutura nao e prova.
+Arquivo **novo** (ausente em `HEAD`) acima de 600 linhas e recusado por padrao,
+mas admite **excecao estrutural comprovada** registrada via `wf-ledger
+size-exception` e verificada pelo revisor independente quando a unidade for
+genuinamente indivisivel e coesa. Arquivo **legado** acima do limite aceita
+correcao localizada (com excecao registrada ou sem crescimento injustificado),
+sem obrigar refatoracao do arquivo inteiro. Nunca crie arquivo artificial so
+para caber no contador: dividir sem melhorar coesao/responsabilidade e achado.
 
 ## Nao-codigo, gerado, fixture e terceiros
 
@@ -37,7 +39,8 @@ injustificado continuam valendo.
 `node wf-ledger.mjs size-exception --file <livro> --path <rel> --reason <texto>`
 
 Grava `sizeExceptions[<rel>] = {reason, date, revision}`; exige arquivo ja no
-escopo e motivo concreto (min. 20 caracteres). Nunca edite o livro a mao. O gate
-aceita `justifications[<rel>]` ou `sizeExceptions[<rel>].reason`; na faixa >= 451
-(ou >= limite declarado) uma das duas e obrigatoria. Excecao nao dispensa teste
-nem revisao independente.
+escopo e justificativa arquitetural concreta (min. 20 caracteres). Nunca edite o
+livro a mao. O gate aceita `justifications[<rel>]` ou
+`sizeExceptions[<rel>].reason` e exige revisao independente da justificativa nas
+faixas `>= 451` (inclusive `> 600` com excecao estrutural) ou acima de
+`maxFileLines`. Excecao nao dispensa teste nem revisao independente.

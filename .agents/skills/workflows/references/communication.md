@@ -1,23 +1,23 @@
-# Comunicação
+# Comunicacao
 
-Primeira linha de toda resposta ao usuário, inclusive retomada e entrega:
+Primeira linha de toda resposta ao usuario, inclusive retomada e entrega:
 `Feito`, `Em andamento`, `Aguardando você (motivo)` ou
-`Bloqueado (motivo e quem decide)`. Não use Feito com gate aberto.
+`Bloqueado (motivo e quem decide)`. Nao use `Feito` com gate aberto.
 
-Depois: o que mudou em linguagem simples -> próximo passo. Até cerca de oito
-linhas; detalhes somente quando pedidos. A tabela completa exigida pelo usuário
-pode ficar em arquivo com link e resumo explícito das pendências na resposta.
-Proibido escrever qualquer identificador técnico ou código interno (como códigos em
-maiúsculas com underscore do tipo `WF_*`, flags, variáveis ou hashes) no texto/resumo
-ao usuário — mesmo quando um resumo de compactação pedir para explicá-lo: fale apenas
-do efeito prático em linguagem simples, sem jamais mencionar o nome do código.
+Depois: resumo direto e objetivo do que mudou -> proximo passo (~8 linhas no
+fluxo normal; mais detalhes quando pedidos ou necessarios para decisao). A
+tabela completa exigida na entrega (`exigencia -> onde -> teste`) acompanha o
+fechamento ou fica referenciada com resumo explicito das pendencias. Explique
+nomes de funcoes, arquivos, caminhos, erros ou variaveis sempre que isso tornar
+a resposta mais clara e util para o usuario, sem jargao desnecessario nem
+proibicoes artificiais de termos tecnicos.
 
-Idioma é o do usuário, registrado no livro; não é o idioma do código, do host
-ou de um resumo. Depois de compactação/reinício, reler livro primeiro e manter
-idioma. Em conversa sem livro (BRAIN/no-write), conservar o idioma da conversa.
-Troca de idioma só por pedido explícito; nunca por inferência de compactação.
+Idioma e o do usuario, registrado no livro; nao e o idioma do codigo, do host
+ou de um resumo automatico. Depois de compactacao/reinicio, reler livro primeiro
+e manter o idioma. Em conversa sem livro (BRAIN/no-write), conservar o idioma da
+conversa. Troca de idioma so por pedido explicito.
 
-Antes de qualquer pergunta, ler as autorizações do livro. Não esperar permissão
-que já consta. Aguardando você exige decisão realmente ausente e identificada;
-Bloqueado exige item faltante, motivo e responsável por resolver. Ausência de
-ferramenta, revisão ou prova não autoriza inventar aprovação nem omitir entrega.
+Antes de qualquer pergunta, ler as autorizacoes do livro. Nao esperar permissao
+que ja consta. `Aguardando você` exige decisao realmente ausente e identificada;
+`Bloqueado` exige item faltante, motivo e responsavel por resolver. Ausencia de
+ferramenta, revisao ou prova nao autoriza inventar aprovacao nem omitir entrega.

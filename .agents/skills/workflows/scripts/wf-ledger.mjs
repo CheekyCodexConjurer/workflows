@@ -3,7 +3,7 @@ import path from 'node:path';
 import { args, need, fail, now, readJson, atomic, ledger, update, table, digest, writeModes, scopePath, snapshot } from './state.mjs';
 import { cli } from './state.mjs';
 import { projectConfig, forBook } from './project-config.mjs';
-import { freeze, addRequest } from './requirements.mjs';
+import { freeze, addRequest, consolidate } from './requirements.mjs';
 
 export function run(options) {
   const command = options._[0];
@@ -48,6 +48,7 @@ export function run(options) {
         if (book.requirements?.length) fail('Exigencias ja congeladas; nunca substituir');
         freeze(book); break;
       }
+      case 'consolidate': consolidate(book); break;
       case 'add-request': {
         const source = need(options, 'source');
         addRequest(book, fs.readFileSync(source, 'utf8'), path.resolve(source)); break;
@@ -111,10 +112,13 @@ export function run(options) {
         if (!delivery) fail('Item nao e uma entrega');
         const status = need(options, 'status');
         if (!['pending', 'partial', 'complete', 'blocked'].includes(status)) fail('Estado invalido');
+        const where = JSON.parse(need(options, 'where'));
+        const tests = JSON.parse(need(options, 'tests'));
+        if (!Array.isArray(where) || !Array.isArray(tests)) fail('Onde/testes precisam ser listas JSON');
+        for (const w of where) if (typeof w !== 'string' || !book.scope.includes(w.replaceAll('\\', '/'))) fail(`Fora da tarefa: ${w}`);
         delivery.status = status;
-        delivery.where = JSON.parse(need(options, 'where'));
-        delivery.tests = JSON.parse(need(options, 'tests'));
-        if (!Array.isArray(delivery.where) || !Array.isArray(delivery.tests)) fail('Onde/testes precisam ser listas JSON');
+        delivery.where = where.map(w => w.replaceAll('\\', '/'));
+        delivery.tests = tests;
         break;
       }
       case 'scope': {
@@ -128,20 +132,41 @@ export function run(options) {
         if (!delivery) fail('Entrega desconhecida');
         delivery.phase = 'post-commit'; break;
       }
-      case 'review': {
+      case 'review-surface': {
         const proof = readJson(need(options, 'evidence'));
         if (!proof.reviewer || proof.reviewer === book.author || !['APROVADA', 'REPROVADA', 'PARCIAL'].includes(proof.verdict)) fail('Revisao independente obrigatoria');
-        if (proof.requestSha256 !== book.requestSha256 || JSON.stringify(proof.snapshot) !== JSON.stringify(snapshot(book))) fail('Revisao de outro pedido ou conteudo');
+        if (proof.requestSha256 !== book.requestSha256 || proof.requirementsSha256 !== book.requirementsSha256) fail('Revisao de outro pedido ou lista congelada');
+        if (!Array.isArray(proof.files) || !proof.files.length || proof.files.some(f => !book.scope.includes(f))) fail('Superficie de revisao exige arquivos do escopo');
+        if (!Array.isArray(proof.checkedRequirements) || !proof.checkedRequirements.length) fail('Superficie de revisao exige checkedRequirements');
+        if (!Array.isArray(proof.blockers) || (proof.verdict === 'APROVADA' && proof.blockers.length)) fail('Revisao com impeditivos');
+        const current = snapshot(book);
+        for (const f of proof.files) if (!proof.snapshot || proof.snapshot[f] !== current[f]) fail(`Superficie desatualizada: ${f}`);
+        const surfaceId = proof.surfaceId || [...proof.files].sort().join(',');
+        const entry = { ...proof, surfaceId, date: now(), evidence: path.resolve(options.evidence), evidenceSha256: digest(fs.readFileSync(options.evidence)) };
+        book.surfaceReviews = (book.surfaceReviews || []).filter(s => s.surfaceId !== surfaceId);
+        book.surfaceReviews.push(entry);
+        break;
+      }
+      case 'review': {
+        const proof = readJson(need(options, 'evidence')), current = snapshot(book);
+        if (!proof.reviewer || proof.reviewer === book.author || !['APROVADA', 'REPROVADA', 'PARCIAL'].includes(proof.verdict)) fail('Revisao independente obrigatoria');
+        if (proof.requestSha256 !== book.requestSha256 || JSON.stringify(proof.snapshot) !== JSON.stringify(current)) fail('Revisao de outro pedido ou conteudo');
         if (proof.requirementsSha256 !== book.requirementsSha256) fail('Revisor nao recebeu esta lista congelada');
         if (!Array.isArray(proof.blockers) || (proof.verdict === 'APROVADA' && proof.blockers.length)) fail('Revisao com impeditivos');
         const aspects = ['requirements', 'communication', 'simplicity', 'organization', 'safety', 'tests', 'commits'];
-        if (aspects.some(a => !Number.isInteger(proof.scores?.[a]) || proof.scores[a] < 1 || proof.scores[a] > 5)) fail('Revisao exige sete notas inteiras de 1 a 5');
-        const entry = { ...proof, date: now(), evidence: path.resolve(options.evidence), evidenceSha256: digest(fs.readFileSync(options.evidence)) };
+        if (proof.scores !== undefined && aspects.some(a => !Number.isInteger(proof.scores?.[a]) || proof.scores[a] < 1 || proof.scores[a] > 5)) fail('Revisao exige sete notas inteiras de 1 a 5');
+        const active = proof.consolidateSurfaces ? (book.surfaceReviews || []).filter(s =>
+          s.verdict === 'APROVADA' && s.requestSha256 === book.requestSha256 && s.requirementsSha256 === book.requirementsSha256
+          && s.files.every(f => s.snapshot?.[f] === current[f])) : [];
+        const checkedRequirements = proof.consolidateSurfaces
+          ? [...new Set([...(proof.checkedRequirements || []), ...active.flatMap(s => s.checkedRequirements)])]
+          : proof.checkedRequirements;
+        const entry = { ...proof, checkedRequirements, date: now(), evidence: path.resolve(options.evidence), evidenceSha256: digest(fs.readFileSync(options.evidence)) };
         book.reviewHistory ||= []; book.reviewHistory.push(entry);
         book.review = proof.verdict === 'APROVADA' ? entry : null;
         break;
       }
-      default: fail('Use init/show/freeze/add-request/authorize/decide/supersede/block/deliver/scope/next/table/review/post-commit/justify/size-exception');
+      default: fail('Use init/show/freeze/consolidate/add-request/authorize/decide/supersede/block/deliver/scope/next/table/review-surface/review/post-commit/justify/size-exception');
     }
   });
 }

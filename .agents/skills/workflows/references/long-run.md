@@ -1,11 +1,14 @@
-# Sessoes curtas e overnight
+# Sessoes adaptativas, checkpoints e overnight
 
-Proposta conservadora: **N = 3 compactacoes por sessao**, ajustavel somente com
-evidencia de uso; nao e um limite de tamanho de tarefa. Uma etapa e um resultado
-util demonstrado, nao cada chamada de ferramenta. Ao concluir etapa, ou atingir
-N, gere passagem e recomende abrir sessao nova. A recomendacao nao encerra
-sozinha trabalho autorizado nem simula que outra sessao foi aberta.
-Responder sempre no idioma do usuario; conserve o idioma registrado no livro.
+Compactacao, checkpoints e retomada sao adaptativos. **N = 3 compactacoes por
+sessao** e um ponto de checkpoint recomendavel, nao um limite rigido de tarefa.
+Uma etapa e um resultado util demonstrado, nao cada chamada de ferramenta. Ao
+concluir etapa ou atingir `N = 3` compactacoes, gere passagem (`wf-handoff`) e
+recomende abrir sessao nova se o contexto estiver degradado — mas **nunca
+encerre automaticamente agentes ativos nem interrompa trabalho util em andamento
+apenas porque um contador atingiu um limite**. Enquanto houver trabalho
+autorizado e frentes produtivas em curso, integre os resultados e continue do
+pendente. Conserve sempre o idioma do usuario registrado no livro.
 
 `node <skill>/scripts/wf-handoff.mjs --ledger livro --output <pasta-livro>/etapa.md
 --stage "resultado alcancado" [--compacted]`.
@@ -13,7 +16,7 @@ Arquivo por passagem, sem sobrescrever historico. Inclui meta, origem/pedido,
 autorizacoes, decisoes ativas/superadas, bloqueios com IDs, tabela e proximo passo.
 O contador so conta compactacoes observadas; nao invente notificacao do host.
 
-Na sessao nova/retomada, a primeira acao e show do livro. Nao refaca fases
+Na sessao nova/retomada, a primeira acao e `show` do livro. Nao refaca fases
 ja demonstradas. Leia so as referencias necessarias, nao a transcricao inteira.
 Em BRAIN nao crie passagem em arquivo/livro: indique o contexto no texto e a
 limitacao de permanencia do host; nunca converta o chat em executor.

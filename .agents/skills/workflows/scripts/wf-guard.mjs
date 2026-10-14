@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { args, need, fail, inside, plainPath, cli, readJson, ledger } from './state.mjs';
+import { args, need, fail, inside, plainPath, cli, readJson, ledger, noWriteModes } from './state.mjs';
 import { projectConfig, protectedPath } from './project-config.mjs';
 
 export function words(text) {
@@ -79,16 +79,23 @@ function flag(argv, names) {
 // Flags that take no value at all, so they never consume the following token.
 const switchFlags = /^-(force|recurse|verbose|debug|nonewline|append|passthru|confirm|whatif|wait|update|container|asplaintext|symboliclink|junction|hardlink|compress|noprefix|remove|quiet|silent|p|r|f|v|n)$/i;
 // Flags whose value IS a filesystem path: their value is a real write target.
-const pathFlags = /^-(path|literalpath|destination|target|outfile|source|fullname|childpath|parentpath|file|t|s)$/i;
+const pathFlags = /^-(path|literalpath|destination|target|outfile|fullname|childpath|parentpath|file|t)$/i;
 // Flags whose value is DATA (source text, a name, a type, an encoding): never a target.
 // Reading these as paths is what produced the measured false positives, e.g.
 // `Set-Content -Path <in-scope> -Value x` failing with "Fora da tarefa: x".
 const dataFlags = /^-(value|inputobject|itemtype|name|namespace|encoding|stream|filter|include|exclude|erroraction|warningaction|informationaction|verboseaction|totalcount|first|last|skip|delimiter|separator|header|width|wrap|credential|argumentlist|computername|property|expandproperty|literalvalue|replace|newvalue)$/i;
-export function writeTargets(tokens) {
+export function writeTargets(tokens, exe = '') {
+  const isCopy = ['cp', 'copy', 'copy-item'].includes(exe.toLowerCase());
+  const hasDest = tokens.some((t, i) => /^-(destination|target|outfile)$/i.test(t) && tokens[i + 1]);
   const targets = [];
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
-    if (token === '--') { targets.push(...tokens.slice(i + 1).filter(t => !t.startsWith('-'))); break; }
+    if (token === '--') {
+      const rest = tokens.slice(i + 1).filter(t => !t.startsWith('-'));
+      if (isCopy && !hasDest && rest.length > 1) targets.push(rest.at(-1));
+      else targets.push(...rest);
+      break;
+    }
     if (!token.startsWith('-')) { targets.push(token); continue; }
     if (switchFlags.test(token)) continue;
     const value = tokens[i + 1];
@@ -99,6 +106,7 @@ export function writeTargets(tokens) {
     if (dataFlags.test(token)) { i++; continue; }
     targets.push(value); i++;
   }
+  if (isCopy && !hasDest && targets.length > 1) return [targets.at(-1)];
   return targets;
 }
 // Destructive Git history/worktree operations are blocked by default. A literal authorization
@@ -127,7 +135,7 @@ export const destructiveGit = [
   // `-d`/`--delete` removes the branch; `-f`/`--force` moves it without checkout. Both verified
   // against real git (`git branch -f outra master` moved `outra`). One rule per subcommand: the
   // lookup below takes the first match, so a second entry for the same sub would never be reached.
-  { name: 'branch', sub: 'branch', flags: /^(-[dD]|--delete|-f|--force)$/, why: 'remocao ou movimento de branch nao autorizado' },
+  { name: 'branch', sub: 'branch', flags: /^(-[a-zA-Z]*[dDMfC][a-zA-Z]*|--(?:delete|force|move|copy))$/, why: 'remocao ou movimento de branch nao autorizado' },
   // Same pairing for tags: `-d` deletes, `-f` moves an existing tag (verified: `v1` 9fbb1f9 -> 3cd2e84).
   { name: 'tag', sub: 'tag', flags: /^(-[dD]|--delete|-f|--force)$/, why: 'remocao ou movimento de tag nao autorizado' },
   // `update-ref` moves a ref in every positional form: `-d` deletes it, and the plain
@@ -154,7 +162,14 @@ export const destructiveGit = [
   { name: 'am', sub: 'am', words: ['--abort'], why: 'abortar am descarta a aplicacao em andamento' },
   { name: 'cherry-pick', sub: 'cherry-pick', words: ['--abort'], why: 'abortar cherry-pick descarta trabalho' },
   { name: 'bisect', sub: 'bisect', words: ['reset'], why: 'bisect reset descarta o estado da bisseccao' },
-  { name: 'worktree', sub: 'worktree', words: ['remove', 'prune'], why: 'remocao de worktree nao autorizada' }
+  { name: 'worktree', sub: 'worktree', words: ['remove', 'prune'], why: 'remocao de worktree nao autorizada' },
+  { name: 'commit-amend', sub: 'commit', flags: /^--amend(?:=|$)/, why: 'git commit --amend reescreve historico' },
+  { name: 'replace', sub: 'replace', when: parts => parts.some(v => /^(-[dDf]|--delete|--force|--graft)$/.test(v)) || parts.filter(v => !v.startsWith('-')).length >= 2, why: 'git replace altera/remove refs de substituicao' },
+  { name: 'notes', sub: 'notes', words: ['remove', 'prune', 'clear'], why: 'git notes remove/prune apaga notas' },
+  { name: 'update-index', sub: 'update-index', flags: /^--(?:force-remove|remove|assume-unchanged|skip-worktree)$/, why: 'git update-index altera rastreamento do indice' },
+  { name: 'submodule', sub: 'submodule', words: ['deinit'], why: 'git submodule deinit desregistra submodulo' },
+  { name: 'remote', sub: 'remote', words: ['remove', 'rm', 'set-url', 'prune'], why: 'git remote altera/remove remoto' },
+  { name: 'prune', sub: 'prune', why: 'git prune remove objetos' }
 ];
 // Force flags discard local work even without an explicit pathspec, so they block on their own.
 const forceFlags = /^(-f|--force)$/i;
@@ -195,7 +210,7 @@ function previewUpdateRef(args) {
 // `git -C . reset --hard` really discarded uncommitted work. Each entry below is a global option
 // that takes a value, so its value is consumed along with it.
 const gitGlobalValueOptions = new Set([
-  '-c', '-C', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--super-prefix', '--config-env'
+  '-c', '-C', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--super-prefix', '--config-env', '--attr-source'
 ]);
 // Options that take NO value must still be dropped so they are not mistaken for a subcommand.
 const gitGlobalBareOptions = new Set([
@@ -203,15 +218,15 @@ const gitGlobalBareOptions = new Set([
   '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs', '--no-optional-locks', '--version', '--help'
 ]);
 // Returns the argument list with git global options removed, so the subcommand is always found.
-// IMPORTANT: only KNOWN global options are dropped. A blanket "drop every --x=y token" rule is
-// wrong: it would also eat subcommand flags like `--prune=now` and `--force=1`, silently
-// un-blocking real destructive forms (this was caught by the existing suites).
+// IMPORTANT: only KNOWN global options BEFORE the subcommand are dropped. Once the subcommand
+// token is reached, it and all remaining arguments are preserved untouched.
 export function stripGitGlobals(argv) {
   const out = [];
   const tokens = argv.slice(1);
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (token === '--') { out.push(...tokens.slice(i)); break; }
+    if (!token.startsWith('-')) { out.push(...tokens.slice(i)); break; }
     // The `--opt=value` single-token form: drop it whole when `opt` is a known global.
     if (token.startsWith('--') && token.includes('=')) {
       if (gitGlobalValueOptions.has(token.slice(0, token.indexOf('=')))) continue;
@@ -255,7 +270,36 @@ function gitVerdict(argv, { authorized }) {
   if ([...authorized].some(a => allowed.includes(a))) return null;
   fail(`Git destrutivo bloqueado (${found.name}): ${found.why}. Sem autorizacao literal registrada no livro; leitura/consulta permanece liberada`);
 }
-export function inspect({ repo, scratch, cwd = repo, argv, command, role = 'executor', config, scope, authorized = [], book }) {
+function gitRepoCheck(argv, repo, cwd) {
+  const tokens = argv.slice(1);
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token === '--' || !token.startsWith('-')) break;
+    let opt = token, val = tokens[i + 1];
+    if (token.startsWith('--') && token.includes('=')) {
+      opt = token.slice(0, token.indexOf('=')); val = token.slice(token.indexOf('=') + 1);
+    } else if (['-C', '--git-dir', '--work-tree'].includes(opt)) {
+      i++;
+    } else { continue; }
+    if (['-C', '--git-dir', '--work-tree'].includes(opt) && val) {
+      const resolved = physical(path.resolve(cwd, native(val)));
+      if (!inside(resolved, repo, true)) fail('Fora da tarefa: git aponta para fora do repositorio');
+    }
+  }
+}
+function isGitReadOnly(argv) {
+  const args = stripGitGlobals(argv);
+  const sub = args.find(v => !v.startsWith('-'));
+  if (!sub) return true;
+  if (['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'cat-file', 'check-ignore', 'config', 'describe', 'shortlog'].includes(sub)) return true;
+  if (sub === 'symbolic-ref') return readOnlySymbolicRef(args.slice(args.indexOf(sub) + 1));
+  if (sub === 'branch') return args.includes('--list') || args.includes('--show-current') || args.filter(v => !v.startsWith('-')).length === 1;
+  if (sub === 'tag') return args.includes('-l') || args.includes('--list') || args.filter(v => !v.startsWith('-')).length === 1;
+  if (sub === 'remote') return args.includes('-v') || args.filter(v => !v.startsWith('-')).length === 1;
+  if (sub === 'stash' || sub === 'worktree') return args.includes('list');
+  return false;
+}
+export function inspect({ repo, scratch, cwd = repo, argv, command, role = 'executor', config, scope, authorized = [], book, mode }) {
   config ||= projectConfig(repo);
   if (config.present) scratch = config.scratch;
   const validated = roots(repo, scratch);
@@ -264,6 +308,7 @@ export function inspect({ repo, scratch, cwd = repo, argv, command, role = 'exec
   argv = argv || words(command || '');
   if (!Array.isArray(argv) || !argv.length || argv.some(v => typeof v !== 'string' || /[\r\n\0]/.test(v))) fail('Comando invalido');
   const exe = path.basename(argv[0]).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+  const activeMode = mode || book?.mode;
   if (role === 'reviewer') {
     // Shell is not a read-only capability: even "git diff" can use an external helper.
     fail('Revisor somente-leitura: terminal recusado; use leitor de arquivos/diff do host');
@@ -272,13 +317,20 @@ export function inspect({ repo, scratch, cwd = repo, argv, command, role = 'exec
     const index = argv.findIndex(v => /^(-c|\/c|-command)$/i.test(v));
     if (index >= 0) {
       const inner = argv.slice(index + 1);
-      return inspect({ repo, scratch, cwd, ...(inner.length === 1 ? { command: inner[0] } : { argv: inner }), role, config, scope, authorized, book });
+      return inspect({ repo, scratch, cwd, ...(inner.length === 1 ? { command: inner[0] } : { argv: inner }), role, config, scope, authorized, book, mode: activeMode });
     }
     // Script files are not a security boundary. Host sandbox still applies.
     if (!argv.some(v => /^(-file|--file)$/i.test(v)) && exe !== 'bash' && exe !== 'sh') fail('Shell sem comando literal');
   }
   if (exe === 'git') {
     const quoted = new Set([...(book?.authorizations || []).map(a => a.item), ...authorized]);
+    gitRepoCheck(argv, repo, cwd);
+    if (noWriteModes.includes(activeMode)) {
+      const isCodegraphUntrack = argv.join(' ').includes('rm') && argv.includes('.codegraph');
+      if (!isGitReadOnly(argv) && !isCodegraphUntrack) {
+        fail(`Modo ${activeMode} somente-leitura: git mutante recusado`);
+      }
+    }
     const blocked = gitVerdict(argv, { authorized: quoted });
     if (blocked) fail(blocked);
     return { decision: 'allow', kind: 'git', argv,
@@ -314,12 +366,18 @@ export function inspect({ repo, scratch, cwd = repo, argv, command, role = 'exec
     if (!inside(destination, scratch)) fail('Destino do link fora do scratch');
     return { decision: 'allow', kind: 'link', target, destination };
   }
-  if (['touch', 'cp', 'mv', 'copy-item', 'move-item', 'set-content', 'add-content', 'out-file', 'new-item', 'mkdir', 'tee-object', 'ni', 'sc'].includes(exe)) {
-    for (const token of writeTargets(argv.slice(1))) {
+  if (['touch', 'cp', 'mv', 'copy-item', 'move-item', 'set-content', 'add-content', 'out-file', 'new-item', 'mkdir', 'tee-object', 'ni', 'sc', 'tee', 'set-item', 'clear-content', 'export-csv', 'export-clixml', 'copy', 'move', 'md'].includes(exe)) {
+    const codegraphDir = path.join(path.resolve(repo), '.codegraph');
+    for (const token of writeTargets(argv.slice(1), exe)) {
       const full = absolute(token, cwd);
       if (protectedPath(repo, full, config)) fail(`Escrita em pasta protegida: ${token}`);
       // The declared scratch is the designated working area; task scope only constrains the repo itself.
       if (inside(full, scratch)) continue;
+      if (noWriteModes.includes(activeMode)) {
+        if (!inside(full, scratch) && !inside(full, codegraphDir, true) && inside(full, repo)) {
+          fail(`Modo ${activeMode} somente-leitura: escrita no repositorio recusada`);
+        }
+      }
       // Task scope: an in-repo write outside the declared files belongs to another task.
       if (scope && inside(full, repo) && !scope.includes(path.relative(repo, full).replaceAll('\\', '/'))) {
         fail(`Fora da tarefa: ${path.relative(repo, full).replaceAll('\\', '/')}; escrita fora dos arquivos declarados exige ampliar o escopo`);
@@ -338,6 +396,6 @@ cli(() => {
   const scope = options.scope ? readJson(options.scope) : undefined;
   const book = options.ledger ? ledger(options.ledger) : undefined;
   console.log(JSON.stringify(inspect({ repo: need(options, 'repo'), scratch: need(options, 'scratch'),
-    cwd: options.cwd, command: options['command-text'], argv, role: options.role, scope, book,
+    cwd: options.cwd, command: options['command-text'], argv, role: options.role, scope, book, mode: options.mode || book?.mode,
     authorized: options.authorized ? [].concat(options.authorized) : (book?.authorizations || []).map(a => a.item) })));
 });
