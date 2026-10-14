@@ -52,7 +52,8 @@ explicito e aguarde.
    `ALINHAMENTO` (que nunca delegam): sem proibicao do usuario na tarefa atual,
    despache frentes independentes assim que surgirem, sem teto numerico
    arbitrario, seguindo produtivo enquanto executam e reavaliando a delegacao
-   em cada etapa, inclusive nas revisoes (superficie estavel = revisor novo).
+   em cada etapa, inclusive nas revisoes (superficie estavel ganha revisor
+   somente-leitura, nunca o autor).
    **Instrucoes explicitas do usuario na tarefa atual sempre prevalecem sobre
    padroes genericos de delegacao: nunca ignore um pedido consciente de nao usar
    subagentes.** Frente nao amplia permissao, dois escritores nunca na mesma

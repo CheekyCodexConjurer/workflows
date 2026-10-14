@@ -255,6 +255,15 @@ test('A9: paralelismo util vale em todos os modos fora BRAIN e ALINHAMENTO, com 
   assert.match(modes, /sem subagente|nenhum subagente/i, 'a secao enuncia a proibicao');
   assert.match(modes, /todos os demais modos paralelizam|paralelizam\s+por padrao/i, 'todos os demais modos paralelizam por padrao');
   assert.match(modes, /sem\s+teto numerico de subagentes/i, 'sem teto numerico de subagentes');
+
+  // A proibicao do usuario vale em todos os modos e nao expira no meio da tarefa (ressalva da revisao
+  // independente: nenhuma assercao fixava essas duas metades).
+  assert.match(delegation, /vale para todos os modos[^.]{0,80}nao expira\s+no meio da tarefa/i, 'a proibicao do usuario vale em todos os modos e nao expira');
+  assert.match(delegation, /reconferida antes de cada novo despacho/i, 'a proibicao e reconferida antes de cada despacho');
+  // Controle negativo do teto: um numero maximo inventado no contrato reprova (A9 era negation-blind).
+  assert.doesNotMatch(delegation, /(?:no maximo|limite de|teto de)\s+\d+\s+subagentes/i, 'nenhum teto numerico inventado em delegation.md');
+  assert.doesNotMatch(skill, /(?:no maximo|limite de|teto de)\s+\d+\s+subagentes/i, 'nenhum teto numerico inventado em SKILL.md');
+  assert.doesNotMatch(modes, /(?:no maximo|limite de|teto de)\s+\d+\s+subagentes/i, 'nenhum teto numerico inventado em modes.md');
 });
 
 // ---------------------------------------------------------------- layer B: real scripts
