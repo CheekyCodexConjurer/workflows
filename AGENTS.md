@@ -18,8 +18,10 @@
 - Preserve mudancas existentes; sem reset/pull/merge/push/publicacao/destruicao
   sem pedido. Instrucoes explicitas do usuario na tarefa atual sempre prevalecem
   sobre padroes genericos de delegacao (nunca ignorar pedido consciente de nao
-  usar subagentes); quando nao houver proibicao do usuario, os modos executores
-  despacham frentes independentes e revisoes em paralelo por padrao
+  usar subagentes); sem essa proibicao, todos os modos fora `BRAIN` e
+  `ALINHAMENTO` despacham frentes independentes assim que elas surgem, sem teto
+  numerico de subagentes, e o principal segue produtivo enquanto elas executam,
+  reavaliando a delegacao em cada etapa, inclusive nas revisoes
   (`references/delegation.md`). Isolamento real do host, plugin Cordis do DSH
   (`scripts/dsh-plugin.mjs`) e hooks do Codex: `references/hooks.md`.
 - Execucao longa usa livro com pedido, exigencias consolidadas por secao (`## `)

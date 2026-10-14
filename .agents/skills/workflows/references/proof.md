@@ -9,6 +9,12 @@ muda; os demais ficam registrados como pulados com motivo. Reaproveite recibos
 de prova enquanto os caminhos observados (`observedPaths`) e a configuracao nao
 mudarem: edicoes em outras areas nao invalidam provas validas.
 
+Provas de frentes independentes rodam em paralelo: cada frente prova o proprio
+resultado sem esperar frentes irrelevantes, e o principal segue trabalhando
+enquanto elas executam. Uma prova so e invalidada quando os caminhos que ela
+observa mudam (`observedPaths`); a delegacao e reavaliada tambem na prova, que
+costuma abrir frentes novas (suites, superficies e casos independentes).
+
 Exija prova efetiva de resultado e regressao sem impor RED/GREEN ou mutacao
 cerimoniais onde nao se aplicam. Quando um teste novo de regressao exigir RED
 (`newTests: [IDs]` no spec) ou mutacao demonstrada, execute RED antes de GREEN

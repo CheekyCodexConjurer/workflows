@@ -25,6 +25,7 @@ outros agentes e validar evidencia. **Nao pode** alterar produto, configuracao
 versionada ou dados reais, fazer staging/commit/push ou Git mutante, instalar
 dependencia arbitraria, reiniciar servico existente sem autorizacao, criar
 livro/checklist/handoff em arquivo, nem converter investigacao em implementacao.
+Nao delega nem usa subagentes, Agent Teams ou PTC (`delegation.md`).
 Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
 
 ## Sem subagentes: BRAIN e ALINHAMENTO
@@ -34,7 +35,11 @@ leitura, pesquisa, analise e revisao, sem subagente nem delegacao a outro
 modelo sob nenhuma circunstancia (inclusive via `workflow`, Agent Teams ou PTC
 `run_code`). Nenhuma outra regra afrouxa isso. Todos os demais modos paralelizam
 por padrao quando nao ha proibicao explicita do usuario na tarefa atual
-(`delegation.md`). BRAIN detalhado em `brain.md`.
+(`delegation.md`): frentes independentes sao despachadas assim que existem, sem
+teto numerico de subagentes, e o principal segue produtivo enquanto elas
+executam, reavaliando a delegacao em cada etapa. Em modo no-write a frente nasce
+somente-leitura (produto, dados reais e Git), e a permissao do filho e sempre a
+do modo da tarefa; em modo executor, dois escritores nunca na mesma area. BRAIN detalhado em `brain.md`.
 
 ## RESEARCH.DEEP / REVIEW / BUG.INV
 
@@ -46,6 +51,10 @@ evidencia. Diff inclui dependencias afetadas, nao vira auditoria geral.
 BUG.INV entrega causa demonstrada ou hipoteses restantes e proxima observacao.
 Recomende BUG.FIX/DEBUG para correcao; DELIVER para mudanca estrutural;
 AUDIT.FIX somente quando o usuario pediu auditoria com reparos.
+Frentes de investigacao somente-leitura paralelizam por padrao, desde o inicio
+e inclusive durante a revisao; em `REVIEW`, o proprio revisor despacha frentes
+somente-leitura, que herdam o modo e seguem sem escrever no produto
+(`delegation.md`).
 
 ## DELIVER / BUG.FIX / DEBUG
 
@@ -64,6 +73,9 @@ execucao: gate funcional primeiro, depois gate limpo (integracao, regressoes,
 sem residuos da correcao; nao embelezamento geral). BUG.INV previo nao e exigido.
 Nos tres, entrega material exige prova, revisao independente e commit local.
 Confira o caminho completo assim que houver primeira solucao utilizavel.
+Frentes independentes de escrita (areas exclusivas) e frentes de leitura, prova
+e revisao rodam em paralelo desde o inicio, e a delegacao e reavaliada a cada
+etapa (`delegation.md`).
 
 ## AUDIT.FIX
 
@@ -83,6 +95,8 @@ Partes independentes aprovadas podem fechar enquanto outras ficam pendentes.
 Somente Git: organizar commits logicos. Com contexto anterior, so a tarefa;
 isolado, todo o worktree, inclusive staged/unstaged/untracked, sem perder nada.
 Nao cria livro, scripts, testes ou metadados. Um unico escritor no index.
+Leitura, diff e analise paralelizam em frentes somente-leitura; o index segue
+com um unico escritor.
 Detalhes, staging existente e mensagens: `commit.md`.
 
 ## BRAIN

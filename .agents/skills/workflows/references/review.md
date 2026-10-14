@@ -18,22 +18,30 @@ requisito impede aprovar entrega inteira; unidade parcial fica marcada.
 ## Revisao Final Paralela e Inteligente
 
 Quando nao houver proibicao do usuario na tarefa atual, execute a revisao final
-de forma adaptativa e paralela em 8 passos:
+de forma adaptativa e paralela em 9 passos:
 
 1. **Separar superficies independentes de revisao** por area/subsistema.
 2. **Iniciar revisores somente-leitura assim que cada area estiver estavel**,
-   registrando cada superficie com `wf-ledger review-surface`.
-3. **Distribuir revisoes em paralelo** com os demais trabalhos ativos.
+   registrando cada superficie com `wf-ledger review-surface`, sem esperar as
+   demais areas e sem teto numerico de revisores.
+3. **Distribuir revisoes em paralelo** com os demais trabalhos ativos; o
+   principal segue implementando, provando e consolidando o que ja chegou em vez
+   de esperar ocioso.
 4. **Reutilizar revisores continuaveis** com contexto relevante (`send_message`
-   no DSH) quando nao forem autores das mudancas avaliadas.
+   no DSH) quando nao forem autores das mudancas avaliadas e a retomada nao
+   atrasar nenhuma superficie paralela; caso contrario, abrir revisor novo.
 5. **Garantir isolamento somente-leitura** dos revisores (preset/filtro read-only
    do host, sem modificar produto, index ou scratch mutante).
 6. **Consolidar resultados** (`wf-ledger review`) e conferir integracoes e
-   conexoes entre as areas.
+   conexoes entre as areas, inclusive com revisoes ainda em curso.
 7. **Invalidar apenas revisoes de superficies afetadas** por mudancas posteriores,
    revisando somente o delta e suas conexoes.
 8. **Evitar segunda auditoria sequencial completa** apos revisoes parciais ja
    aprovadas; mudanca pequena/indivisivel pode usar um unico revisor.
+9. **Reavaliar a delegacao durante a propria revisao**: achado novo, superficie
+   que estabiliza ou correcao necessaria abre frente nova na hora, sem acumular
+   para o fim; em `REVIEW` o revisor despacha frentes somente-leitura, que herdam
+   o modo (`delegation.md`).
 
 ## Criterios fixos
 

@@ -48,17 +48,18 @@ explicito e aguarde.
 5. **Evidencia nova substitui conclusao velha.** `wf-ledger decide` com a mesma
    chave supera a decisao anterior. Reuse provas validas enquanto os caminhos
    observados (`observedPaths`) nao mudarem; nao repita investigacao sem motivo.
-6. **Velocidade com paralelismo util** nos modos executores (`DELIVER`,
-   `BUG.FIX`, `DEBUG`, `AUDIT.FIX`): quando nao houver proibicao do usuario na
-   tarefa atual, despache frentes independentes e revisoes em paralelo por padrao
-   para minimizar o tempo total ate a conclusao correta. **Instrucoes explicitas
-   do usuario na tarefa atual sempre prevalecem sobre padroes genericos de
-   delegacao (nunca ignorar um pedido consciente de nao usar subagentes).**
-   `BRAIN` e `ALINHAMENTO` nunca usam subagentes sob nenhuma circunstancia.
-   Reaproveite frente continuavel concluida com contexto/permissao adequados em
-   vez de abrir outra, sem sacrificar paralelismo util por isso. Dois escritores
-   nunca na mesma area; revisores sempre somente-leitura; nenhum agente cria
-   links para pastas do repo (`delegation.md`).
+6. **Velocidade com paralelismo util na tarefa inteira**, fora `BRAIN` e
+   `ALINHAMENTO` (que nunca delegam): sem proibicao do usuario na tarefa atual,
+   despache frentes independentes assim que surgirem, sem teto numerico
+   arbitrario, seguindo produtivo enquanto executam e reavaliando a delegacao
+   em cada etapa, inclusive nas revisoes (superficie estavel = revisor novo).
+   **Instrucoes explicitas do usuario na tarefa atual sempre prevalecem sobre
+   padroes genericos de delegacao: nunca ignore um pedido consciente de nao usar
+   subagentes.** Frente nao amplia permissao, dois escritores nunca na mesma
+   area, revisor sempre somente-leitura e nenhum agente cria links para pastas do
+   repo. Reaproveite frente continuavel concluida com contexto/permissao
+   adequados sem sacrificar paralelismo util, sem atrasar frente paralela
+   (`delegation.md`).
 7. **Execucao com prazo e protecao.** Use `wf-watch` (prazo obrigatorio e fim da
    arvore); duas falhas identicas exigem nova informacao/abordagem. `wf-guard`
    recusa remocao fora do scratch e links para o repo. Isso e analise textual,

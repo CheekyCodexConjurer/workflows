@@ -223,6 +223,40 @@ test('A8: instrucoes explicitas do usuario prevalecem sobre delegacao padrao ([P
   assert.match(review, /sem cerimonia obrigatoria de sete\s+notas numericas/i, 'review.md deve remover a cerimonia obrigatoria de 7 notas');
 });
 
+// Parallelismo util vale na tarefa inteira, em todos os modos fora BRAIN e ALINHAMENTO, e a
+// delegacao e reavaliada em cada etapa, inclusive durante a revisao. A regra e universal: o
+// controle negativo falha se o texto a restringir a modos executores.
+test('A9: paralelismo util vale em todos os modos fora BRAIN e ALINHAMENTO, com delegacao reavaliada', () => {
+  const delegation = text('.agents/skills/workflows/references/delegation.md');
+  assert.match(delegation, /assim que ela existe/i, 'a frente independente se despacha assim que existe');
+  assert.match(delegation, /numero maximo de subagentes/i, 'nao existe numero maximo de subagentes');
+  assert.match(delegation, /dois escritores\s+nunca na mesma area ao mesmo tempo/i, 'a propriedade exclusiva de escrita continua declarada');
+  assert.match(delegation, /Reavalie a delegacao ao longo de toda a tarefa/i, 'a delegacao e reavaliada ao longo da tarefa');
+  assert.match(delegation, /inclusive durante a revisao/i, 'a reavaliacao vale inclusive durante a revisao');
+  assert.match(delegation, /herda a permissao do modo/i, 'a frente herda a permissao do modo');
+  assert.match(delegation, /designado explicitamente[\s\S]{0,80}nao delega/i, 'revisor designado explicitamente nao delega');
+
+  const skill = text('.agents/skills/workflows/SKILL.md');
+  assert.match(skill, /tarefa inteira/, 'SKILL.md regra 6: a regra vale na tarefa inteira');
+  assert.match(skill, /sem teto numerico/, 'SKILL.md regra 6: sem teto numerico arbitrario');
+  assert.match(skill, /sem atrasar frente paralela/, 'SKILL.md regra 6: o reuso nao pode atrasar frente paralela');
+  // Negative control: the rule is universal, not a licence restricted to executor modes.
+  assert.doesNotMatch(skill, /somente os modos executores/);
+  assert.doesNotMatch(skill, /nos modos executores/);
+
+  const review = text('.agents/skills/workflows/references/review.md');
+  assert.match(review, /Reavaliar a delegacao durante a propria revisao/i, 'review.md passo 9: a delegacao e reavaliada na propria revisao');
+
+  const modes = section(text('.agents/skills/workflows/references/modes.md'), 'Sem subagentes');
+  assert.ok(modes, 'modes.md precisa manter a secao "Sem subagentes"');
+  assert.match(modes, /exclusiv/i, 'a proibicao continua exclusiva de BRAIN e ALINHAMENTO');
+  assert.match(modes, /BRAIN/);
+  assert.match(modes, /ALINHAMENTO/);
+  assert.match(modes, /sem subagente|nenhum subagente/i, 'a secao enuncia a proibicao');
+  assert.match(modes, /todos os demais modos paralelizam|paralelizam\s+por padrao/i, 'todos os demais modos paralelizam por padrao');
+  assert.match(modes, /sem\s+teto numerico de subagentes/i, 'sem teto numerico de subagentes');
+});
+
 // ---------------------------------------------------------------- layer B: real scripts
 const forgedBook = (f, mode) => {
   const original = fs.readFileSync(f.request, 'utf8');

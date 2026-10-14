@@ -8,7 +8,9 @@ recomende abrir sessao nova se o contexto estiver degradado — mas **nunca
 encerre automaticamente agentes ativos nem interrompa trabalho util em andamento
 apenas porque um contador atingiu um limite**. Enquanto houver trabalho
 autorizado e frentes produtivas em curso, integre os resultados e continue do
-pendente. Conserve sempre o idioma do usuario registrado no livro.
+pendente. Frente ativa nao bloqueia a passagem nem a proxima etapa: registre as
+frentes em curso na passagem e siga tocando a proxima frente independente em vez
+de esperar ocioso. Conserve sempre o idioma do usuario registrado no livro.
 
 `node <skill>/scripts/wf-handoff.mjs --ledger livro --output <pasta-livro>/etapa.md
 --stage "resultado alcancado" [--compacted]`.

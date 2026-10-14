@@ -34,6 +34,10 @@ perder conteudo; nao inferir que sujeira e lixo. Ambiguidade fica pendente.
 Nao roda scripts/testes, nem cria livro/metadados. Pode ajustar .gitignore
 apenas para itens claramente nao versionaveis; nunca esconder arquivos/segredos.
 
+Leitura, diff e mapa de intencoes podem correr em frentes paralelas
+somente-leitura; o index tem **um unico escritor** e a sequencia
+stage -> commit e serial (`delegation.md`).
+
 Leia diff, dependencias, nomes e historico; prepare mapa de commits por intencao.
 Stage unidade -> confira diff/segredos/pertencimento -> commit -> confira status.
 Use identidade Git existente; ausente bloqueia, sem inventar author/configurar

@@ -2,9 +2,10 @@
 
 Somente-leitura; pesquisa, nao plano ou implementacao. Texto apos modo e pedido;
 `topic:` opcional. Esclareca decisao, limites e evidencia suficiente; derive
-contexto acessivel antes de perguntar. Frentes independentes podem paralelizar
-nos modos que delegam, respeitando restricao do usuario e sem numero fixo de
-fontes; ALINHAMENTO nao delega (`modes.md`).
+contexto acessivel antes de perguntar. Frentes independentes paralelizam em todos
+os modos, exceto `BRAIN` e `ALINHAMENTO`, respeitando proibicao do usuario na
+tarefa atual, sem numero fixo de fontes nem de subagentes: despache a frente
+assim que ela existir e siga pesquisando enquanto ela roda (`delegation.md`).
 
 Web publico, docs oficiais, GitHub e literatura quando materialmente uteis;
 repo local relevante e fontes privadas somente identificadas/autorizadas.

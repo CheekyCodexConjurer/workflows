@@ -53,6 +53,8 @@ const mutations = [
   ['dsh', 'dsh-plugin.mjs', 'catch (e) { return { allow: false, reason: `Alvo de escrita recusado: ${e.message}` }; }', 'catch (e) { return { allow: true, mode: activeMode }; }'],
   ['dsh', 'dsh-plugin.mjs', "const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit', 'str_replace_editor']);", "const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit']);"],
   ['dsh', 'dsh-plugin.mjs', "if (typeof book.updatedAt !== 'string' || !writeModes.includes(book.mode)", 'if (!writeModes.includes(book.mode)'],
+  ['dsh', 'dsh-plugin.mjs', "const delegation = roleSource === 'mode' && subagentTools.has(tool);", 'const delegation = subagentTools.has(tool);'],
+  ['dsh', 'dsh-plugin.mjs', "return reviewerRolePattern.test(input) || reviewerCuePattern.test(input) || reviewerEnglishPattern.test(input);", 'return true;'],
   ['dsh', 'dsh-plugin.mjs', 'if (releaseRolePattern.test(userText)) {', 'if (false) {'],
   ['selection', 'wf-gate.mjs', 'const required = requiredTests(book, config, changed);', 'const required = new Map(Object.keys(config.tests).map(id => [id, \'mutado\']));'],
   ['selection', 'wf-gate.mjs', 'const observed = observedPaths(book, id, config);', 'const observed = null;'],
