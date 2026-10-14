@@ -21,10 +21,21 @@ const mutations = [
   ['gate', 'wf-gate.mjs', 'stagedDeleted.has(relative) ? null', "current[relative] === '<deleted>' ? null"],
   ['handoff', 'wf-handoff.mjs', 'before.compactions + (options.compacted ? 1 : 0)', '0'],
   ['hooks', 'wf-hook.mjs', "if (event !== 'guard')", "if (event === 'guard') return {};\n  if (event !== 'guard')"],
-  ['hooks', 'wf-hook.mjs', '{ injectSteps: [{ ephemeralMessage: text }] }', '{ ephemeralMessage: text }'],
-  ['hooks', 'wf-hook.mjs', "const allowed = host === 'antigravity' ? { decision: 'allow' } : {};", 'const allowed = {};'],
+  ['hooks', 'wf-hook.mjs', "if (host !== 'codex') fail('Host desconhecido');\n  return deny", 'if (false) fail(\'Host desconhecido\');\n  return deny'],
+  ['hooks', 'wf-hook.mjs', "return deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny'", 'return deny ? { hookSpecificOutput: { hookEventName: \'PreToolUse\', permissionDecision: \'allow\''],
+  // The removed-host code path is unreachable now (`payload.toolCall` is gone), so mutating
+  // `const tool = payload.tool_name` is semantically inert and correctly survives. The reviewer
+  // refusal is the live guard on this path and must fail loudly when weakened.
+  ['hooks', 'wf-hook.mjs', "if (role === 'reviewer') fail('Revisor somente-leitura: ferramenta de execucao/escrita recusada');", "if (false) fail('Revisor somente-leitura: ferramenta de execucao/escrita recusada');"],
   ['project', 'requirements.mjs', 'return blocks.map', 'return blocks.slice(0, 1).map'],
   ['gate', 'project-config.mjs', 'maxFileLines: max,', 'maxFileLines: null,'],
+  // New behaviours: size bands, destructive git, impact selection and scoped evidence reuse.
+  ['size', 'project-config.mjs', "if (lines <= sizeBands.justify) return { ok: true, band: 'cohesion',", 'if (false) return { ok: true, band: \'cohesion\','],
+  ['size', 'project-config.mjs', "if (justified) return { ok: true, band: 'new-justified',", 'if (false) return { ok: true, band: \'new-justified\','],
+  ['git-guard', 'wf-guard.mjs', 'const found = destructiveGit.find(item => item.sub === sub);', 'const found = null;'],
+  ['git-guard', 'wf-guard.mjs', 'if (inside(full, scratch)) continue;', 'if (false) continue;'],
+  ['selection', 'wf-gate.mjs', 'const required = requiredTests(book, config, changed);', 'const required = new Map(Object.keys(config.tests).map(id => [id, \'mutado\']));'],
+  ['selection', 'wf-gate.mjs', 'const observed = observedPaths(book, id, config);', 'const observed = null;'],
   ['project', 'changes.mjs', 'return [...added].filter', 'return [...added].slice(0, 0).filter']
 ];
 for (const [suite, file, needle, replacement] of mutations) {
@@ -35,7 +46,11 @@ for (const [suite, file, needle, replacement] of mutations) {
   const line = old.slice(0, old.indexOf(needle)).split('\n').length;
   if (!changed(`.agents/skills/workflows/scripts/${file}`, line)) { skipped++; console.log(`${file}:${line}: fora das linhas alteradas, pulado`); continue; }
   fs.writeFileSync(target, old.replace(needle, replacement));
-  const run = spawnSync(process.execPath, ['--test', path.join(root, `tests/wf-${suite}.test.mjs`)], {
+  const suiteFile = path.join(root, `tests/wf-${suite}.test.mjs`);
+  // A missing suite exits 1 with empty stdout; without this the run could be
+  // mistaken for a detection. Only a real assertion failure counts as RED.
+  assert.ok(fs.existsSync(suiteFile), `mutacao ${suite} exige a suite tests/wf-${suite}.test.mjs existente`);
+  const run = spawnSync(process.execPath, ['--test', suiteFile], {
     encoding: 'utf8', timeout: 60000, windowsHide: true, env: { ...process.env, WF_SCRIPTS: scripts }
   });
   fs.writeFileSync(path.join(scratch, 'red.stdout.log'), run.stdout || '');

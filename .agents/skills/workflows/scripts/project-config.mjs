@@ -2,6 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { digest, fail, plainPath, inside } from './state.mjs';
 
+// Dynamic size policy, applied only when the project declares no stricter maxFileLines.
+// Bands: ideal | allowed by cohesion | architectural justification required | growth blocked.
+export const sizeBands = { ideal: 300, justify: 450, block: 600 };
+export const codeExtensions = new Set(['.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.ps1', '.psm1', '.sh', '.bash', '.rb', '.go', '.rs', '.java', '.cs', '.c', '.h', '.cpp', '.hpp']);
+export function isCodeFile(relative) {
+  return codeExtensions.has(path.extname(relative).toLowerCase());
+}
+
 export function projectConfig(repo, { warn = true } = {}) {
   repo = plainPath(repo);
   const file = path.join(repo, '.workflows.json');
@@ -27,6 +35,9 @@ export function projectConfig(repo, { warn = true } = {}) {
     if (!entry || !Array.isArray(entry.command) || !entry.command.length || entry.command.some(s => typeof s !== 'string' || /[\r\n\0]/.test(s))
         || !entry.command[0] || !Number.isFinite(entry.timeoutSeconds) || !(entry.timeoutSeconds > 0 && entry.timeoutSeconds <= 86400)) fail('Comando configurado exige command[] e timeoutSeconds');
     if (entry.kind !== undefined && !['simulated', 'live'].includes(entry.kind)) fail('kind de teste deve ser simulated ou live');
+    // Selection by impact: a test declares the paths whose change makes it mandatory.
+    if (entry.paths !== undefined && (!Array.isArray(entry.paths) || !entry.paths.length || entry.paths.some(p => !relative(p)))) fail('paths do teste exige caminhos relativos');
+    if (entry.always !== undefined && typeof entry.always !== 'boolean') fail('always do teste deve ser booleano');
   };
   Object.values(tests).forEach(validateCommand);
   if (value.mutation) {
@@ -39,9 +50,9 @@ export function projectConfig(repo, { warn = true } = {}) {
   if (new Set(liveSurfaces.map(s => s.id)).size !== liveSurfaces.length) fail('liveSurfaces com ID repetido');
   if (value.userLanguage !== undefined && (typeof value.userLanguage !== 'string' || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(value.userLanguage))) fail('userLanguage exige codigo de idioma');
   const disabled = [];
-  if (!exists) disabled.push('limite obrigatorio de linhas', 'comandos de teste do projeto', 'mutacao configurada (pulado)', 'superficies ao vivo declaradas', 'idioma configurado (usar o livro)');
+  if (!exists) disabled.push('limite obrigatorio de linhas (politica dinamica 300/450/600 ativa)', 'comandos de teste do projeto', 'mutacao configurada (pulado)', 'superficies ao vivo declaradas', 'idioma configurado (usar o livro)');
   else {
-    if (max === null) disabled.push('limite obrigatorio de linhas');
+    if (max === null) disabled.push('limite fixo (politica dinamica 300/450/600 ativa)');
     if (!Object.keys(tests).length) disabled.push('comandos de teste do projeto');
     if (!value.mutation) disabled.push('mutacao configurada (pulado)');
     if (!liveSurfaces.length) disabled.push('superficies ao vivo declaradas');
@@ -72,4 +83,40 @@ export function matches(relative, patterns) {
 export function protectedPath(repo, candidate, config) {
   const rel = path.relative(repo, candidate).replaceAll('\\', '/');
   return matches(rel, config.protectedPaths);
+}
+// Dynamic size policy. A stricter project maxFileLines always wins; otherwise the bands apply.
+// Cohesion and number of responsibilities decide before line count; legacy files may be fixed
+// locally without a full refactor, and generated/docs/fixtures get their own treatment.
+export function sizeVerdict(relative, lines, { config, isNew = false, justified = false }) {
+  const limit = config.maxFileLines;
+  if (limit !== null) {
+    if (lines <= limit) return { ok: true, band: 'ideal', message: null };
+    if (justified) return { ok: true, band: 'justified', message: `AVISO: ${relative} tem ${lines} linhas acima do limite ${limit} do projeto; excecao registrada` };
+    return { ok: false, band: 'project-limit',
+      message: `Arquivo tocado acima de ${limit} linhas: ${relative} (${lines}); dividir por responsabilidade ou justificar no livro` };
+  }
+  if (!isCodeFile(relative)) {
+    if (lines <= sizeBands.ideal) return { ok: true, band: 'ideal', message: null };
+    return { ok: true, band: 'non-code',
+      message: `AVISO: ${relative} tem ${lines} linhas; documentacao/fixture/gerado tem tratamento proprio e tamanho nao bloqueia` };
+  }
+  if (lines <= sizeBands.ideal) return { ok: true, band: 'ideal', message: null };
+  if (lines <= sizeBands.justify) return { ok: true, band: 'cohesion',
+    message: `AVISO: ${relative} tem ${lines} linhas; permitido se mantiver uma responsabilidade clara` };
+  if (lines <= sizeBands.block) {
+    if (justified) return { ok: true, band: 'justified', message: null };
+    return { ok: false, band: 'justify',
+      message: `Arquivo tocado acima de ${sizeBands.justify} linhas: ${relative} (${lines}); exige justificativa arquitetural e excecao registrada (size-exception) com revisao` };
+  }
+  if (isNew) {
+    // A proven structural exception is the one way a new code file may exceed the hard limit:
+    // a recorded, justified exception the independent reviewer verifies.
+    if (justified) return { ok: true, band: 'new-justified',
+      message: `AVISO: ${relative} novo com ${lines} linhas; excecao estrutural comprovada registrada e conferida pelo revisor` };
+    return { ok: false, band: 'block',
+      message: `Arquivo de codigo novo bloqueado acima de ${sizeBands.block} linhas: ${relative} (${lines}); modularize por responsabilidade ou registre excecao estrutural comprovada (size-exception) com revisao` };
+  }
+  if (justified) return { ok: true, band: 'legacy-justified', message: `AVISO: ${relative} legado com ${lines} linhas; correcao localizada sem refatorar o arquivo inteiro` };
+  return { ok: false, band: 'legacy',
+    message: `Arquivo legado acima de ${sizeBands.block} linhas: ${relative} (${lines}); correcao localizada permitida sem refatorar o arquivo inteiro, mas exige excecao registrada (size-exception) e revisao` };
 }

@@ -3,7 +3,8 @@
 Somente-leitura; pesquisa, nao plano ou implementacao. Texto apos modo e pedido;
 `topic:` opcional. Esclareca decisao, limites e evidencia suficiente; derive
 contexto acessivel antes de perguntar. Frentes independentes podem paralelizar
-fora de BRAIN, respeitando restricao do usuario e sem numero fixo de fontes.
+nos modos que delegam, respeitando restricao do usuario e sem numero fixo de
+fontes; ALINHAMENTO nao delega (`modes.md`).
 
 Web publico, docs oficiais, GitHub e literatura quando materialmente uteis;
 repo local relevante e fontes privadas somente identificadas/autorizadas.

@@ -8,7 +8,7 @@ AGENTS.md daquele projeto. Todos os controles leem a mesma configuracao.
 {
   "version": 1,
   "maxFileLines": null,
-  "tests": {"unit": {"command": ["node", "--test"], "timeoutSeconds": 60}},
+  "tests": {"unit": {"command": ["node", "--test"], "timeoutSeconds": 60, "paths": ["src/**"], "always": false}},
   "mutation": null,
   "protectedPaths": ["data"],
   "scratch": ".local/workflows/scratch",
@@ -17,9 +17,12 @@ AGENTS.md daquele projeto. Todos os controles leem a mesma configuracao.
 }
 ```
 
-- `maxFileLines`: inteiro positivo para limite obrigatório; null = só alerta.
+- `maxFileLines`: inteiro positivo para limite obrigatório; null = faixas
+  dinamicas. Politica e excecao: `size.md`.
 - `tests`: IDs -> comando em lista, prazo obrigatório; `kind` é `simulated`
-  por padrão ou `live` para prova observada. Não guarde segredos em comandos.
+  por padrão ou `live` para prova observada. `paths` (globs relativos) marca os
+  arquivos cuja alteração torna o teste obrigatório; `always: true` o torna
+  obrigatório sempre. Não guarde segredos em comandos.
 - `mutation`: comando/prazo da ferramenta do projeto, com `{diff}` em um
   argumento. Recebe o diff da tarefa; precisa selecionar as linhas alteradas.
 - `protectedPaths`: caminhos relativos, incluindo sempre `.git`; escrita
@@ -31,13 +34,18 @@ AGENTS.md daquele projeto. Todos os controles leem a mesma configuracao.
 - `userLanguage`: idioma do usuário; fica no livro e não deriva ao compactar.
 
 Sem arquivo: scratch dedicado, proteção de `.git`, prazo e proibição de links
-continuam. Acima de 300 linhas há só aviso, nunca limite obrigatório. Os scripts
-avisam o que não foi configurado: testes, mutação (`pulado`), superfícies ao
-vivo e idioma (usar o registrado no livro). Configuração inválida é recusada.
+continuam. Sem `maxFileLines` valem as faixas dinâmicas, que nunca bloqueiam por
+não-código (`size.md`). Os scripts avisam o que não foi configurado: testes,
+mutação (`pulado`), superfícies ao vivo, idioma (usar o registrado no livro) e
+seleção de testes por impacto. Configuração inválida é recusada.
 
 `wf-watch --ledger livro --project-test unit` usa comando/prazo configurados.
 `wf-watch --ledger livro --mutation` grava o diff e passa seu caminho à
 ferramenta. `wf-gate --ledger livro --inspect` fornece pedido, lista congelada,
-flags/env novas e linhas alteradas ao revisor, sem aprovar o commit.
-Configuração/conteúdo alterados invalidam os recibos e a revisão anteriores.
-Estes controles não substituem isolamento do host contra código arbitrário.
+flags/env novas e linhas alteradas ao revisor, sem aprovar o commit. Teste
+obrigatório é o citado por entrega, o que casa por `paths` com arquivo alterado,
+o de `liveSurface` atingida, o `always` e o que cobre dependência/config real
+tocada; declarado e não obrigatório fica registrado como pulado com motivo
+(`proof.md`). Configuração/conteúdo alterados invalidam os recibos e a revisão
+anteriores. Estes controles não substituem isolamento do host contra código
+arbitrário.

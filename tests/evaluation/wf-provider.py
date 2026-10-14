@@ -3,7 +3,7 @@ import json
 import os
 import sys
 from urllib.parse import urlparse
-import yaml  # Already bundled with the installed Hermes Python, not installed here.
+import yaml  # Fora das dependencias do repositorio: exige PyYAML no interpretador passado em --python.
 
 with open(sys.argv[1], encoding="utf-8") as source:
     config = yaml.safe_load(source)

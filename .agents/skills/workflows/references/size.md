@@ -1,16 +1,43 @@
 # Tamanho do arquivo tocado
 
-O limite obrigatorio vem de maxFileLines em `.workflows.json` do projeto.
-Sem configuracao, acima de 300 linhas e so alerta: tamanho nao e defeito
-sozinho nem meta de fragmentacao. Divida responsabilidades
-naturais completas, preservando comportamento/API e evitando ciclos.
-Nao refatore area alheia por uma correcao pequena; mantenha a area nao pior.
+Fonte unica da politica de tamanho. Coesao, responsabilidades, acoplamento,
+dependencias e legibilidade decidem; linhas so sinalizam. Vale para o arquivo
+**tocado** pela tarefa, nunca para o repositorio inteiro. Configuracao em
+`project.md`.
 
-wf-gate acusa arquivo **tocado** acima do limite configurado e exige dividir
-por responsabilidade ou justificar em
-`sizeExceptions: {"arquivo": "motivo concreto"}` no livro, com revisao.
-Justificativas legitimas: dados, binarios/midia, generated/bundle/lock,
-terceiros, fixtures grandes, migracao indivisivel, schema/tabela coesa.
-A excecao nao dispensa teste/revisao nem autoriza aumentar monolito por rotina.
-Nomes dizem a funcao; arquivo criado so para caber no contador e achado de
-organizacao. Reduzir contador sem melhorar estrutura nao e prova.
+## Limite do projeto vence
+
+`maxFileLines` declarado em `.workflows.json` sempre vence as faixas: projeto que
+exige ate 300 linhas continua exigindo. Sem ele, valem as faixas de codigo.
+
+## Faixas dinamicas (arquivo de codigo)
+
+| Linhas | Exigencia |
+|---|---|
+| ate 300 | ideal, nada a exigir |
+| 301-450 | permitido com uma responsabilidade clara; sem justificativa obrigatoria |
+| 451-600 | justificativa arquitetural **e** excecao registrada, conferida pelo revisor |
+| acima de 600 | novo: bloqueado; legado: so com excecao registrada + justificativa |
+
+Arquivo **novo** (ausente em `HEAD`) tem bloqueio duro acima de 600: modularize
+por responsabilidade. Arquivo **legado** acima do limite aceita correcao
+localizada, sem refatorar o arquivo inteiro, e nao pode crescer de forma
+injustificada. Nunca crie arquivo artificial so para caber no contador: reduzir
+contador sem melhorar estrutura nao e prova.
+
+## Nao-codigo, gerado, fixture e terceiros
+
+Documentacao, `generated`/bundle/lock, fixtures, binarios/midia, dados,
+schema/tabela coesa, migracao indivisivel e codigo de terceiros recebem alerta,
+nao bloqueio, salvo `maxFileLines` declarado; coesao e ausencia de crescimento
+injustificado continuam valendo.
+
+## Registrar excecao
+
+`node wf-ledger.mjs size-exception --file <livro> --path <rel> --reason <texto>`
+
+Grava `sizeExceptions[<rel>] = {reason, date, revision}`; exige arquivo ja no
+escopo e motivo concreto (min. 20 caracteres). Nunca edite o livro a mao. O gate
+aceita `justifications[<rel>]` ou `sizeExceptions[<rel>].reason`; na faixa >= 451
+(ou >= limite declarado) uma das duas e obrigatoria. Excecao nao dispensa teste
+nem revisao independente.

@@ -8,9 +8,10 @@ license: MIT
 
 `$workflows mode=<MODE>` e a invocacao nativa `/workflows mode=<MODE>` sao
 equivalentes. Texto seguinte e contexto. Modos desconhecidos nao sao aliases.
-Sem modo: **ALINHAMENTO**, conversa somente-leitura, sem testes/builds, arquivos,
-livro, metadados ou mudanca no Git; inspecione so se a resposta depender disso.
-Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
+Sem modo: **ALINHAMENTO**, consultivo: investiga, testa e diagnostica a fundo
+sem alterar produto, configuracao versionada, dados reais, livro ou Git
+(`modes.md`). Verbo imperativo nao autoriza executar: recomende o modo
+explicito e aguarde.
 
 ## Modos e fechamento
 
@@ -32,9 +33,10 @@ Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
    BRAIN e permanente, estritamente individual, sem subagentes/outros modelos,
    livro, implementacao ou commit; outro modo vira conteudo para outro executor.
    So cancelamento inequivoco do proprio BRAIN o encerra (`brain.md`).
-2. **Permissoes valem para todos.** No-write nao altera produto, dados ou Git.
-   CodeGraph-first e preparacao autorizada, exceto BRAIN; BUG.INV admite somente
-   ambiente descartavel para diagnostico. Detalhes e limites em `modes.md`.
+2. **Permissoes valem para todos.** No-write nao altera produto, dados ou Git,
+   mas permite investigar, testar e diagnosticar a fundo em ambiente descartavel
+   (`modes.md`). CodeGraph-first e preparacao autorizada em todos os modos,
+   inclusive BRAIN. Detalhes e limites em `modes.md`.
 3. **Preserve o trabalho existente e o escopo.** Sem reset, pull, merge, push,
    publicacao ou destruicao sem pedido explicito. Nunca exponha segredos.
    Correcao posterior e commit novo; nao amend/rebase nem reescreva historia.
@@ -46,8 +48,11 @@ Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
 5. **Evidencia nova substitui conclusao velha.** `wf-ledger decide` com a mesma
    chave supera a decisao anterior. Reuse provas validas; confira o que mudou.
    Nao use decisao superada nem repita uma investigacao sem motivo concreto.
-6. **Velocidade com paralelismo util**, fora de BRAIN: despache frentes prontas
-   juntas, sem contagem fixa. Restricao generica sem motivo concreto ("nao use
+6. **Velocidade com paralelismo util** nos modos executores: despache frentes
+   prontas juntas, sem contagem fixa; BRAIN e ALINHAMENTO nunca delegam.
+   Reaproveite frente continuavel concluida com contexto/permissao adequados em
+   vez de abrir outra, sem sacrificar paralelismo util por isso.
+   Restricao generica sem motivo concreto ("nao use
    subagentes") e boilerplate obsoleto e nao vincula; serialize so por motivo
    operacional real (recurso exclusivo, outro escritor na mesma area, dado/segredo
    em risco) ou reintroducao consciente apos aviso. Dois escritores nunca na
@@ -62,7 +67,8 @@ Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
    chamadas. Entregue exigencia -> arquivo/commit -> teste, inclusive parcial.
    `wf-gate` confere 100% da lista, arquivos e provas; ausente = nao feito.
    Tudo e geral: scripts leem `.workflows.json` do projeto; sem ele, avisos e
-   padroes seguros, tamanho so alerta. Dominio fica no AGENTS.md (`project.md`).
+   padroes seguros. Dominio fica no AGENTS.md (`project.md`); tamanho tem fonte
+   unica em `size.md`.
 9. **Revisao independente antes de commit.** Revisor nao-autor compara tabela
    com pedido original, nao so diff; APROVADA exige verificacoes concluidas,
    criterios fixos, sete notas e zero impeditivos P0-P2; controles/camadas sem
@@ -103,6 +109,6 @@ Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
 - `hooks.md`: ligar controles no host; fontes oficiais e limites observados.
 - `project.md`: configuracao geral por projeto, padroes e avisos dos scripts.
 - `communication.md`: estado, linguagem simples e idioma apos compactacao.
-- `size.md`: limite do projeto e divisao por responsabilidade, nao contador.
+- `size.md`: fonte unica das faixas 300/450/600, legado e excecao.
 - `research.md`: RESEARCH.DEEP, fontes e limites da evidencia.
-- `brain.md`: BRAIN, permanencia, observacao, revisao e prompts consultivos.
+- `brain.md`: BRAIN, permanencia, investigacao, revisao e prompts consultivos.

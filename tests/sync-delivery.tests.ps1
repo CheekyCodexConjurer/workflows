@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # Suite for scripts/sync-delivery.ps1 and scripts/install-git-hooks.ps1.
-# Every run uses fresh temp roots (distribution, codex, hermes home, backup) and a
+# Every run uses fresh temp roots (distribution, codex, backup) and a
 # minimal fixture repository (copy of the real skills with a marker file, copied
 # AGENTS.md with a marker comment, `git init` + initial commit) so -RepoRoot can be
 # exercised against a fake repo. The real HOME is never a destination: the AHK
@@ -16,7 +16,6 @@ $repoRoot       = Split-Path -Parent $PSScriptRoot
 $syncScript     = Join-Path $repoRoot 'scripts\sync-delivery.ps1'
 $hooksInstaller = Join-Path $repoRoot 'scripts\install-git-hooks.ps1'
 $hookTemplate   = Join-Path $repoRoot 'scripts\hooks\post-commit'
-$hermesFixture  = Join-Path $repoRoot 'tests\fixtures\hermes\config.yaml'
 $powerShellExe  = Join-Path $PSHOME 'powershell.exe'
 $skillsNames    = @('workflows', 'codegraph', 'evidence-first')
 
@@ -147,7 +146,6 @@ function New-TestEnv {
         Repo   = (New-FixtureRepo -Root $root)
         Dist   = Join-Path $root 'dist\skills'
         Codex  = Join-Path $root 'codex'
-        Hermes = Join-Path $root 'hermes-home'
         Backup = Join-Path $root 'backups'
     }
 }
@@ -157,7 +155,6 @@ function Invoke-Sync {
         [Parameter(Mandatory)]$TestEnv,
         [string[]]$ExtraArgs = @(),
         [hashtable]$RootOverrides,
-        [switch]$WithHermes,
         [switch]$NoSkipAhk,
         [switch]$DryRun
     )
@@ -165,7 +162,6 @@ function Invoke-Sync {
         RepoRoot         = $TestEnv.Repo
         DistributionRoot = $TestEnv.Dist
         CodexRoot        = $TestEnv.Codex
-        HermesHome       = $TestEnv.Hermes
         BackupRoot       = $TestEnv.Backup
     }
     if ($PSBoundParameters.ContainsKey('RootOverrides')) {
@@ -176,10 +172,8 @@ function Invoke-Sync {
         '-RepoRoot', $roots['RepoRoot'],
         '-DistributionRoot', $roots['DistributionRoot'],
         '-CodexRoot', $roots['CodexRoot'],
-        '-HermesHome', $roots['HermesHome'],
         '-BackupRoot', $roots['BackupRoot']
     )
-    if (-not $WithHermes) { $arguments += '-SkipHermes' }
     if (-not $NoSkipAhk) { $arguments += '-SkipAhk' }
     if ($DryRun) { $arguments += '-DryRun' }
     $arguments += $ExtraArgs
@@ -332,60 +326,10 @@ function Wait-Until {
     return $false
 }
 
-function Get-HermesCliPath {
-    $command = Get-Command -Name hermes -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $command) { return $null }
-    if ($command.Path) { return $command.Path }
-    return $command.Source
-}
-
-function Invoke-HermesCliValue {
-    param([Parameter(Mandatory)][string]$HomeDir, [Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][string]$Exe)
-    $previous = $env:HERMES_HOME
-    $env:HERMES_HOME = $HomeDir
-    try {
-        $run = Invoke-Native -Command $Exe -Arguments @('config', 'get', $Key)
-    } finally {
-        if ($null -ne $previous) { $env:HERMES_HOME = $previous } else { Remove-Item Env:HERMES_HOME -ErrorAction SilentlyContinue }
-    }
-    return [pscustomobject]@{ Output = ($run.Output -replace "`r`n", "`n").Trim(); ExitCode = $run.ExitCode }
-}
-
-# Leitura estruturada oficial (`--json`) com a mesma decodificacao UTF-8 do script,
-# para conferir o VALOR (nao o texto do dump YAML) das listas regravadas.
-function Invoke-HermesCliJson {
-    param([Parameter(Mandatory)][string]$HomeDir, [Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][string]$Exe)
-    $previous = $env:HERMES_HOME
-    $previousEncoding = $null
-    $env:HERMES_HOME = $HomeDir
-    try {
-        try {
-            $previousEncoding = [Console]::OutputEncoding
-            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        } catch {
-            $previousEncoding = $null
-        }
-        $run = Invoke-Native -Command $Exe -Arguments @('config', 'get', $Key, '--json')
-    } finally {
-        if ($null -ne $previousEncoding) {
-            try { [Console]::OutputEncoding = $previousEncoding } catch { }
-        }
-        if ($null -ne $previous) { $env:HERMES_HOME = $previous } else { Remove-Item Env:HERMES_HOME -ErrorAction SilentlyContinue }
-    }
-    $text = (($run.Output -replace "`r`n", "`n").Trim())
-    $value = $null
-    try { $value = ($text | ConvertFrom-Json) } catch { $value = $null }
-    return [pscustomobject]@{ Output = $text; Value = $value; ExitCode = $run.ExitCode }
-}
-
 function Get-ShExe {
-    foreach ($name in @('sh.exe', 'bash.exe', 'sh', 'bash')) {
-        $command = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($command) {
-            if ($command.Path) { return $command.Path }
-            return $command.Source
-        }
-    }
+    # Prefer a real POSIX shell. The WSL launcher at C:\WINDOWS\system32\bash.exe is a
+    # stub that fails without an installed distro, so Git's bash is tried first and the
+    # WSL stub is rejected explicitly.
     $git = Get-Command -Name git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($git) {
         $gitDir = Split-Path -Parent (Split-Path -Parent $git.Source)
@@ -394,7 +338,21 @@ function Get-ShExe {
             if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
         }
     }
+    foreach ($name in @('sh.exe', 'bash.exe', 'sh', 'bash')) {
+        $command = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $command) { continue }
+        $path = if ($command.Path) { $command.Path } else { $command.Source }
+        if ($path -and $path -notlike '*\Windows\System32\bash.exe' -and (Test-ShExe -Path $path)) { return $path }
+    }
     return $null
+}
+
+function Test-ShExe {
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        $probe = & $Path -c 'exit 0' 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
 }
 
 function Set-FakeAhkReload {
@@ -471,7 +429,6 @@ foreach ($name in $skillsNames) {
 }
 Assert-Equal $envFirst.Dist $version.targets.skills.root 'version.json: raiz da distribuicao registrada'
 Assert-Equal (Join-Path $envFirst.Codex 'AGENTS.md') $version.targets.codex.agents 'version.json: AGENTS.md do Codex registrado'
-Assert-Equal $envFirst.Hermes $version.targets.hermes.home 'version.json: home do Hermes registrado'
 Assert-Equal (Join-Path $envFirst.Repo 'ahk\reload-prompt-pad.ps1') $version.targets.ahk.reload 'version.json: caminho do reload do Prompt Pad registrado'
 
 $codexPath = Join-Path $envFirst.Codex 'AGENTS.md'
@@ -602,116 +559,6 @@ foreach ($name in $skillsNames) {
 }
 Assert-FileExists -Path (Join-Path $envFail.Dist 'version.json') -Message 'falha do codex: version.json gravado (skills aplicadas)'
 
-Write-Host '== hermes: skills.external_dirs garantido pelo mecanismo oficial =='
-
-$hermesExe = Get-HermesCliPath
-if (-not $hermesExe) {
-    Write-Host '  SKIP  CLI `hermes` nao encontrada no PATH; alvo Hermes nao exercitado'
-} else {
-    $envHermes = New-TestEnv -Name 'sync-hermes'
-    New-Item -ItemType Directory -Force -Path $envHermes.Hermes | Out-Null
-    Copy-Item -LiteralPath $hermesFixture -Destination (Join-Path $envHermes.Hermes 'config.yaml') -Force
-    $hermesConfig = Join-Path $envHermes.Hermes 'config.yaml'
-    $hermesOriginalSha = Get-Sha -Path $hermesConfig
-
-    $runHermes = Invoke-Sync -TestEnv $envHermes -WithHermes
-    Assert-Equal 0 $runHermes.ExitCode ("hermes: execucao ok ({0})" -f ($runHermes.Output.Trim() -split "`n")[-1])
-    Assert-TextContains $runHermes.Output 'hermes: skills.external_dirs +=' 'hermes: mudanca aplicada e relatada'
-    Assert-TextContains $runHermes.Output 'conversa nova' 'hermes: aviso de conversa nova'
-
-    $external = Invoke-HermesCliValue -HomeDir $envHermes.Hermes -Key 'skills.external_dirs' -Exe $hermesExe
-    Assert-Equal 0 $external.ExitCode 'hermes: skills.external_dirs presente'
-    Assert-TextContains $external.Output 'D:\shared\skills' 'hermes: entrada existente preservada'
-    Assert-TextContains $external.Output $envHermes.Dist 'hermes: distribuicao adicionada'
-
-    $configText = Read-Utf8 -Path $hermesConfig
-    Assert-TextContains $configText 'creation_nudge_interval: 15' 'hermes: chave nao relacionada intacta'
-    Assert-TextContains $configText 'mcp-server-time' 'hermes: servidor MCP pessoal intacto'
-
-    $hermesBackups = @(Get-ChildItem -LiteralPath $envHermes.Backup -Directory -ErrorAction SilentlyContinue)
-    Assert-Equal 1 $hermesBackups.Count 'hermes: um diretorio de backup'
-    if ($hermesBackups.Count -eq 1) {
-        $hermesBackupFile = Join-Path $hermesBackups[0].FullName 'hermes\config.yaml'
-        Assert-FileExists -Path $hermesBackupFile -Message 'hermes: backup na origem hermes'
-        Assert-Equal $hermesOriginalSha (Get-Sha -Path $hermesBackupFile) 'hermes: bytes originais do config.yaml verificados'
-    }
-
-    $runHermes2 = Invoke-Sync -TestEnv $envHermes -WithHermes
-    Assert-Equal 0 $runHermes2.ExitCode 'hermes: segunda execucao exit 0'
-    Assert-TextContains $runHermes2.Output 'Nada a fazer; distribuicao ja sincronizada' 'hermes: idempotente na segunda execucao'
-    Assert-Equal 1 @(Get-ChildItem -LiteralPath $envHermes.Backup -Directory -ErrorAction SilentlyContinue).Count 'hermes: nenhum backup novo'
-}
-
-Write-Host '== hermes: entrada existente com ACENTO e ESPACO sobrevive sem corrupcao =='
-
-if ($hermesExe) {
-    # Os fontes PS do repo sao ASCII: a entrada esperada vem da propria fixture,
-    # entao nenhum acento precisa ser transcrito a mao aqui.
-    $accentFixture = Join-Path $repoRoot 'tests\fixtures\hermes\config-accented.yaml'
-    $entradaAcentuada = [regex]::Match((Read-Utf8 -Path $accentFixture), "external_dirs:\s*\[\s*'([^']+)'").Groups[1].Value
-    Assert-True ($entradaAcentuada.Contains([string][char]0xE7)) 'hermes acento: fixture carregada com a entrada acentuada'
-
-    $envAccent = New-TestEnv -Name 'sync-hermes-accent'
-    New-Item -ItemType Directory -Force -Path $envAccent.Hermes | Out-Null
-    Copy-Item -LiteralPath $accentFixture -Destination (Join-Path $envAccent.Hermes 'config.yaml') -Force
-
-    $runAccent = Invoke-Sync -TestEnv $envAccent -WithHermes
-    Assert-Equal 0 $runAccent.ExitCode ("hermes acento: execucao ok ({0})" -f ($runAccent.Output.Trim() -split "`n")[-1])
-    Assert-TextContains $runAccent.Output 'hermes: skills.external_dirs +=' 'hermes acento: mudanca aplicada e relatada'
-
-    $jsonAccent = Invoke-HermesCliJson -HomeDir $envAccent.Hermes -Key 'skills.external_dirs' -Exe $hermesExe
-    Assert-Equal 0 $jsonAccent.ExitCode 'hermes acento: leitura JSON ok'
-    $valoresAccent = @($jsonAccent.Value)
-    Assert-True ($valoresAccent -contains $entradaAcentuada) 'hermes acento: entrada existente intacta (acento byte a byte)'
-    Assert-True ($valoresAccent -contains 'D:\shared\skills') 'hermes acento: segunda entrada existente intacta'
-    Assert-True ($valoresAccent -contains $envAccent.Dist) 'hermes acento: distribuicao adicionada'
-    Assert-Equal 0 @($valoresAccent | Where-Object { $_ -match '\\x' }).Count 'hermes acento: nenhum escape hexadecimal literal no valor'
-
-    $configAccent = Read-Utf8 -Path (Join-Path $envAccent.Hermes 'config.yaml')
-    Assert-True ($configAccent.Contains($entradaAcentuada)) 'hermes acento: config.yaml mantem o caminho acentuado'
-    Assert-True (-not $configAccent.Contains('\\skills')) 'hermes acento: nenhuma barra dobrada no config.yaml'
-    Assert-True (-not $configAccent.Contains('\x')) 'hermes acento: nenhum escape hexadecimal no config.yaml'
-}
-
-Write-Host '== hermes: HERMES_HOME com acento nao derruba o alvo (hermes config path) =='
-
-if ($hermesExe) {
-    $cedilhaTil = [string]([char]0xE7) + [char]0xE3
-    $envAcentoHome = New-TestEnv -Name 'sync-hermes-home'
-    $homeAcentuado = Join-Path $envAcentoHome.Root ('hermes ' + $cedilhaTil)
-    New-Item -ItemType Directory -Force -Path $homeAcentuado | Out-Null
-    Copy-Item -LiteralPath $hermesFixture -Destination (Join-Path $homeAcentuado 'config.yaml') -Force
-
-    $runHome = Invoke-Sync -TestEnv $envAcentoHome -WithHermes -RootOverrides @{ HermesHome = $homeAcentuado }
-    Assert-Equal 0 $runHome.ExitCode ("hermes home acentuado: alvo aplicado ({0})" -f ($runHome.Output.Trim() -split "`n")[-1])
-    Assert-TextContains $runHome.Output 'hermes: skills.external_dirs +=' 'hermes home acentuado: mudanca aplicada e relatada'
-
-    $jsonHome = Invoke-HermesCliJson -HomeDir $homeAcentuado -Key 'skills.external_dirs' -Exe $hermesExe
-    Assert-Equal 0 $jsonHome.ExitCode 'hermes home acentuado: leitura JSON ok'
-    Assert-True (@($jsonHome.Value) -contains $envAcentoHome.Dist) 'hermes home acentuado: distribuicao na lista'
-}
-
-Write-Host '== hermes: CLI ausente vira pendencia do alvo, sem impedir os outros =='
-
-$envNoCli = New-TestEnv -Name 'sync-hermes-nocli'
-New-Item -ItemType Directory -Force -Path $envNoCli.Hermes | Out-Null
-Copy-Item -LiteralPath $hermesFixture -Destination (Join-Path $envNoCli.Hermes 'config.yaml') -Force
-$gitDir = Split-Path -Parent (Get-Command -Name git -CommandType Application | Select-Object -First 1).Source
-$previousPath = $env:PATH
-$env:PATH = ("{0};{1}\System32;{1}" -f $gitDir, $env:SystemRoot)
-try {
-    $runNoCli = Invoke-Sync -TestEnv $envNoCli -WithHermes
-} finally {
-    $env:PATH = $previousPath
-}
-Assert-True ($runNoCli.ExitCode -ne 0) 'hermes sem CLI: exit code diferente de 0'
-Assert-TextContains $runNoCli.Output 'Executavel do Hermes nao encontrado no PATH' 'hermes sem CLI: causa relatada'
-Assert-TextContains $runNoCli.Output '-SkipHermes' 'hermes sem CLI: orienta o -SkipHermes'
-foreach ($name in $skillsNames) {
-    Assert-True (Test-TreeShaMapEqual (Get-TreeShaMap -Path (Join-Path $envNoCli.Repo ".agents\skills\$name")) (Get-TreeShaMap -Path (Join-Path $envNoCli.Dist $name))) "hermes sem CLI: skill $name ainda assim aplicada"
-}
-Assert-FileExists -Path (Join-Path $envNoCli.Dist 'version.json') -Message 'hermes sem CLI: version.json gravado'
-
 Write-Host '== -SkipCodex: bloco nao tocado e skills aplicadas =='
 
 $envSkip = New-TestEnv -Name 'sync-skipcodex'
@@ -816,7 +663,7 @@ $envHookRun = New-TestEnv -Name 'sync-hook-run'
 $runHookInstall = Invoke-HooksInstaller -TestEnv $envHookRun
 Assert-Equal 0 $runHookInstall.ExitCode 'hook-run: instalador exit 0'
 $previousSyncArgs = $env:WORKFLOWS_SYNC_ARGS
-$env:WORKFLOWS_SYNC_ARGS = "-DistributionRoot '$($envHookRun.Dist)' -CodexRoot '$($envHookRun.Codex)' -HermesHome '$($envHookRun.Hermes)' -BackupRoot '$($envHookRun.Backup)' -SkipHermes"
+$env:WORKFLOWS_SYNC_ARGS = "-DistributionRoot '$($envHookRun.Dist)' -CodexRoot '$($envHookRun.Codex)' -BackupRoot '$($envHookRun.Backup)'"
 try {
     Write-Utf8 -Path (Join-Path $envHookRun.Repo 'commit-marker.txt') -Text "dispara o post-commit`n"
     $add = Invoke-Native -Command 'git' -Arguments @('-C', $envHookRun.Repo, 'add', '-A')

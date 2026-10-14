@@ -56,6 +56,18 @@ export function run(options) {
         const name = need(options, 'name'); book.justifications ||= {};
         book.justifications[name] = need(options, 'reason'); break;
       }
+      case 'size-exception': {
+        // Official, validated way to record a size exception. Never hand-edit the book.
+        const relative = need(options, 'path').replaceAll('\\', '/');
+        const reason = need(options, 'reason').trim();
+        if (reason.length < 20) fail('Excecao de tamanho exige justificativa arquitetural concreta (min. 20 caracteres)');
+        if (!book.scope.includes(relative)) fail(`Excecao de tamanho so para arquivo da tarefa: ${relative}`);
+        scopePath(book, relative);
+        book.sizeExceptions ||= {};
+        if (book.sizeExceptions[relative]?.reason === reason) fail(`Excecao de tamanho ja registrada: ${relative}`);
+        book.sizeExceptions[relative] = { reason, date: now(), revision: book.revision + 1 };
+        break;
+      }
       case 'authorize': {
         const quote = need(options, 'quote');
         const date = need(options, 'date');
@@ -129,7 +141,7 @@ export function run(options) {
         book.review = proof.verdict === 'APROVADA' ? entry : null;
         break;
       }
-      default: fail('Use init/show/freeze/add-request/authorize/decide/supersede/block/deliver/scope/next/table/review/post-commit/justify');
+      default: fail('Use init/show/freeze/add-request/authorize/decide/supersede/block/deliver/scope/next/table/review/post-commit/justify/size-exception');
     }
   });
 }

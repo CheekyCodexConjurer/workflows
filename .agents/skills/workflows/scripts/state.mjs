@@ -86,6 +86,19 @@ export function snapshot(book) {
     return [relative, fs.existsSync(file) ? digest(fs.readFileSync(file)) : '<deleted>'];
   }));
 }
+// Evidence reuse: a recorded run stays valid while the paths it actually observes are unchanged.
+// Paths outside that set cannot invalidate it, so unrelated work does not force re-runs.
+export function observedPaths(book, id, config, entries = []) {
+  const paths = new Set(entries);
+  for (const delivery of book.deliveries || []) {
+    if ((delivery.tests || []).includes(id)) for (const where of delivery.where || []) paths.add(where.replaceAll('\\', '/'));
+  }
+  for (const surface of config?.liveSurfaces || []) if (surface.test === id) for (const p of surface.paths) paths.add(p);
+  const declared = config?.tests?.[id]?.paths;
+  if (Array.isArray(declared)) for (const p of declared) paths.add(p);
+  // No declared/observed surface: keep the conservative whole-scope behaviour.
+  return paths.size ? [...paths].sort() : null;
+}
 export const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export function git(repo, argv, binary = false) {
   return execFileSync('git', ['-c', 'core.quotepath=false', '-C', repo, ...argv], { encoding: binary ? null : 'utf8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });

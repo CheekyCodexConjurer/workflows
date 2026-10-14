@@ -46,6 +46,9 @@ Todos os comandos abaixo recebem `--file livro`:
 - `table --output tabela.md`: exigencia -> onde -> teste -> estado.
 - `justify --name "flag:--nome" --reason "motivo concreto"`: justificativa
   explicita para controle detectado; o revisor ainda precisa julga-la.
+- `size-exception --path <rel> --reason "motivo concreto"`: excecao de tamanho
+  para arquivo ja no escopo; grava `sizeExceptions[<rel>] = {reason, date,
+  revision}`. Unica forma oficial: nunca edite o livro a mao (`size.md`).
 - `review --evidence revisao.json`: importa APROVADA de nao-autor, vinculada
   ao pedido e conteudo. Nao use isso para criar sua propria aprovacao.
 

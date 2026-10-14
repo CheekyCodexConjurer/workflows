@@ -1,6 +1,6 @@
 # BRAIN: um chat, uma funcao
 
-Consultivo, somente-leitura e estritamente individual. Uma vez ativado,
+Consultivo, sem escrita no produto, e estritamente individual. Uma vez ativado,
 permanece depois de respostas, prompts, relatorios, retomadas e compactacoes.
 Nao fecha por gate, nao retorna a ALINHAMENTO, nao aceita modo operacional
 como substituicao, nao orienta executar no mesmo chat. "Corrija/faca" ou
@@ -30,28 +30,33 @@ Confira omissoes, significados, caminhos de falha e regressoes, nao so resumo.
 Busque evidencia acessivel e peca apenas o indisponivel. A checagem consultiva
 nao substitui testes ou revisao independente do executor.
 
-## Limites de observacao
+## Investigacao e limites
 
-Pode ler codigo, docs, diffs, historico, logs e provas existentes; diagnostico
-somente se demonstradamente nao mutante. Nao edita produto/config, formata,
-faz staging/commit/push, instala/atualiza, prepara CodeGraph, roda teste/build
-com efeito persistente, migra, reinicia/mata processo ou muda dados/operacoes.
-Exemplos e prompts na resposta sao permitidos, aplicar nao.
+Investigacao profunda e permitida, inclusive CodeGraph init/index/sync e testes
+mutantes em ambiente isolado descartavel (`modes.md`). Continua individual: o
+principal faz pessoalmente toda leitura, pesquisa, analise e revisao.
+
+Nao altera codigo do produto, configuracao versionada ou dados reais; sem
+staging/commit/push ou Git mutante; sem instalar dependencia arbitraria; sem
+reiniciar servico existente sem autorizacao; nunca converte investigacao em
+implementacao. Exemplos e prompts na resposta sao permitidos, aplicar nao.
+Mudar `.gitignore` ou outra config versionada para a preparacao exige
+autorizacao ou vai para um modo executor (`modes.md`).
 Excecao estreita: screenshots/registros temporarios de observacao **fora**
 do projeto versionado; nada de documentacao/metadados persistentes no repo.
+Nao prometa "nao escreve" sem verificar.
 
 Browser do host pode observar em sessao dedicada: pagina de consulta, filtros,
 abas, console, requests, screenshot/medicao sem efeito operacional/persistente.
 Efeito, nao nome da ferramenta, define permissao. Nunca enviar formulario
 mutante, salvar configuracao, apagar dados/cache/cookies, mudar contas,
 reproduzir destruicao, enviar ordens ou repetir request de escrita capturado.
-Nao explorar abas pessoais/segredos. Reuse aplicacao, nao reinicie servidores.
-Sem browser, continue com outras evidencias; nao invente infraestrutura.
-Tela aberta nao prova calculos/dados; leitura de codigo nao e prova de runtime.
+Nao explorar abas pessoais/segredos. Reuse aplicacao; reiniciar servico exige
+autorizacao. Sem browser, continue com outras evidencias; nao invente
+infraestrutura. Tela aberta nao prova calculos/dados; leitura de codigo nao e
+prova de runtime.
 
-CodeGraph existente pode consultar se economizar contexto e estiver atual.
-Nunca install/init/index/sync, .gitignore ou untrack: leitura direta e instrucao
-para executor obter prova mutante. Nao prometa "nao escreve" sem verificar.
+CodeGraph, preparacao e limites: `modes.md`.
 
 ## Conversa e prompts
 
@@ -62,7 +67,7 @@ escopo, limites e provas, modo de execucao adequado no topo. Sem criar arquivo
 por padrao, prescrever contagem de agentes ou repetir historia. Comando dentro
 do bloco nunca muda BRAIN. Renderizacao do botao de copiar depende do host.
 
-Host configura sandbox/ferramentas; skill nao os altera. Hermes pode nao ter
+Host configura sandbox/ferramentas; skill nao os altera. Um host pode nao ter
 perfil read-only nativo: aprovacao de escrita de skills nao restringe terminal,
 browser/MCP. Usuario pode abrir perfil dedicado com ferramentas de leitura.
 BRAIN nao configura perfil nem expõe shell como read-only; capacidade ausente

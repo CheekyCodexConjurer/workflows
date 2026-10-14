@@ -12,9 +12,6 @@
                em <CodexRoot>\AGENTS.md, com a linha de versao
                <!-- workflows version: <commit> <data> -->; o arquivo e criado quando
                ausente e o texto pessoal fora do bloco fica byte a byte intacto;
-    - hermes : garante <DistributionRoot> em skills.external_dirs pelo mecanismo
-               oficial (`hermes config set`, com $env:HERMES_HOME apontando para
-               -HermesHome); nunca reinstala nem reinicia nada;
     - ahk    : recarrega a instancia autorizada do Prompt Pad via
                ahk\reload-prompt-pad.ps1 somente quando o pad ja esta rodando;
                se nao estiver, pula e reporta.
@@ -27,13 +24,13 @@
 
   Falha em um alvo nao impede os outros: o resultado e reportado por alvo e a
   saida e diferente de 0 quando algo ficou pendente. Este script nunca mata
-  processos e nunca reinicia aplicativos; no maximo informa que o Hermes exige
-  conversa nova e que o Codex App pode exigir reabrir a conversa.
+  processos e nunca reinicia aplicativos; no maximo informa que o Codex App pode
+  exigir reabrir a conversa.
 
   Idempotencia: quando os hashes das tres skills ja batem, o bloco do Codex ja
-  esta na versao atual, o version.json esta gravado e o skills.external_dirs do
-  Hermes ja contem a distribuicao, nada e escrito (nem backup novo) e a execucao
-  termina com 'Nada a fazer'. Com -DryRun o plano e impresso sem nenhuma escrita.
+  esta na versao atual e o version.json esta gravado, nada e escrito (nem backup
+  novo) e a execucao termina com 'Nada a fazer'. Com -DryRun o plano e impresso
+  sem nenhuma escrita.
 
   Todas as raizes sao parametrizaveis para execucao isolada em diretorios
   temporarios sem tocar o HOME real; -RepoRoot deve apontar para um repositorio
@@ -44,13 +41,9 @@
   Raiz das skills globais (default: %USERPROFILE%\.agents\skills).
 .PARAMETER CodexRoot
   Raiz de configuracao do Codex (default: %USERPROFILE%\.codex).
-.PARAMETER HermesHome
-  Home do Hermes (default: $env:HERMES_HOME quando definido, senao %LOCALAPPDATA%\hermes).
 .PARAMETER BackupRoot
   Raiz dos backups (default: %USERPROFILE%\.workflows-backups), layout
-  <timestamp-id>\<origem>\... com origens skills, codex e hermes.
-.PARAMETER SkipHermes
-  Nao mexe no Hermes (nem le nem escreve o config.yaml).
+  <timestamp-id>\<origem>\... com origens skills e codex.
 .PARAMETER SkipCodex
   Nao toca o bloco gerenciado do AGENTS.md do Codex.
 .PARAMETER SkipAhk
@@ -63,9 +56,7 @@ param(
     [string]$RepoRoot,
     [string]$DistributionRoot,
     [string]$CodexRoot,
-    [string]$HermesHome,
     [string]$BackupRoot,
-    [switch]$SkipHermes,
     [switch]$SkipCodex,
     [switch]$SkipAhk,
     [switch]$DryRun
@@ -76,10 +67,6 @@ $ErrorActionPreference = 'Stop'
 if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 if (-not $DistributionRoot) { $DistributionRoot = Join-Path $HOME '.agents\skills' }
 if (-not $CodexRoot) { $CodexRoot = Join-Path $HOME '.codex' }
-if (-not $HermesHome) {
-    if ($env:HERMES_HOME) { $HermesHome = $env:HERMES_HOME }
-    else { $HermesHome = Join-Path $env:LOCALAPPDATA 'hermes' }
-}
 if (-not $BackupRoot) { $BackupRoot = Join-Path $HOME '.workflows-backups' }
 
 $newSkills      = @('workflows', 'codegraph', 'evidence-first')
@@ -95,8 +82,6 @@ $script:repoRootFull     = $null
 $script:version          = $null
 $script:skillHashes      = $null
 $script:contentHash      = $null
-$script:hermesExe        = $null
-$script:hermesHomeBefore = $env:HERMES_HOME
 
 function Add-Change { param([string]$Message) $script:changes.Add($Message) }
 function Add-Note { param([string]$Message) $script:notes.Add($Message) }
@@ -206,13 +191,12 @@ function Get-SafeBackupLeaf {
     return "_abs_${leaf}_$hex"
 }
 
-# Origem do backup: skills / codex / hermes (identifica o alvo de onde veio).
+# Origem do backup: skills / codex (identifica o alvo de onde veio).
 function Get-BackupRelativePath {
     param([string]$FullPath)
     $roots = @(
         [pscustomobject]@{ Label = 'skills'; Path = (Get-NormalizedFullPath -Path $DistributionRoot) },
-        [pscustomobject]@{ Label = 'codex'; Path = (Get-NormalizedFullPath -Path $CodexRoot) },
-        [pscustomobject]@{ Label = 'hermes'; Path = (Get-NormalizedFullPath -Path $HermesHome) }
+        [pscustomobject]@{ Label = 'codex'; Path = (Get-NormalizedFullPath -Path $CodexRoot) }
     )
     foreach ($root in $roots) {
         if ($FullPath.Equals($root.Path, [StringComparison]::OrdinalIgnoreCase)) {
@@ -426,186 +410,6 @@ function Sync-SkillsTarget {
     return $result
 }
 
-# ---- Hermes (mecanismo oficial: `hermes config get|set`) -------------------
-
-function Invoke-HermesCli {
-    param([string[]]$Arguments)
-    $script:hermesExe = Get-HermesExecutable
-    if (-not $script:hermesExe) {
-        throw 'Executavel do Hermes nao encontrado no PATH (use -SkipHermes para pular este alvo).'
-    }
-    $env:HERMES_HOME = Get-NormalizedFullPath -Path $HermesHome
-    # stderr de comando nativo com 2>&1 vira ErrorRecord no pipeline; com Stop isso
-    # aborta a execucao. Reduzir para Continue durante a chamada mantem o texto e o
-    # exit code observaveis sem transformar mensagem esperada em excecao. A saida do
-    # CLI e UTF-8: com o codepage OEM do console o PowerShell 5.1 decodifica errado e
-    # corrompe acentos (o caminho do config.yaml com acento vira mojibake e o alvo
-    # falha; um caminho acentuado em skills.external_dirs sai corrompido ao regravar).
-    # stdout e stderr sao separados por tipo para que a leitura JSON nunca receba
-    # texto de diagnostico junto.
-    $previousErrorAction = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $previousOutputEncoding = $null
-    $stdoutLines = @()
-    $stderrLines = @()
-    $code = $null
-    try {
-        try {
-            $previousOutputEncoding = [Console]::OutputEncoding
-            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        } catch {
-            $previousOutputEncoding = $null
-        }
-        $merged = & $script:hermesExe @Arguments 2>&1
-        $code = $LASTEXITCODE
-        foreach ($item in @($merged)) {
-            if ($item -is [System.Management.Automation.ErrorRecord]) { $stderrLines += $item.ToString() }
-            else { $stdoutLines += [string]$item }
-        }
-    } finally {
-        if ($null -ne $previousOutputEncoding) {
-            try { [Console]::OutputEncoding = $previousOutputEncoding } catch { }
-        }
-        $ErrorActionPreference = $previousErrorAction
-        if ($null -ne $script:hermesHomeBefore) { $env:HERMES_HOME = $script:hermesHomeBefore }
-        else { Remove-Item Env:HERMES_HOME -ErrorAction SilentlyContinue }
-    }
-    $stdout = ($stdoutLines | Out-String)
-    $stderr = ($stderrLines -join "`n")
-    return [pscustomobject]@{
-        Output   = ($stdout + $stderr)
-        StdOut   = $stdout
-        StdErr   = $stderr
-        ExitCode = $code
-    }
-}
-
-function Get-HermesExecutable {
-    $command = Get-Command -Name hermes -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $command) { return $null }
-    if ($command.Path) { return $command.Path }
-    return $command.Source
-}
-
-# Leitura estruturada oficial: `hermes config get <chave> --json` + ConvertFrom-Json.
-# Nunca reinterpreta o dump YAML por linhas -- um caminho citado/escapado (acento,
-# espaco, barra) nao passa por heuristica nenhuma antes de ser comparado ou regravado.
-# Chave ausente devolve $null (o CLI sai != 0 com "Config key not set" no stderr).
-function Get-HermesSetting {
-    param([string]$Key)
-    $run = Invoke-HermesCli -Arguments @('config', 'get', $Key, '--json')
-    $stdout = (($run.StdOut -replace "`r`n", "`n").Trim()).TrimStart([char]0xFEFF)
-    $stderrText = (($run.StdErr -replace "`r`n", "`n").Trim())
-    if ($run.ExitCode -ne 0) {
-        if ($stdout -ne '') { throw "hermes config get $Key --json saiu com codigo $($run.ExitCode) e saida inesperada: $stdout" }
-        if ($stderrText -match 'Config key not set') { return $null }
-        if ($stderrText -eq '') { return $null }
-        throw "hermes config get $Key --json falhou: $stderrText"
-    }
-    if ($stdout -eq '' -or $stdout -ieq 'null') { return $null }
-    try {
-        return ($stdout | ConvertFrom-Json)
-    } catch {
-        throw "hermes config get $Key --json devolveu JSON invalido: $stdout"
-    }
-}
-
-function Set-HermesSetting {
-    param([string]$Key, [string]$Literal)
-    $run = Invoke-HermesCli -Arguments @('config', 'set', $Key, $Literal)
-    if ($run.ExitCode -ne 0) { throw "hermes config set $Key falhou: $($run.Output.Trim())" }
-}
-
-function ConvertTo-YamlQuoted {
-    param([string]$Value)
-    return "'" + ($Value -replace "'", "''") + "'"
-}
-
-function ConvertTo-YamlStringList {
-    param([string[]]$Items)
-    return '[' + (($Items | ForEach-Object { ConvertTo-YamlQuoted $_ }) -join ', ') + ']'
-}
-
-function ConvertTo-SettingList {
-    param($Value)
-    if ($null -eq $Value) { return @() }
-    if ($Value -is [array]) { return @($Value) }
-    if ($Value -is [bool]) { return @([string]$Value) }
-    return @([string]$Value)
-}
-
-function Test-SamePath {
-    param([string]$PathA, [string]$PathB)
-    if ([string]::IsNullOrWhiteSpace($PathA) -or [string]::IsNullOrWhiteSpace($PathB)) { return $false }
-    return (Get-NormalizedFullPath -Path $PathA).Equals((Get-NormalizedFullPath -Path $PathB), [StringComparison]::OrdinalIgnoreCase)
-}
-
-function Test-ListContainsPath {
-    param([string[]]$Items, [string]$Path)
-    foreach ($item in $Items) {
-        if (Test-SamePath -PathA $item -PathB $Path) { return $true }
-    }
-    return $false
-}
-
-# Estado do alvo Hermes: Current quando o skills.external_dirs ja contem a
-# distribuicao; Detail explica quando o alvo nao pode nem ser avaliado.
-function Get-HermesState {
-    if (-not (Get-HermesExecutable)) {
-        return [pscustomobject]@{ Current = $false; Detail = 'Executavel do Hermes nao encontrado no PATH (use -SkipHermes para pular este alvo).' }
-    }
-    $configPath = Join-Path (Get-NormalizedFullPath -Path $HermesHome) 'config.yaml'
-    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
-        return [pscustomobject]@{ Current = $false; Detail = "config.yaml do Hermes ausente: $configPath" }
-    }
-    $pathProbe = Invoke-HermesCli -Arguments @('config', 'path')
-    $reported = ($pathProbe.StdOut -replace "`r`n", "`n").Trim()
-    if ($pathProbe.ExitCode -ne 0) {
-        $probeDetail = (($pathProbe.StdOut + $pathProbe.StdErr) -replace "`r`n", "`n").Trim()
-        return [pscustomobject]@{ Current = $false; Detail = "hermes config path falhou: $probeDetail" }
-    }
-    if (-not (Test-SamePath -PathA $reported -PathB $configPath)) {
-        return [pscustomobject]@{ Current = $false; Detail = "o Hermes nao esta apontando para o config.yaml esperado. Esperado: $configPath; reportado: $reported" }
-    }
-    $external = ConvertTo-SettingList (Get-HermesSetting 'skills.external_dirs')
-    if (Test-ListContainsPath -Items $external -Path $DistributionRoot) {
-        return [pscustomobject]@{ Current = $true; Detail = '' }
-    }
-    return [pscustomobject]@{ Current = $false; Detail = '' }
-}
-
-function Sync-HermesTarget {
-    $state = Get-HermesState
-    if ($state.Current) { return 'unchanged' }
-    if ($state.Detail) { throw $state.Detail }
-    $root = Get-NormalizedFullPath -Path $DistributionRoot
-    if ($DryRun) {
-        Add-Change ("[DryRun] hermes: adicionaria {0} em skills.external_dirs (hermes config set)" -f $root)
-        return 'planned'
-    }
-    $configPath = Join-Path (Get-NormalizedFullPath -Path $HermesHome) 'config.yaml'
-    Backup-Path $configPath
-    $external = ConvertTo-SettingList (Get-HermesSetting 'skills.external_dirs')
-    if (Test-ListContainsPath -Items $external -Path $root) { $desired = @($external) }
-    else { $desired = @($external) + $root }
-    Set-HermesSetting -Key 'skills.external_dirs' -Literal (ConvertTo-YamlStringList $desired)
-    $after = ConvertTo-SettingList (Get-HermesSetting 'skills.external_dirs')
-    if (-not (Test-ListContainsPath -Items $after -Path $root)) {
-        throw 'skills.external_dirs nao contem a distribuicao apos hermes config set'
-    }
-    # A conferencia nao se limita ao que foi adicionado: cada entrada anterior precisa
-    # sobreviver a regravacao (acento, espaco e barra inclusos), senao uma corrupcao
-    # silenciosa passaria como sucesso.
-    foreach ($entry in @($external)) {
-        if (-not (Test-ListContainsPath -Items $after -Path $entry)) {
-            throw "skills.external_dirs perdeu ou corrompeu a entrada existente '$entry' apos hermes config set"
-        }
-    }
-    Add-Change ("hermes: skills.external_dirs += {0} (mecanismo oficial)" -f $root)
-    Add-Note 'hermes: skills novas valem em conversa nova do Hermes (nada e reiniciado por este script).'
-    return 'updated'
-}
-
 # ---- Prompt Pad (AHK) ------------------------------------------------------
 
 function Get-PowerShellExe {
@@ -683,7 +487,6 @@ function Get-VersionJson {
     $targetsObj = [ordered]@{
         skills = [ordered]@{ root = (Get-NormalizedFullPath -Path $DistributionRoot) }
         codex  = [ordered]@{ agents = (Get-NormalizedFullPath -Path (Join-Path (Get-NormalizedFullPath -Path $CodexRoot) 'AGENTS.md')) }
-        hermes = [ordered]@{ home = (Get-NormalizedFullPath -Path $HermesHome) }
         ahk    = [ordered]@{ reload = (Get-NormalizedFullPath -Path (Join-Path $script:repoRootFull 'ahk\reload-prompt-pad.ps1')) }
     }
     $obj = [ordered]@{ commit = $Commit; date = $Date; skills = $skillsObj; targets = $targetsObj }
@@ -720,7 +523,7 @@ function Assert-Preflight {
         throw "RepoRoot inexistente: $RepoRoot"
     }
     $script:repoRootFull = Get-NormalizedFullPath -Path $RepoRoot
-    foreach ($root in @($DistributionRoot, $CodexRoot, $HermesHome, $BackupRoot)) {
+    foreach ($root in @($DistributionRoot, $CodexRoot, $BackupRoot)) {
         if ([string]::IsNullOrWhiteSpace($root)) { throw 'Raiz vazia nao permitida.' }
         if (-not [IO.Path]::IsPathRooted($root)) { throw "Raiz nao absoluta: $root" }
     }
@@ -729,18 +532,13 @@ function Assert-Preflight {
     if (Test-PathOverlap -PathA $DistributionRoot -PathB $script:repoRootFull) {
         throw "DistributionRoot e RepoRoot nao podem ser iguais nem estar um dentro do outro: $DistributionRoot / $RepoRoot"
     }
-    foreach ($nested in @($CodexRoot, $HermesHome)) {
-        if (Test-PathInside -Path $nested -Root $script:repoRootFull) {
-            throw "Raiz de configuracao nao pode ser igual a nem estar dentro de RepoRoot: $nested / $RepoRoot"
-        }
+    if (Test-PathInside -Path $CodexRoot -Root $script:repoRootFull) {
+        throw "Raiz de configuracao nao pode ser igual a nem estar dentro de RepoRoot: $CodexRoot / $RepoRoot"
     }
     if (Test-PathOverlap -PathA $DistributionRoot -PathB $CodexRoot) {
         throw "DistributionRoot e CodexRoot nao podem ser iguais nem estar um dentro do outro: $DistributionRoot / $CodexRoot"
     }
-    if (Test-PathOverlap -PathA $DistributionRoot -PathB $HermesHome) {
-        throw "DistributionRoot e HermesHome nao podem ser iguais nem estar um dentro do outro: $DistributionRoot / $HermesHome"
-    }
-    foreach ($protected in @($script:repoRootFull, $DistributionRoot, $CodexRoot, $HermesHome)) {
+    foreach ($protected in @($script:repoRootFull, $DistributionRoot, $CodexRoot)) {
         if (Test-PathInside -Path $BackupRoot -Root $protected) {
             throw "BackupRoot nao pode ser igual a nem estar dentro de $protected : $BackupRoot"
         }
@@ -774,7 +572,6 @@ function Invoke-SyncDelivery {
     Write-Host ("Versao:    {0} sha256:{1}" -f $versionText, $script:contentHash.Substring(0, 16))
     Write-Host ("Dist:      {0}" -f $distRoot)
     if ($SkipCodex) { Write-Host 'Codex:     pulado (-SkipCodex)' } else { Write-Host ("Codex:     {0}" -f (Get-NormalizedFullPath -Path $CodexRoot)) }
-    if ($SkipHermes) { Write-Host 'Hermes:    pulado (-SkipHermes)' } else { Write-Host ("Hermes:    {0}" -f (Get-NormalizedFullPath -Path $HermesHome)) }
     if ($SkipAhk) { Write-Host 'Ahk:       pulado (-SkipAhk)' } else { Write-Host 'Ahk:       recarga se o Prompt Pad estiver rodando' }
     Write-Host ("Backup:    {0}" -f (Get-NormalizedFullPath -Path $BackupRoot))
     if ($DryRun) { Write-Host '[DryRun] plano somente; nada sera escrito.' }
@@ -800,18 +597,8 @@ function Invoke-SyncDelivery {
     if (Test-Path -LiteralPath $versionPath -PathType Leaf) {
         try { $versionCurrent = (((Read-Text $versionPath) -replace "`r`n", "`n") -ceq $versionJson) } catch { $versionCurrent = $false }
     }
-    $hermesCurrent = $true
-    if (-not $SkipHermes) {
-        $hermesCurrent = $false
-        try {
-            $probe = Get-HermesState
-            if ($probe.Current) { $hermesCurrent = $true }
-        } catch {
-            $hermesCurrent = $false
-        }
-    }
 
-    if ($skillsCurrent -and $codexCurrent -and $versionCurrent -and $hermesCurrent) {
+    if ($skillsCurrent -and $codexCurrent -and $versionCurrent) {
         Write-Host ("Nada a fazer; distribuicao ja sincronizada (versao {0})." -f $versionText)
         return 0
     }
@@ -836,18 +623,6 @@ function Invoke-SyncDelivery {
         } catch {
             $results['codex'] = 'failed'
             Add-Problem ("codex: {0}" -f $_.Exception.Message)
-        }
-    }
-
-    if ($SkipHermes) {
-        $results['hermes'] = 'skipped'
-        Add-Note 'hermes: nao tocado (-SkipHermes).'
-    } else {
-        try {
-            $results['hermes'] = Sync-HermesTarget
-        } catch {
-            $results['hermes'] = 'failed'
-            Add-Problem ("hermes: {0}" -f $_.Exception.Message)
         }
     }
 

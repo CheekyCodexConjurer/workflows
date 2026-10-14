@@ -12,7 +12,7 @@ structural context and save tokens, context, broad reads, and grep/read cycles.
 
 Preparing and maintaining CodeGraph is pre-authorized auxiliary infrastructure,
 not a product edit. It is allowed even in `ALINHAMENTO` and no-write modes,
-except the consultative `BRAIN`, and never widens a mode's permission.
+including the consultative `BRAIN`, and never widens a mode's permission.
 
 ## Use it first
 
@@ -44,10 +44,11 @@ documentation text go to textual search.
 
 ## Preparation (pre-authorized)
 
-No additional confirmation is needed for CodeGraph preparation. The single
-exception is the consultative `BRAIN` mode: it consults an existing index only,
-never prepares, maintains, or untracks anything, and hands any preparation to
-the executor (workflows contract).
+No additional confirmation is needed for CodeGraph preparation. This holds in
+every mode, including the consultative `BRAIN` and `ALINHAMENTO`: preparation is
+auxiliary infrastructure, not a product edit, so it never converts investigation
+into implementation. BRAIN remains strictly individual (no subagents) and still
+must not change product code, versioned configuration, or real data.
 
 - Tool or integration missing: install and configure it through the official
   mechanism only. On Windows use the official PowerShell installer
@@ -161,9 +162,11 @@ Auxiliary skill for the existing modes; there is no CodeGraph workflow mode.
   question about how changes relate.
 - `AUDIT.FIX`: when it helps map audit areas, understand repair impact, and
   revisit affected dependencies.
-- `BRAIN`: consult an existing index only; never install, `init`, `index`,
-  `sync`, or touch `.gitignore` — read directly instead and hand preparation to
-  the executor.
+- `BRAIN`: prepare, consult, and maintain the index like any other mode (install,
+  `init`, `index`, `sync`); never a subagent, and never a product/config/data
+  change disguised as investigation. If preparation would change versioned
+  configuration such as `.gitignore`, ask for authorization or hand it to an
+  executor.
 
 ## Subagents
 

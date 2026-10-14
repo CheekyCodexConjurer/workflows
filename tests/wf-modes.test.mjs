@@ -1,0 +1,322 @@
+// MODES-TESTS front: contract consistency of the consultative modes (BRAIN / ALINHAMENTO).
+//
+// Layer A reads the contract TEXT (references/**, SKILL.md, AGENTS.md, README.md and
+// .agents/skills/codegraph/SKILL.md) and checks the harmonised semantics required by the
+// request (sections 2, 3, 5.5, 7, 8): CodeGraph preparation is allowed in BRAIN, the
+// no-subagent rule is hard and exclusive to both consultative modes, the nine-mode
+// permission table is unchanged, ALINHAMENTO is the no-mode default and diagnostics do not
+// authorise implementation.
+//
+// Layer B drives the REAL scripts through tests/wf-helpers.mjs: no book for the consultative
+// modes, a mutating diagnostic allowed inside the declared scratch while an in-repo write
+// outside the task scope is refused, and the scope rules the ledger/gate actually enforce.
+//
+// Both roots are overridable (`WF_CONTRACT_ROOT`, `WF_SCRIPTS`) so this suite can be pointed
+// at the previous state (`git show HEAD:<path>`) and proven RED before going green.
+//
+// Known uncovered gap (asserted, not invented): the ledger has NO rule forbidding two
+// deliveries of the same book from claiming the SAME file as independent work. See the test
+// `B8c`. Nothing here pretends that rule exists.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { repoRoot, fixture, init, call, ok, refused, read, write, git, watch, assertion, approve, gate } from './wf-helpers.mjs';
+
+// ---------------------------------------------------------------- layer A helpers
+
+const contractRoot = process.env.WF_CONTRACT_ROOT || repoRoot;
+const contractFiles = root => [
+  ...fs.readdirSync(path.join(root, '.agents/skills/workflows/references')).filter(n => n.endsWith('.md')).sort()
+    .map(n => `.agents/skills/workflows/references/${n}`),
+  '.agents/skills/workflows/SKILL.md',
+  'AGENTS.md',
+  'README.md',
+  '.agents/skills/codegraph/SKILL.md',
+];
+const text = rel => fs.readFileSync(path.join(contractRoot, rel), 'utf8');
+// Blank-line paragraphs, whitespace flattened. Matching a first-sentence window per paragraph
+// keeps a prohibition written elsewhere in a long paragraph from creating a false positive.
+const paragraphs = source => source.split(/\n\s*\n/).map(p => p.replace(/\s+/g, ' ').trim()).filter(Boolean);
+// A `##` section with its body: headings are their own paragraph, so section semantics must be
+// read as heading + following lines up to the next heading of the same level.
+const section = (source, heading) => {
+  const lines = source.split(/\r?\n/);
+  const start = lines.findIndex(l => new RegExp(`^##\\s+${heading}`, 'i').test(l));
+  if (start < 0) return null;
+  const rest = lines.slice(start + 1).findIndex(l => /^##\s/.test(l));
+  return lines.slice(start, rest < 0 ? undefined : start + 1 + rest).join('\n');
+};
+const hitsOf = (rel, checks) => {
+  const found = [];
+  for (const paragraph of paragraphs(text(rel))) {
+    for (const [name, pattern, also] of checks) {
+      const match = pattern.exec(paragraph);
+      if (match && (!also || also.test(paragraph))) found.push(`${rel} [${name}] "${match[0].slice(0, 110)}"`);
+    }
+  }
+  return found;
+};
+
+// Requirement 1, targeted patterns. Each one is anchored on a concrete claim shape rather
+// than on the mode name alone; the false-positive probe (see the hand-off report) shows all
+// four produce zero matches on legitimate positive wording.
+const SEP = '[\\s`*_]*';
+export const forbiddenCodeGraphClaims = [
+  // "CodeGraph preparation is authorized ... except BRAIN" / "except the consultative `BRAIN`".
+  ['excecao-de-preparo-no-modo',
+    new RegExp(`(?:exceto|except)${SEP}(?:(?:o|os|a|as|the|no|na|modo|mode|consultiv\\w*|consultative)${SEP})*(?:BRAIN|ALINHAMENTO)`, 'i'),
+    /(?:CodeGraph|codegraph|prepar\w*|\binit\b|\bindex\b|\bsync\b)/],
+  // "BRAIN ... <negation> <prep>" inside one paragraph.
+  ['modo-com-negacao-de-preparo',
+    new RegExp(`(?:BRAIN|ALINHAMENTO)[\\s\\S]{0,120}?\\b(?:nunca|nao|never|sem|nem|without|nada de)${SEP}(?:\\S+\\s+){0,3}\\b(?:init|index|sync|prepar\\w*|install\\w*|instal\\w*|untrack)\\b`, 'i'),
+    null],
+  // "<prep> ... forbidden/not authorized/excluded ... <mode>".
+  ['proibicao-explicita-do-preparo',
+    new RegExp(`\\b(?:init|index|sync|prepar\\w*|install\\w*|instal\\w*|untrack)\\b[^.]{0,60}?\\b(?:proibid\\w*|nao\\s+autorizad\\w*|forbidden|not\\s+authorized|exclu\\w*)\\b[^.]{0,80}?(?:BRAIN|ALINHAMENTO)`, 'i'),
+    null],
+  // "<mode> ... forbidden/not authorized ... <prep>".
+  ['modo-com-proibicao-explicita',
+    new RegExp(`(?:BRAIN|ALINHAMENTO)[^.]{0,80}?\\b(?:proibid\\w*|nao\\s+autorizad\\w*|forbidden|not\\s+authorized|exclu\\w*)\\b[^.]{0,60}?\\b(?:init|index|sync|prepar\\w*|install\\w*|instal\\w*|untrack)\\b`, 'i'),
+    null],
+];
+const AUTHORISES_BRAIN = /(?:inclusive|incluindo|including)[^.]{0,60}?BRAIN/i;
+
+// ---------------------------------------------------------------- layer A: contract text
+
+test('A1: nenhum contrato nega preparo de CodeGraph a BRAIN/ALINHAMENTO, e a autorizacao existe', () => {
+  const hits = contractFiles(contractRoot).flatMap(rel => hitsOf(rel, forbiddenCodeGraphClaims));
+  assert.deepEqual(hits, [], `afirmacao proibida sobre preparo de CodeGraph:\n${hits.join('\n')}`);
+
+  // Positive control: without this, deleting the files would make the scan pass vacuously.
+  const modes = paragraphs(text('.agents/skills/workflows/references/modes.md'))
+    .filter(p => AUTHORISES_BRAIN.test(p) && /(?:todos|every|all)/i.test(p));
+  assert.ok(modes.length, 'modes.md deve autorizar CodeGraph em todos os modos, inclusive BRAIN');
+  const codegraph = paragraphs(text('.agents/skills/codegraph/SKILL.md'))
+    .filter(p => AUTHORISES_BRAIN.test(p) && /(?:prepar|install|init|index|sync)/i.test(p));
+  assert.ok(codegraph.length, 'codegraph/SKILL.md deve autorizar preparo incluindo BRAIN');
+});
+
+test('A2: regra dura e exclusiva de subagentes e declarada para BRAIN e ALINHAMENTO', () => {
+  const modes = text('.agents/skills/workflows/references/modes.md');
+  const body = section(modes, 'Sem subagentes');
+  assert.ok(body, 'modes.md precisa de uma secao dedicada "Sem subagentes"');
+  assert.match(body, /BRAIN/, 'a secao deve nomear BRAIN');
+  assert.match(body, /ALINHAMENTO/, 'a secao deve nomear ALINHAMENTO');
+  assert.match(body, /exclusiv/i, 'a regra deve ser declarada exclusiva desses dois modos');
+  assert.match(body, /sem subagente|nenhum subagente/i, 'a secao deve enunciar a proibicao');
+
+  const delegation = text('.agents/skills/workflows/references/delegation.md');
+  const rule = paragraphs(delegation).find(p => /individua/i.test(p) && /BRAIN/.test(p));
+  assert.ok(rule, 'delegation.md deve declarar a individualidade');
+  assert.match(rule, /ALINHAMENTO/, 'delegation.md deve incluir ALINHAMENTO na mesma regra dura');
+});
+
+test('A3: SKILL.md mantem exatamente nove modos com as mesmas permissoes', () => {
+  const rows = [...text('.agents/skills/workflows/SKILL.md')
+    .matchAll(/^\| ([A-Z.]+) \| (no-write|write|git-only) \| (.+) \|$/gm)]
+    .map(m => ({ mode: m[1], permission: m[2], closes: m[3].trim() }));
+  assert.equal(rows.length, 9, `a tabela de permissoes deve ter nove modos, achou ${rows.length}`);
+  assert.deepEqual(Object.fromEntries(rows.map(r => [r.mode, r.permission])), {
+    'RESEARCH.DEEP': 'no-write', DELIVER: 'write', REVIEW: 'no-write', COMMIT: 'git-only',
+    'BUG.INV': 'no-write', 'BUG.FIX': 'write', DEBUG: 'write', 'AUDIT.FIX': 'write', BRAIN: 'no-write',
+  });
+  rows.forEach(r => assert.ok(r.closes.length, `modo ${r.mode} sem descricao de fechamento`));
+});
+
+test('A4: ALINHAMENTO e o padrao sem modo, consultivo no produto e com diagnostico permitido', () => {
+  const skill = text('.agents/skills/workflows/SKILL.md');
+  const fallback = paragraphs(skill).find(p => /Sem modo:/.test(p));
+  assert.ok(fallback, 'SKILL.md deve declarar o padrao sem modo');
+  assert.match(fallback, /\*\*ALINHAMENTO\*\*/, 'o padrao sem modo deve ser ALINHAMENTO');
+  assert.match(fallback, /sem alterar produto/i, 'ALINHAMENTO nao altera o produto');
+
+  const body = section(text('.agents/skills/workflows/references/modes.md'), 'Sem modo: ALINHAMENTO');
+  assert.ok(body, 'modes.md precisa da secao "Sem modo: ALINHAMENTO"');
+  assert.match(body, /investigar/i, 'ALINHAMENTO pode investigar a fundo');
+  assert.match(body, /rodar testes e diagnosticos/i, 'ALINHAMENTO pode rodar testes e diagnosticos');
+  assert.match(body, /inclusive mutantes/i, 'diagnosticos mutantes sao permitidos');
+  assert.match(body, /ambiente isolado descartavel/i, 'diagnosticos mutantes exigem ambiente isolado');
+  assert.match(body, /\*\*Nao pode\*\*/i, 'a secao deve declarar o que ALINHAMENTO nao pode');
+  assert.match(body, /alterar produto/i, 'ALINHAMENTO nao altera produto');
+});
+
+test('A5: verbo imperativo e diagnostico nao autorizam implementacao', () => {
+  const rule = /Verbo imperativo nao autoriza executar/i;
+  assert.match(text('.agents/skills/workflows/SKILL.md'), rule, 'SKILL.md deve trazer a regra do verbo imperativo');
+  assert.match(text('.agents/skills/workflows/references/modes.md'), rule, 'modes.md deve trazer a regra do verbo imperativo');
+  assert.match(text('AGENTS.md'), /Nunca deduza permissao de verbo imperativo/i, 'AGENTS.md deve trazer a regra do verbo imperativo');
+
+  const brain = text('.agents/skills/workflows/references/brain.md');
+  assert.match(brain, /nunca converte investigacao em\s+implementacao/i, 'brain.md: investigacao nao vira implementacao');
+  const modes = text('.agents/skills/workflows/references/modes.md');
+  assert.match(modes, /nem converter investigacao em implementacao/i, 'modes.md: investigacao nao vira implementacao');
+});
+
+// Scope change (REQ-181..190): Hermes Agent and Google Antigravity integrations were removed;
+// only Codex App remains. Delegation must therefore be host-neutral in the shared references,
+// with the Codex path still spelled out. `.agents/skills/workflows/references/**` and `SKILL.md`
+// are the shared contract for every host, so a removed host name there is a stale claim.
+test('A6: delegacao nos references e neutra de host, com o caminho Codex presente', () => {
+  const removedHosts = /Hermes|Antigravity|antigravity|hermes|delegate_task|invoke_subagent|manage_subagents/;
+  const shared = contractFiles(contractRoot).filter(rel => rel.startsWith('.agents/skills/workflows/'));
+  const stale = shared.filter(rel => removedHosts.test(text(rel)));
+  assert.deepEqual(stale, [], `references/ + SKILL.md nao podem citar host removido: ${stale.join(', ')}`);
+
+  const delegation = text('.agents/skills/workflows/references/delegation.md');
+  assert.match(delegation, /Codex/, 'delegation.md deve manter o caminho de delegacao do Codex');
+  assert.match(delegation, /ferramentas de subagentes do host/, 'delegacao e capacidade nativa do host, sem protocolo por host');
+  assert.match(delegation, /individua/i, 'a regra dura de BRAIN/ALINHAMENTO sobrevive a remocao dos hosts');
+
+  const hooks = text('.agents/skills/workflows/references/hooks.md');
+  assert.match(hooks, /Codex App/, 'hooks.md deve ser explicitamente do Codex App');
+  assert.match(hooks, /--host`? aceita somente `codex`/i, 'hooks.md deve declarar que so codex e aceito');
+});
+
+// REQ-191: reuse of an already-completed continuable subagent is preferred over opening a new
+// one when it holds relevant context and adequate permission, but useful parallelism is never
+// sacrificed for the sake of reuse. Both halves must stay stated, because dropping the second
+// turns the rule into a licence to serialise independent fronts.
+test('A7: reuso de subagente continuavel e preferido, sem sacrificar paralelismo util', () => {
+  const delegation = text('.agents/skills/workflows/references/delegation.md');
+  assert.match(delegation, /continu[aá]vel ja conclu[ií]do/i, 'delegation.md deve preferir retomar um continuavel ja concluido');
+  assert.match(delegation, /contexto relevante e a permiss[aã]o/i, 'o reuso exige contexto relevante e permissao adequada');
+  assert.match(delegation, /mensagem nativa do host/i, 'retomar a frente usa o mecanismo nativo do host, nao um externo');
+  assert.match(delegation, /Nunca sacrifique\s+paralelismo util/i, 'a regra nao pode virar desculpa para serializar frentes independentes');
+  assert.match(delegation, /nao meta;\s*a meta e concluir corretamente no menor tempo/i, 'reuso e economia de contexto, nao objetivo proprio');
+
+  // The three conditions for opening a NEW agent must all survive, or the rule becomes "always reuse".
+  assert.match(delegation, /paralelo e independente/i, 'trabalho independente justifica agente novo');
+  assert.match(delegation, /escopo e\s+incompativel/i, 'escopo/ permissao incompativel justifica agente novo');
+  assert.match(delegation, /retomada custaria mais/i, 'reuso mais caro que contexto limpo justifica agente novo');
+
+  // SKILL.md routes the rule without duplicating the detailed source.
+  const skill = text('.agents/skills/workflows/SKILL.md');
+  assert.match(skill, /Reaproveite frente continuavel concluida/i, 'SKILL.md deve apontar a politica de reuso');
+  assert.match(skill, /sem sacrificar paralelismo util/i, 'SKILL.md preserva a segunda metade da regra');
+  const sources = contractFiles(contractRoot).filter(rel => /continu[aá]vel ja conclu[ií]do/i.test(text(rel)));
+  assert.deepEqual(sources, ['.agents/skills/workflows/references/delegation.md'],
+    `a regra de reuso deve ter fonte detalhada unica; encontrada em: ${sources.join(', ')}`);
+});
+
+// ---------------------------------------------------------------- layer B: real scripts
+const forgedBook = (f, mode) => {
+  const original = fs.readFileSync(f.request, 'utf8');
+  write(f.file, { schema: 1, mode, id: 'forged', goal: 'g', origin: 'o', author: 'a', repo: f.repo, scratch: f.scratch,
+    requestFile: f.request, originalRequest: original, requestSha256: crypto.createHash('sha256').update(original).digest('hex'),
+    revision: 1, compactions: 0, deliveries: [], scope: [], needs: [], authorizations: [], decisions: [], blocks: [], runs: [] });
+  return f;
+};
+const guard = (f, argv, extra = []) => call('guard', '--repo', f.repo, '--scratch', f.scratch,
+  '--command-json', JSON.stringify(argv), ...extra);
+
+test('B6: BRAIN/ALINHAMENTO nao criam livro e nenhuma ferramenta aceita livro forjado nesses modos', async () => {
+  for (const mode of ['BRAIN', 'ALINHAMENTO']) {
+    const plain = fixture(), spec = read(plain.spec); spec.mode = mode; write(plain.spec, spec);
+    refused(call('ledger', 'init', '--file', plain.file, '--spec', plain.spec), /proibido/);
+    assert.equal(fs.existsSync(plain.file), false, `init nao pode criar livro em ${mode}`);
+
+    // Same book content, only the mode is forbidden: every reader must refuse to attach to it.
+    const f = forgedBook(fixture(), mode), expected = new RegExp(`Livro proibido no modo ${mode}`);
+    refused(call('ledger', 'show', '--file', f.file), expected);
+    refused(call('ledger', 'next', '--file', f.file, '--text', 'seguir'), expected);
+    refused(call('watch', '--ledger', f.file, '--timeout', '5', '--command-json', JSON.stringify(assertion(f))), expected);
+    refused(call('gate', '--ledger', f.file, '--table', path.join(f.root, 'table.md')), expected);
+    refused(call('handoff', '--ledger', f.file, '--output', path.join(f.root, 'handoff.md')), expected);
+    assert.equal(read(f.file).revision, 1, 'recusa nao pode mutar o livro');
+  }
+});
+
+test('B7: diagnostico mutante dentro do scratch declarado passa; escrita no repo fora do escopo e recusada', () => {
+  const f = fixture(), scope = path.join(f.root, 'scope.json');
+  write(scope, JSON.stringify(['work.txt']));
+
+  const inside = guard(f, ['touch', path.join(f.scratch, 'diag.txt')], ['--scope', scope]);
+  ok(inside);
+  assert.equal(JSON.parse(inside.out).decision, 'allow', 'diagnostico no scratch declarado e permitido');
+
+  const outside = guard(f, ['touch', path.join(f.repo, 'other.txt')], ['--scope', scope]);
+  refused(outside, /Fora da tarefa: other\.txt/);
+  assert.equal(fs.existsSync(path.join(f.repo, 'other.txt')), false, 'escrita fora do escopo nao pode ocorrer');
+
+  ok(guard(f, ['touch', path.join(f.repo, 'work.txt')], ['--scope', scope]));
+
+  // Protected paths stay protected even when a broad scope lists them.
+  const wide = path.join(f.root, 'wide.json');
+  write(wide, JSON.stringify(['work.txt', '.git/config']));
+  refused(guard(f, ['touch', path.join(f.repo, '.git', 'config')], ['--scope', wide]), /pasta protegida/i);
+});
+
+test('B8a: gate recusa arquivo de outra tarefa e o livro recusa escopo invalido', () => {
+  const f = init(fixture());
+  const paths = path.join(f.root, 'paths.json');
+  write(paths, JSON.stringify(['../outside.txt']));
+  refused(call('ledger', 'scope', '--file', f.file, '--paths', paths), /Fora da tarefa: \.\.\/outside\.txt/);
+  write(paths, JSON.stringify(['work.txt', 'work.txt']));
+  refused(call('ledger', 'scope', '--file', f.file, '--paths', paths), /Lista de arquivos invalida/);
+  write(paths, JSON.stringify(['/abs.txt']));
+  refused(call('ledger', 'scope', '--file', f.file, '--paths', paths), /Caminho relativo invalido/);
+
+  ok(git(f, 'init'));
+  write(path.join(f.repo, 'other-task.txt'), 'de outra tarefa\n');
+  ok(git(f, 'add', '--', 'work.txt', 'other-task.txt'));
+  const table = path.join(f.root, 'table.md');
+  ok(call('ledger', 'table', '--file', f.file, '--output', table));
+  refused(call('gate', '--ledger', f.file, '--table', table), /Arquivos de outra tarefa no commit: other-task\.txt/);
+
+  // A size exception is also restricted to the declared task files.
+  const reason = 'Coesao alta com responsabilidade unica clara e modularizacao real';
+  refused(call('ledger', 'size-exception', '--file', f.file, '--path', 'other.txt', '--reason', reason),
+    /Excecao de tamanho so para arquivo da tarefa: other\.txt/);
+  ok(call('ledger', 'size-exception', '--file', f.file, '--path', 'work.txt', '--reason', reason));
+  assert.equal(read(f.file).sizeExceptions['work.txt'].reason, reason);
+  refused(call('ledger', 'size-exception', '--file', f.file, '--path', 'work.txt', '--reason', reason),
+    /Excecao de tamanho ja registrada: work\.txt/);
+});
+
+// A delivery that cites a file outside the book scope cannot be honoured: the gate resolves
+// every delivered path through `scopePath` and refuses the escaping one.
+test('B8b: entrega citando arquivo fora do escopo do livro e recusada no gate', () => {
+  const f = init(fixture());
+  ok(git(f, 'init'));
+  ok(git(f, 'add', '--', 'work.txt'));
+  ok(watch(f, assertion(f), ['--test', 'result']));
+  const delivery = read(f.file).deliveries[0].id;
+  ok(call('ledger', 'deliver', '--file', f.file, '--item', delivery, '--status', 'complete',
+    '--where', JSON.stringify(['../escape.txt']), '--tests', JSON.stringify(['result'])));
+  assert.deepEqual(read(f.file).deliveries[0].where, ['../escape.txt'], 'deliver grava o caminho como declarado');
+
+  const prepared = { ...f, table: path.join(f.root, 'table.md'), review: path.join(f.root, 'review.json') };
+  approve(prepared);
+  refused(gate(prepared), /Fora da tarefa: \.\.\/escape\.txt/);
+});
+
+// KNOWN GAP, documented instead of invented: two deliveries of the same book may both be
+// recorded `complete` claiming the SAME file, and the gate still approves. The contract text
+// forbids two writers in the same area (`delegation.md`), but no script enforces it. This test
+// pins the observed behaviour so the gap is visible and must be reported, not silently assumed.
+test('B8c (lacuna conhecida): livro nao impede duas entregas concluidas no mesmo arquivo', () => {
+  const f = init(fixture());
+  const addendum = path.join(f.root, 'addendum.txt');
+  write(addendum, 'Segunda frente independente com outro resultado observavel.');
+  ok(call('ledger', 'add-request', '--file', f.file, '--source', addendum));
+  assert.equal(read(f.file).deliveries.length, 2, 'acrescimo deve criar a segunda entrega');
+
+  ok(git(f, 'init'));
+  ok(git(f, 'add', '--', 'work.txt'));
+  ok(watch(f, assertion(f), ['--test', 'result']));
+  for (const delivery of read(f.file).deliveries) {
+    ok(call('ledger', 'deliver', '--file', f.file, '--item', delivery.id, '--status', 'complete',
+      '--where', JSON.stringify(['work.txt']), '--tests', JSON.stringify(['result'])));
+  }
+  const claimed = read(f.file).deliveries.filter(d => d.status === 'complete' && d.where.includes('work.txt'));
+  assert.equal(claimed.length, 2, 'o livro aceita as duas entregas concluidas no mesmo arquivo (regra ausente)');
+
+  const prepared = { ...f, table: path.join(f.root, 'table.md'), review: path.join(f.root, 'review.json') };
+  approve(prepared);
+  const verdict = gate(prepared);
+  ok(verdict);
+  assert.equal(JSON.parse(verdict.out).verdict, 'APROVADO', 'o gate nao detecta o conflito de mesma area');
+});

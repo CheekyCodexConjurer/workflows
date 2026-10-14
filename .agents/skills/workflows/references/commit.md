@@ -7,9 +7,10 @@ mudancas e paths antes de editar; preserve trabalho existente/ambiguo.
 Antes de commit, confira que index e conteudo ainda sao os aprovados.
 
 `wf-gate --ledger livro --table tabela.md` confere staged so dentro do scope,
-conteudo igual ao testado, limite do projeto/justificativas, lista congelada completa,
-testes executados, RED para novos testes e revisao vinculada ao pedido/tabela.
-SizeExceptions no livro precisam de motivo revisado, nao numero inventado.
+conteudo igual ao testado, limite/justificativa do projeto (`size.md`), lista
+congelada completa, testes executados, RED para novos testes e revisao vinculada
+ao pedido/tabela. Excecao de tamanho no livro precisa de motivo revisado, nao
+numero inventado.
 Uma tabela que marca pendencias e entrega honesta, mas nao fecha DELIVER.
 Marcos que so ocorrem depois do commit (o proprio commit/sincronizacao) podem
 ter phase=post-commit e IDs em pendingAfterCommit do **revisor independente**.

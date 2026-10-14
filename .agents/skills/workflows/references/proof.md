@@ -30,9 +30,11 @@ O revisor recebe **pedido original e lista congelada**; compara cada linha,
 nao so diff ou relato. Item sem linha/prova e nao feito; o gate recusa omissao.
 Marque explicitamente parcial/nao feito; nao chame autoinspecao de independente.
 Teste faltante/antigo deixa gate aberto. `wf-gate --ledger livro --table tabela.md`
-confere scope staged, conteudo, limite configurado, todas as entregas/testes, RED para
+confere scope staged, conteudo, tamanho/excecao (`size.md`), todas as entregas e
+testes obrigatorios, RED para
 newTests, hashes e revisao APROVADA. `--preflight` confere antes de stage, mas
 nao autoriza commit e nao enfraquece prova/revisao. Superficies ao vivo em
 `.workflows.json` exigem execucao real, nao so simulado. Se houver ferramenta de
 mutacao configurada, rode nas linhas alteradas; sem ela, registre **pulado**.
-Recibos vinculam comandos, saidas, diff, configuracao e conteudo. Veja `commit.md`.
+Recibos vinculam comandos, saidas, diff, configuracao e conteudo. Fechamento
+local: `commit.md`.

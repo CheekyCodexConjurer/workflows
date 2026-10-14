@@ -20,16 +20,14 @@ function context(book) {
     'Nunca usar decisoes superadas. Revisor somente-leitura. Nenhum link para repo.'].join('\n');
 }
 function response(host, text, deny = false, event = 'SessionStart') {
-  if (host === 'codex') return deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: text } }
+  if (host !== 'codex') fail('Host desconhecido');
+  return deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: text } }
     : { hookSpecificOutput: { hookEventName: event, additionalContext: text } };
-  if (host === 'hermes') return deny ? { action: 'block', message: text } : { context: text };
-  if (host === 'antigravity') return deny ? { decision: 'deny', reason: text } : { injectSteps: [{ ephemeralMessage: text }] };
-  fail('Host desconhecido');
 }
 export function run(options, payload) {
   const host = need(options, 'host'), event = need(options, 'event');
-  if (!['codex', 'hermes', 'antigravity'].includes(host)) fail('Host desconhecido');
-  const allowed = host === 'antigravity' ? { decision: 'allow' } : {};
+  if (host !== 'codex') fail('Host desconhecido');
+  const allowed = {};
   const file = plainPath(need(options, 'ledger')), book = ledger(file);
   const config = forBook(book);
   if (event === 'resume') return response(host, context(book), false, payload.hook_event_name || 'SessionStart');
@@ -43,8 +41,8 @@ export function run(options, payload) {
     return allowed;
   }
   if (event !== 'guard') fail('Evento desconhecido');
-  const tool = host === 'antigravity' ? payload.toolCall?.name : payload.tool_name;
-  const input = host === 'antigravity' ? payload.toolCall?.args : payload.tool_input;
+  const tool = payload.tool_name;
+  const input = payload.tool_input;
   if (!tool || !input || typeof input !== 'object') fail('Payload de ferramenta desconhecido: nao liberar');
   const role = options.role || 'executor';
   if (role === 'reviewer') fail('Revisor somente-leitura: ferramenta de execucao/escrita recusada');
@@ -58,7 +56,8 @@ export function run(options, payload) {
     const watch = args(argv.slice(2));
     if (plainPath(need(watch, 'ledger')) !== file) fail('watch aponta para outro livro');
     const { argv: inner } = execution(watch, config);
-    inspect({ repo: book.repo, scratch: book.scratch, cwd: watch.cwd || book.repo, argv: inner, config });
+    inspect({ repo: book.repo, scratch: book.scratch, cwd: watch.cwd || book.repo, argv: inner, config,
+      scope: book.scope, book });
     if (path.basename(inner[0]).replace(/\.exe$/i, '') === 'git' && inner.includes('commit')) {
       check({ ledger: file, table: need(options, 'table') });
     }

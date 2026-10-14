@@ -7,18 +7,37 @@ do fechamento, pedido sem modo retorna a ALINHAMENTO. Nunca troque sozinho.
 ## Excecoes estreitas
 
 - CodeGraph-first: consulte estrutura primeiro; sem suporte, leia a fonte.
-  Preparar/manter CodeGraph e autorizado mesmo no-write, **exceto BRAIN**:
-  init/index/sync, `.codegraph/` ignorado e, se necessario, somente a entrada
-  `.codegraph/` em .gitignore e `git rm -r --cached .codegraph`, sem apagar
-  arquivos locais. Nunca commits/configuracao alheia/dependencias por isso.
-- BUG.INV: diagnosticos em ambiente temporario descartavel; nada de produto,
-  Git, dados reais ou estado persistente. Sem links para pastas do repo.
-- BRAIN prevalece sobre todas as excecoes: index existente ou leitura direta;
-  nada de preparacao, execucao mutante ou delegacao.
+  Preparar/manter CodeGraph e autorizado em **todos** os modos, inclusive
+  BRAIN e ALINHAMENTO: init/index/sync e `.codegraph/` ignorado. Mudar
+  `.gitignore` ou fazer `git rm -r --cached .codegraph` exige autorizacao
+  literal ou vai para um modo executor; nunca apague arquivos locais,
+  commite, toque configuracao alheia ou instale dependencia por isso.
+- Diagnostico em ambiente descartavel: BUG.INV (e os demais no-write) podem
+  rodar testes/checagens ali, sem tocar produto, Git, dados reais ou estado
+  persistente. Sem links para pastas do repo.
+
+## Sem modo: ALINHAMENTO
+
+Conversa consultiva. Pode investigar profundamente: ler codigo/arquitetura/
+dependencias/diff/historico, usar CodeGraph, rodar testes e diagnosticos
+inclusive mutantes em ambiente isolado descartavel, inspecionar trabalho de
+outros agentes e validar evidencia. **Nao pode** alterar produto, configuracao
+versionada ou dados reais, fazer staging/commit/push ou Git mutante, instalar
+dependencia arbitraria, reiniciar servico existente sem autorizacao, criar
+livro/checklist/handoff em arquivo, nem converter investigacao em implementacao.
+Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
+
+## Sem subagentes: BRAIN e ALINHAMENTO
+
+Regra dura e exclusiva desses dois modos: o principal faz pessoalmente toda
+leitura, pesquisa, analise e revisao, sem subagente nem delegacao a outro
+modelo. Nenhuma outra regra afrouxa isso. Todos os demais modos paralelizam
+normalmente (`delegation.md`). BRAIN detalhado em `brain.md`.
 
 ## RESEARCH.DEEP / REVIEW / BUG.INV
 
-Somente-leitura; sem gate de revisao de entrega ou commit.
+Somente-leitura no produto, com as permissoes de investigacao acima; sem gate
+de revisao de entrega ou commit.
 RESEARCH.DEEP entrega pesquisa, nao implementacao (`research.md`).
 REVIEW identifica o alvo e demonstra achados: local, condicao, impacto e
 evidencia. Diff inclui dependencias afetadas, nao vira auditoria geral.

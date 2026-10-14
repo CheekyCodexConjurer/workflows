@@ -32,7 +32,8 @@ invalida somente cobertura afetada; comunique e revise o delta e consequencias.
   textual nao entende. Flag que e argumento comum deve ser classificada,
   nao confundida com controle de liga-desliga. Registre justificativas no livro.
 - Organizacao: divisao por responsabilidade e nomes que dizem a funcao.
-  Arquivo criado apenas para caber em limite e achado, nao melhoria comprovada.
+  Tamanho, faixas e excecao: `size.md`; arquivo criado so para caber no
+  contador e achado, nao melhoria comprovada.
 - Prova: teste novo falha no codigo antigo (RED ou mutacao). Superficies ao vivo
   declaradas no projeto exigem execucao real alem do simulado. Sem isso, nao
   aprovar. Mutacao configurada deve atingir linhas alteradas; ausente = pulado.

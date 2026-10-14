@@ -1,10 +1,31 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { args, need, fail, ledger, table, snapshot, same, scopePath, git, digest, cli } from './state.mjs';
-import { forBook, matches, protectedPath } from './project-config.mjs';
+import { args, need, fail, ledger, table, snapshot, same, scopePath, git, digest, cli, observedPaths } from './state.mjs';
+import { forBook, matches, protectedPath, sizeVerdict } from './project-config.mjs';
 import { verifyFrozen } from './requirements.mjs';
 import { taskDiff, newControls, changedRanges } from './changes.mjs';
 
+// Impact-based test selection. A declared test is mandatory only when the change can reach it:
+// it is cited by a delivery, matches the changed files, backs a declared live surface, is marked
+// always, or the change touches real configuration/dependency surface. Everything else is
+// reported as skipped with a reason instead of blocking the gate.
+export function requiredTests(book, config, changed) {
+  const required = new Map();
+  const cite = (id, reason) => { if (config.tests[id] && !required.has(id)) required.set(id, reason); };
+  for (const delivery of book.deliveries) for (const id of delivery.tests || []) cite(id, `entrega ${delivery.id}`);
+  const files = [...changed].sort();
+  for (const [id, entry] of Object.entries(config.tests)) {
+    if (entry.always) cite(id, 'sempre obrigatorio no projeto');
+    if (Array.isArray(entry.paths) && files.some(f => matches(f, entry.paths))) cite(id, 'arquivo afetado');
+  }
+  for (const surface of config.liveSurfaces) {
+    if (files.some(f => matches(f, surface.paths))) cite(surface.test, `superficie ${surface.id}`);
+  }
+  if (files.some(f => /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|\.workflows\.json)$/.test(f))) {
+    for (const id of Object.keys(config.tests)) cite(id, 'configuracao/dependencia alterada');
+  }
+  return required;
+}
 export function check(options) {
   const book = ledger(need(options, 'ledger'));
   const config = forBook(book);
@@ -16,6 +37,11 @@ export function check(options) {
   if (!book.scope.length) fail('Livro sem arquivos da tarefa');
   if (digest(book.originalRequest) !== book.requestSha256) fail('Pedido original alterado no livro');
   const current = snapshot(book);
+  const changed = new Set(Object.keys(changedRanges(diff)));
+  const headFiles = (() => {
+    try { return new Set(git(book.repo, ['ls-tree', '-r', '--name-only', '-z', 'HEAD']).split('\0').filter(Boolean)); }
+    catch { return new Set(); }
+  })();
   const staged = git(book.repo, ['diff', '--cached', '--name-only', '--no-renames', '-z']).split('\0').filter(Boolean);
   const stagedDeleted = new Set(git(book.repo, ['diff', '--cached', '--name-only', '--diff-filter=D', '--no-renames', '-z']).split('\0').filter(Boolean));
   const foreign = staged.filter(p => !book.scope.includes(p));
@@ -29,10 +55,19 @@ export function check(options) {
     if (bytes && !bytes.includes(0)) {
       const text = bytes.toString('utf8');
       const lines = text.split(/\r?\n/).length - (text.endsWith('\n') ? 1 : 0);
-      if (lines > config.warningLines) {
-        if (config.maxFileLines && !book.sizeExceptions?.[relative]?.trim()) fail(`Arquivo tocado acima de ${config.maxFileLines} linhas: ${relative} (${lines}); dividir por responsabilidade ou justificar no livro`);
-        console.error(`AVISO: ${relative} tem ${lines} linhas; ${config.maxFileLines ? 'excecao precisa de revisao' : 'sem limite configurado, tamanho nao bloqueia'}.`);
+      // `sizeExceptions`/`justifications` come from the book, so a malformed value must be a clear
+      // domain refusal, never an internal TypeError from calling .trim() on a non-string.
+      const exception = book.sizeExceptions?.[relative];
+      const earlier = book.justifications?.[relative];
+      const reason = value => (typeof value === 'string' ? value : value?.reason);
+      if ((exception !== undefined && typeof reason(exception) !== 'string')
+          || (earlier !== undefined && typeof reason(earlier) !== 'string')) {
+        fail(`Justificativa de tamanho invalida no livro para ${relative}: exige texto`);
       }
+      const justified = Boolean(reason(exception)?.trim() || reason(earlier)?.trim());
+      const verdict = sizeVerdict(relative, lines, { config, isNew: !headFiles.has(relative), justified });
+      if (!verdict.ok) fail(verdict.message);
+      if (verdict.message) console.error(verdict.message);
     }
     if (!options.preflight && (bytes ? digest(bytes) : '<deleted>') !== current[relative]) fail(`Conteudo preparado diverge do testado: ${relative}`);
   }
@@ -44,7 +79,23 @@ export function check(options) {
     if (checkedTests.has(id)) return; checkedTests.add(id);
     const green = book.runs.findLast(r => r.id === id && r.phase === 'green');
     if (!green || green.exitCode !== 0 || green.timedOut || !green.unchanged) fail(`Teste ${id} nao executado/aprovado`);
-    if (!same(green.snapshot, current) || green.configSha256 !== config.sha256) fail(`Teste ${id} ficou antigo: conteudo/configuracao mudou`);
+    if (green.configSha256 !== config.sha256) fail(`Teste ${id} ficou antigo: conteudo/configuracao mudou`);
+    // Reuse the proof while the paths this test observes are untouched; unrelated edits do not invalidate it.
+    const observed = observedPaths(book, id, config);
+    if (observed) {
+      // A declared path may be a glob (e.g. `tests/*.test.mjs`): resolve it against the scope so the
+      // files it really observes are compared, instead of silently matching no snapshot entry.
+      const watched = new Set();
+      for (const entry of observed) {
+        if (!entry.includes('*')) { watched.add(entry); continue; }
+        for (const relative of Object.keys(current)) if (matches(relative, [entry])) watched.add(relative);
+      }
+      for (const relative of watched) {
+        const file = scopePath(book, relative);
+        const now = fs.existsSync(file) ? digest(fs.readFileSync(file)) : '<deleted>';
+        if (green.snapshot?.[relative] !== undefined && green.snapshot[relative] !== now) fail(`Teste ${id} ficou antigo: conteudo/configuracao mudou`);
+      }
+    } else if (!same(green.snapshot, current)) fail(`Teste ${id} ficou antigo: conteudo/configuracao mudou`);
     for (const kind of ['stdout', 'stderr']) {
       if (digest(fs.readFileSync(green[kind])) !== green[`${kind}Sha256`]) fail(`Registro do teste ${id} adulterado: ${kind}`);
     }
@@ -57,7 +108,8 @@ export function check(options) {
     }
     return green;
   };
-  for (const id of Object.keys(config.tests)) checkTest(id);
+  const required = requiredTests(book, config, changed);
+  for (const id of required.keys()) checkTest(id);
   for (const surface of config.liveSurfaces) if (book.scope.some(p => matches(p, surface.paths))) {
     checkTest(surface.test);
     const run = book.runs.findLast(r => r.id === surface.test && r.phase === 'green');
@@ -88,9 +140,12 @@ export function check(options) {
     if (!review.checkedControls?.includes(control)) fail(`Revisor nao conferiu controle novo: ${control}`);
   }
   if (digest(fs.readFileSync(review.evidence)) !== review.evidenceSha256) fail('Arquivo de revisao alterado');
+  const skippedTests = Object.keys(config.tests).filter(id => !required.has(id))
+    .map(id => ({ id, reason: 'nenhuma entrega/arquivo afetado exige este teste' }));
   return { verdict: 'APROVADO', files: staged, requirements: book.deliveries.length, snapshot: current,
     pendingAfterCommit: book.deliveries.filter(d => d.status !== 'complete').map(d => d.id),
     tableSha256: digest(expected), requirementsSha256: book.requirementsSha256, controls,
+    testsRequired: [...required.keys()], testsSkipped: skippedTests,
     mutation: config.mutation ? 'executado' : 'pulado', preflight: Boolean(options.preflight) };
 }
 cli(() => {

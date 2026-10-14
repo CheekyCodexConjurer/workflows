@@ -172,7 +172,8 @@ function Resolve-AutoHotkeyExecutable {
 function Get-ModesFromSkill {
     param([string]$Path)
     $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
-    [regex]::Matches($raw, '(?m)^\|\s*`([A-Z][A-Z0-9.]*)`\s*\|') |
+    # Accept both the plain mode table and a backticked one; only ALL-CAPS mode names match.
+    [regex]::Matches($raw, '(?m)^\|\s*`?([A-Z][A-Z0-9.]*)`?\s*\|') |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 }
 
