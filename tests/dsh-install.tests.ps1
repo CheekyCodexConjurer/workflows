@@ -232,6 +232,40 @@ Assert-True (-not (Test-Path -LiteralPath $envDry.Skills)) 'dryrun: SkillsRoot n
 Assert-True (-not (Test-Path -LiteralPath $envDry.Backup)) 'dryrun: BackupRoot nao criado'
 Assert-True (Test-TreeShaMapEqual $rootMapBefore (Get-TreeShaMap -Path $envDry.Root)) 'dryrun: zero escritas no disco'
 
+# 4b. ledgerFile explicito: o plugin recebe o livro da tarefa (escopo por tarefa fiscalizavel)
+Write-Host '== 4b. ledgerFile e propagado ao config do plugin workflows-guard =='
+$envLedger = New-DshTestEnv -Name 'dsh-ledger'
+$ledgerPath = Join-Path $envLedger.Root 'tarefa\livro.json'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ledgerPath) | Out-Null
+Write-Utf8 -Path $ledgerPath -Text "{`"schema`":1}`n"
+# Perfil desktop pre-existente: ele serve TODAS as sessoes, entao nao pode receber o pino de uma tarefa.
+$desktopPatchSeed = Join-Path $envLedger.Dsh 'profiles\desktop\cordis.patch.yml'
+Write-Utf8 -Path $desktopPatchSeed -Text "# patch pessoal`n[]`n"
+$runLedger = Invoke-DshInstaller -TestEnv $envLedger -ExtraArgs @('-LedgerFile', $ledgerPath)
+Assert-Equal 0 $runLedger.ExitCode 'ledgerFile: exit 0'
+$ledgerPatchText = Read-Utf8 -Path (Join-Path $envLedger.Dsh 'profiles\workflows\cordis.patch.yml')
+$expectedLedger = ($ledgerPath -replace '\\', '/')
+Assert-TextContains $ledgerPatchText ('ledgerFile: "{0}"' -f $expectedLedger) 'ledgerFile: caminho normalizado presente no config do plugin'
+Assert-TextContains $ledgerPatchText 'id: workflows-guard' 'ledgerFile: bloco do plugin preservado'
+$desktopPatchText = Read-Utf8 -Path $desktopPatchSeed
+Assert-TextContains $desktopPatchText 'id: workflows-guard' 'ledgerFile: bloco do plugin presente no perfil desktop'
+Assert-True (-not $desktopPatchText.Contains('ledgerFile')) 'ledgerFile: pino NAO pode ir para o perfil desktop (serve todas as sessoes)'
+
+# ledgerFile relativo e recusado antes de escrever (config insegura falha fechado)
+$envLedgerBad = New-DshTestEnv -Name 'dsh-ledger-bad'
+$runLedgerBad = Invoke-DshInstaller -TestEnv $envLedgerBad -ExtraArgs @('-LedgerFile', 'relativo/livro.json')
+Assert-True ($runLedgerBad.ExitCode -ne 0) 'ledgerFile relativo: exit != 0'
+Assert-TextContains $runLedgerBad.Output 'LedgerFile precisa ser caminho absoluto' 'ledgerFile relativo: erro claro'
+Assert-True (-not (Test-Path -LiteralPath $envLedgerBad.Dsh)) 'ledgerFile relativo: nada escrito em DshRoot'
+
+# ledgerFile inexistente trava escrita/terminal nos modos executores; recusar na instalacao
+$envLedgerMissing = New-DshTestEnv -Name 'dsh-ledger-missing'
+$missingLedger = Join-Path $envLedgerMissing.Root 'tarefa\nao-existe.json'
+$runLedgerMissing = Invoke-DshInstaller -TestEnv $envLedgerMissing -ExtraArgs @('-LedgerFile', $missingLedger)
+Assert-True ($runLedgerMissing.ExitCode -ne 0) 'ledgerFile inexistente: exit != 0'
+Assert-TextContains $runLedgerMissing.Output 'LedgerFile inexistente' 'ledgerFile inexistente: erro claro'
+Assert-True (-not (Test-Path -LiteralPath $envLedgerMissing.Dsh)) 'ledgerFile inexistente: nada escrito em DshRoot'
+
 # 5. Overlapping roots fail closed before writing anything
 Write-Host '== 5. sobreposicao de raizes falha fechado antes de qualquer escrita =='
 $envOverlap = New-DshTestEnv -Name 'dsh-overlap'

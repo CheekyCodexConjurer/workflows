@@ -17,6 +17,7 @@ param(
     [string]$SkillsRoot,
     [string]$BackupRoot,
     [string]$ProfileName = 'workflows',
+    [string]$LedgerFile,
     [switch]$PatchDesktopProfile,
     [switch]$SkipDesktopPatch,
     [switch]$DryRun
@@ -216,18 +217,24 @@ function Update-AgentsFile {
 }
 
 function Get-ExpectedCordisBlock {
+    param([switch]$PinLedger)
     $pluginPath = ((Join-Path (Get-NormalizedFullPath -Path $DshRoot) 'skills\workflows\scripts\dsh-plugin.mjs') -replace '\\', '/')
-    return (@(
-        $dshBegin, '- insert:', '    - id: mcp-codegraph', '      name: "@deepseek-ai/dsh-mcp-client"',
+    # `ledgerFile` pins the task book; without it the plugin still resolves the active book of
+    # the session repo, but a dedicated profile can be bound to one objective explicitly. The pin
+    # goes ONLY into the dedicated profile: the desktop profile serves every session, so one
+    # task's book there would silently drop scope enforcement in every other repo.
+    $lines = @($dshBegin, '- insert:', '    - id: mcp-codegraph', '      name: "@deepseek-ai/dsh-mcp-client"',
         '      config:', '        transport: stdio', '        serverName: codegraph', '        command: codegraph',
         '        args:', '          - serve', '          - --mcp', '- insert:', '    - id: workflows-guard',
-        ('      name: "{0}"' -f $pluginPath), '      config:', '        enforced: true', $dshEnd
-    ) -join "`n")
+        ('      name: "{0}"' -f $pluginPath), '      config:', '        enforced: true')
+    if ($PinLedger -and $LedgerFile) { $lines += ('        ledgerFile: "{0}"' -f ($LedgerFile -replace '\\', '/')) }
+    $lines += $dshEnd
+    return ($lines -join "`n")
 }
 
 function Update-CordisPatchFile {
-    param([string]$Path, [string]$SeedText = $null)
-    $blockLf = Get-ExpectedCordisBlock
+    param([string]$Path, [string]$SeedText = $null, [switch]$PinLedger)
+    $blockLf = Get-ExpectedCordisBlock -PinLedger:$PinLedger
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         $nl = [Environment]::NewLine
         $base = if ($SeedText) { $SeedText } else { "# Your patch layer for this dsh profile, applied after every bundle layer:`n" }
@@ -272,9 +279,10 @@ function Update-DshProfiles {
     }
     $desktopPatch = Join-Path $desktopDir 'cordis.patch.yml'
     $seedPatch = if (Test-Path -LiteralPath $desktopPatch -PathType Leaf) { Read-Text -Path $desktopPatch } else { $null }
-    Update-CordisPatchFile -Path (Join-Path $profileDir 'cordis.patch.yml') -SeedText $seedPatch
+    Update-CordisPatchFile -Path (Join-Path $profileDir 'cordis.patch.yml') -SeedText $seedPatch -PinLedger:([bool]$LedgerFile)
     if (-not $SkipDesktopPatch -and (Test-Path -LiteralPath $desktopPatch -PathType Leaf) -and ($ProfileName -ne 'desktop')) {
-        Update-CordisPatchFile -Path $desktopPatch
+        # Never pin a single task's book into the shared desktop profile.
+        Update-CordisPatchFile -Path $desktopPatch -PinLedger:$false
     }
 }
 
@@ -284,6 +292,10 @@ function Assert-Preflight {
         if ([string]::IsNullOrWhiteSpace($root) -or -not [IO.Path]::IsPathRooted($root)) { throw "Raiz invalida ou nao absoluta: $root" }
     }
     if ($ProfileName -notmatch '^[A-Za-z0-9._-]+$') { throw "ProfileName invalido: $ProfileName" }
+    if ($LedgerFile -and -not [IO.Path]::IsPathRooted($LedgerFile)) { throw "LedgerFile precisa ser caminho absoluto: $LedgerFile" }
+    # A pinned book that does not exist would make the profile refuse every write and shell call in
+    # executor modes; that is a silent trap at install time, so it fails here instead.
+    if ($LedgerFile -and -not (Test-Path -LiteralPath $LedgerFile -PathType Leaf)) { throw "LedgerFile inexistente: $LedgerFile" }
     if (Test-PathOverlap -PathA $SkillsRoot -PathB $RepoRoot) { throw "SkillsRoot e RepoRoot nao podem ser iguais nem estar um dentro do outro: $SkillsRoot / $RepoRoot" }
     if (Test-PathOverlap -PathA $DshRoot -PathB $RepoRoot) { throw "DshRoot e RepoRoot nao podem ser iguais nem estar um dentro do outro: $DshRoot / $RepoRoot" }
     if (Test-PathOverlap -PathA $SkillsRoot -PathB $DshRoot) { throw "SkillsRoot e DshRoot nao podem ser iguais nem estar um dentro do outro: $SkillsRoot / $DshRoot" }

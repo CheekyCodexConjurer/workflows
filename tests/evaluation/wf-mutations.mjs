@@ -38,6 +38,22 @@ const mutations = [
   ['git-guard', 'wf-guard.mjs', "if (!token.startsWith('-')) { out.push(...tokens.slice(i)); break; }", ''],
   ['dsh', 'wf-ledger.mjs', "case 'review-surface':", "case 'review-surface-mutado':"],
   ['dsh', 'dsh-plugin.mjs', 'return res.allow ? undefined : `RECUSADO: ${res.reason}`;', 'return undefined;'],
+  // P1/P2 do plugin DSH: a autorizacao de preparo do CodeGraph, o livro por tarefa e o papel
+  // implicado por REVIEW. Cada mutacao reverte exatamente o defeito que a correcao eliminou.
+  ['dsh', 'dsh-plugin.mjs', "if (tokens.slice(2).some(token => !token.startsWith('-'))) return null;", 'if (false) return null;'],
+  ['dsh', 'dsh-plugin.mjs', "return mode === 'REVIEW' ? 'reviewer' : 'executor';", "return writeModes.includes(mode) ? 'executor' : 'reviewer';"],
+  ['dsh', 'dsh-plugin.mjs', 'if (bookError && writeModes.includes(activeMode) && (writeTools.has(tool) || shellTools.has(tool))) {', 'if (false) {'],
+  ['dsh', 'dsh-plugin.mjs', "if (!full) return { allow: false, reason: 'Ferramenta de escrita sem caminho conferivel para o escopo da tarefa' };", 'if (!full) return { allow: true, mode: activeMode };'],
+  ['dsh', 'dsh-plugin.mjs', 'export function activeBook(repo, configured) {\n  if (configured) {', 'export function activeBook(repo, configured) {\n  if (false) {'],
+  ['dsh', 'dsh-plugin.mjs', "        else { session.role = 'executor'; session.roleSource = 'designated'; }", "        else { session.role = 'reviewer'; }"],
+  // P0/P1 found by the adversarial review: two command shapes at once, the protected-path
+  // contract on the tool path, the link/junction refusal and the write-tool set.
+  ['dsh', 'dsh-plugin.mjs', 'if (names.length > 1) {', 'if (false) {'],
+  ['dsh', 'dsh-plugin.mjs', 'if (protectedPath(repo, full, cfg)) return { allow: false, reason: `Escrita em pasta protegida: ${rawTarget}` };', 'if (false) return null;'],
+  ['dsh', 'dsh-plugin.mjs', 'catch (e) { return { allow: false, reason: `Alvo de escrita recusado: ${e.message}` }; }', 'catch (e) { return { allow: true, mode: activeMode }; }'],
+  ['dsh', 'dsh-plugin.mjs', "const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit', 'str_replace_editor']);", "const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit']);"],
+  ['dsh', 'dsh-plugin.mjs', "if (typeof book.updatedAt !== 'string' || !writeModes.includes(book.mode)", 'if (!writeModes.includes(book.mode)'],
+  ['dsh', 'dsh-plugin.mjs', 'if (releaseRolePattern.test(userText)) {', 'if (false) {'],
   ['selection', 'wf-gate.mjs', 'const required = requiredTests(book, config, changed);', 'const required = new Map(Object.keys(config.tests).map(id => [id, \'mutado\']));'],
   ['selection', 'wf-gate.mjs', 'const observed = observedPaths(book, id, config);', 'const observed = null;'],
   ['project', 'changes.mjs', 'return [...added].filter', 'return [...added].slice(0, 0).filter']
