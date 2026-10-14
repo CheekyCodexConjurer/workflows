@@ -1,6 +1,6 @@
 # Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 2.0.0 · **Data:** 2026-10-14 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 2.0.1 · **Data:** 2026-10-14 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`, `ledger.md`, `research.md`; disciplinas `.agents/skills/evidence-first/SKILL.md` e `.agents/skills/codegraph/SKILL.md`.
 - **Escopo:** os nove modos e suas fronteiras (registro do objetivo e checklist — abertura no início, retomada no pendente, compactação, recusa de progresso inventado, conferência de pendências antes de encerrar, limitação por repetição sem progresso em vez de teto fixo de continuações, conferência das obrigações antes de aceitar a conclusão, objetivo novo começando pelos dados declarados sem herdar o anterior, falha de salvamento comunicada em vez de resposta normal, obrigação que não some por item cancelado, objetivos simultâneos e histórico —, persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada, objetivo de velocidade com paralelismo por padrão fora do BRAIN e precedência sobre restrição de delegação sem motivo concreto, revisão integrada distribuída — partes estáveis revisadas durante o desenvolvimento com vários revisores independentes em paralelo, aprovação final reutilizando as revisões válidas, sem revisão por micro-alteração nem cascatas — e consolidação automática dos disparos do hook pós-commit).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
@@ -601,8 +601,19 @@ Protocolo de avaliação e resultados das 18 sessões reais do DeepSeek Harness 
   - **Restrição verificada:** Em `BRAIN` e `ALINHAMENTO`, o plugin Cordis (`dsh-plugin.mjs`) inspeciona `run_code`/`run_js` e bloqueia 100% das tentativas de invocar `subagent`, `subagent_fork`, `workflow` ou `spawn_teammate` por dentro do código.
 
 #### 6. Workflows antes (`v1.9.0`) vs. Depois da simplificação (`v2.0.0`)
-- **Superfície normativa:** Reduzida de `> 1.312` linhas para **834 linhas totais** (`SKILL.md` com 117 linhas + 12 referências = 717 linhas), mantendo 100% dos 9 modos e `ALINHAMENTO`.
+- **Superfície normativa:** Reduzida de `> 1.312` linhas para **831 linhas totais** (`SKILL.md` com 117 linhas + 12 referências = 714 linhas), mantendo 100% dos 9 modos e `ALINHAMENTO`.
 - **Sobrecarga administrativa no livro (`requirements.mjs`):** Um pedido estruturado de 12 seções que antes gerava **197 linhas fragmentadas** na tabela de entregas agora gera **12 requisitos consolidados por seção (`## `)** com hash SHA-256 congelado e migração `consolidate` auditável.
 - **Cerimônia de revisão:** Substituídas as 7 notas numéricas obrigatórias por saída objetiva (`checkedRequirements`, `blockers`, `verdict`, `evidenceSha256`) com suporte a `review-surface` paralelo.
 
-
+#### 7. Validação real no runtime instalado do DeepSeek Harness (`v2.0.1` — `BUG.FIX`)
+- **Assinaturas Cordis oficiais confirmadas no binário real (`app.asar`):**
+  - `export const inject = ['tools', 'skills']` e leitura segura via `ctx.get('tools')` / `ctx.get('skills')` (evitando erro do Proxy `ReflectService` do `@cordisjs/core`).
+  - `agent/pre-step`: waterfall `(payload, next)` usando `payload.messages`, `payload.agent` e `await next()`, preservando `{ ...decision, messages }` e injetando `<skill_content name="workflows">` sem duplicação com `@deepseek-ai/dsh-tool-skill`.
+  - `tools/pre-execute`: waterfall `(exec, next)` usando `exec.name`, `exec.arguments` e `next()`, retornando `{ kind: 'deny', reason: 'RECUSADO: ...' }`.
+  - `ctx.tools.guard(execution)`: recebendo `exec` em `ToolRuntime.guardReason(exec)` e retornando motivo de bloqueio ou `undefined`.
+- **Execução real no DSH instalado (`DeepSeek Harness.exe` com `loadProfile` + `boot`):**
+  - Perfil `workflows` e `desktop` inicializados com zero falhas de ativação (`workflows-guard` e `mcp-codegraph` ativos).
+  - Ferramenta `mcp__codegraph__codegraph_explore` registrada no `ToolRuntime` (`tools.schemas()`).
+  - Skill `workflows` descoberta por `@deepseek-ai/dsh-skill-filesystem` (`project-agents` e `user-dsh`).
+  - Modelo `open-design` / `deepseek-v4.1-flash` resolvido via `llm.resolveModelInfo("open-design", "deepseek-v4.1-flash")` com `name: "DeepSeek V4.1 Flash"`, `contextWindow: 1000000`, `defaultMaxTokens: 384000` e `reasoning.efforts` (`off`, `low`, `high`, `max`).
+  - Permissões dos 9 modos + `ALINHAMENTO`, bloqueio de escrita/subagentes em `BRAIN`/`ALINHAMENTO` (inclusive via `run_code` PTC), herança de modo por `parentSession`, reutilização `continuable` (`send_message`), isolamento de revisor somente-leitura e ausência de regressão no Codex App (`wf-hook.mjs --host codex`) comprovados em `tests/wf-dsh.test.mjs` e `tests/wf-hooks.test.mjs`.

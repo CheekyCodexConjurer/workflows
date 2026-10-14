@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { inside, plainPath, writeModes, noWriteModes, ledger } from './state.mjs';
 import { projectConfig } from './project-config.mjs';
 import { inspect } from './wf-guard.mjs';
 
 export const name = 'workflows-guard';
+export const inject = ['tools', 'skills'];
 export const validModes = new Set([...writeModes, ...noWriteModes, 'COMMIT']);
 export const subagentTools = new Set([
   'subagent', 'subagent_fork', 'workflow', 'send_message', 'interrupt_agent', 'list_agents',
@@ -16,6 +18,7 @@ const shellTools = new Set(['pwsh', 'powershell', 'bash', 'sh', 'cmd', 'persiste
 const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit']);
 const cancelBrainPattern = /\b(?:cancel(?:ar)?\s+brain|sair\s+do\s+brain|encerrar\s+brain|exit\s+brain|stop\s+brain)\b/i;
 const modePattern = /(?:^|\s)(?:\$workflows|\/workflows)\s+mode=([A-Za-z.]+)\b/i;
+const reviewerPromptPattern = /\b(?:role\s*=\s*reviewer|revisor\s+independente\s+somente-leitura|revisor\s+somente-leitura|read-only\s+independent\s+reviewer)\b/i;
 
 export function verifyGuardReady() {
   if (typeof inspect !== 'function' || typeof projectConfig !== 'function' || !Array.isArray(writeModes)) {
@@ -128,60 +131,152 @@ export function evaluateToolExecution({ mode = 'ALINHAMENTO', role = 'executor',
   return { allow: true, mode: activeMode };
 }
 
+function getService(targetCtx, serviceName) {
+  if (!targetCtx) return undefined;
+  if (typeof targetCtx.get === 'function') return targetCtx.get(serviceName);
+  try {
+    return targetCtx[serviceName];
+  } catch {
+    return undefined;
+  }
+}
+
+function extractMessagesText(payload) {
+  if (Array.isArray(payload?.messages)) {
+    const chunks = [];
+    for (const msg of payload.messages) {
+      if (msg?.source?.kind && msg.source.kind !== 'user') continue;
+      if (typeof msg?.content === 'string') chunks.push(msg.content);
+      else if (Array.isArray(msg?.content)) {
+        for (const block of msg.content) {
+          if (block?.type === 'text' && typeof block.text === 'string') chunks.push(block.text);
+        }
+      }
+    }
+    if (chunks.length > 0) return chunks.join('\n');
+  }
+  return String(payload?.userText || payload?.prompt || payload?.message?.content || '');
+}
+
+function renderSkillBlock(skill) {
+  const basePath = skill?.resourceBase?.kind === 'directory' ? skill.resourceBase.path : undefined;
+  const resourceLines = basePath
+    ? [`Base directory for this skill: ${basePath}`, 'Resolve relative paths mentioned by this skill against the base directory before using them. Load referenced resources only as needed.']
+    : [`Resources for this skill are managed by provider "${skill?.provider || 'filesystem'}".`, 'Load referenced resources only as needed.'];
+  return [
+    `<skill_content name="${skill?.name || 'workflows'}">`,
+    '<skill_resources>',
+    ...resourceLines,
+    '</skill_resources>',
+    '',
+    '<skill_instructions>',
+    skill.content,
+    '</skill_instructions>',
+    '</skill_content>'
+  ].join('\n');
+}
+
+function createSkillMessage(skillName, text) {
+  const content = Object.freeze([Object.freeze({ type: 'text', text })]);
+  const source = Object.freeze({ kind: 'skill-invocation', name: skillName, form: 'instructions' });
+  return Object.freeze({ id: crypto.randomUUID(), role: 'user', content, source });
+}
+
 export function apply(ctx, pluginConfig = {}) {
   verifyGuardReady();
   const stateBySession = new Map();
-  const getSessionState = sessionId => {
-    const key = sessionId || 'default';
-    if (!stateBySession.has(key)) stateBySession.set(key, { mode: pluginConfig.defaultMode || 'ALINHAMENTO', role: 'executor' });
+  const resolveSessionKey = carrier => carrier?.agent?.session?.id || carrier?.agent?.session?.header?.id || carrier?.session?.id || carrier?.session?.header?.id || carrier?.sessionId || carrier?.agent?.id || 'default';
+  const getSessionState = (sessionIdOrCarrier = 'default') => {
+    const isObj = typeof sessionIdOrCarrier === 'object' && sessionIdOrCarrier !== null;
+    const key = isObj ? resolveSessionKey(sessionIdOrCarrier) : (sessionIdOrCarrier || 'default');
+    if (!stateBySession.has(key)) {
+      const parentKey = isObj ? sessionIdOrCarrier?.agent?.session?.header?.parentSession : undefined;
+      const inheritedMode = parentKey && stateBySession.has(parentKey) ? stateBySession.get(parentKey).mode : (pluginConfig.defaultMode || 'ALINHAMENTO');
+      stateBySession.set(key, { mode: inheritedMode, role: 'executor' });
+    }
     return stateBySession.get(key);
   };
 
+  const evaluateCarrier = carrier => {
+    const session = getSessionState(carrier);
+    const repo = carrier?.agent?.session?.header?.cwd || carrier?.cwd || pluginConfig.repo || process.cwd();
+    const book = pluginConfig.ledgerFile && fs.existsSync(pluginConfig.ledgerFile) ? ledger(pluginConfig.ledgerFile) : undefined;
+    return evaluateToolExecution({
+      mode: carrier?.mode || session.mode,
+      role: carrier?.role || carrier?.agent?.role || session.role,
+      toolName: carrier?.name || carrier?.toolName,
+      args: carrier?.arguments || carrier?.args || carrier?.input || {},
+      repo,
+      scratch: pluginConfig.scratch,
+      book
+    });
+  };
+
   if (typeof ctx?.on === 'function') {
-    ctx.on('agent/pre-step', event => {
-      const session = getSessionState(event?.sessionId);
-      const lastUserText = event?.userText || event?.prompt || event?.message?.content || '';
-      if (lastUserText) {
-        const next = detectModeChange(lastUserText, session.mode);
-        session.mode = next.mode;
-        if (next.skillTriggered && typeof ctx?.skills?.get === 'function') {
-          const skill = ctx.skills.get('workflows');
-          if (skill?.content && typeof event?.injectReminder === 'function') {
-            event.injectReminder(`<skill_content name="workflows">\n${skill.content}\n</skill_content>`);
+    ctx.on('agent/pre-step', async (payload, next) => {
+      const session = getSessionState(payload);
+      const userText = extractMessagesText(payload);
+      if (payload?.role === 'reviewer' || payload?.agent?.role === 'reviewer' || reviewerPromptPattern.test(userText)) {
+        session.role = 'reviewer';
+      }
+      let nextMode;
+      if (userText) {
+        nextMode = detectModeChange(userText, session.mode);
+        session.mode = nextMode.mode;
+        if (nextMode.mode === 'REVIEW') session.role = 'reviewer';
+      }
+      const decision = typeof next === 'function'
+        ? await next()
+        : { kind: 'enter', messages: Array.isArray(payload?.messages) ? [...payload.messages] : [] };
+      if (!decision || decision.kind === 'reject') return decision;
+
+      if (nextMode?.skillTriggered) {
+        const skills = getService(ctx, 'skills');
+        if (typeof skills?.get === 'function') {
+          const cwd = payload?.agent?.session?.header?.cwd || pluginConfig.repo || process.cwd();
+          const skill = await skills.get('workflows', { cwd, signal: payload?.signal, scope: payload?.agent });
+          if (skill?.content) {
+            const rendered = renderSkillBlock(skill);
+            if (typeof payload?.injectReminder === 'function') payload.injectReminder(rendered);
+            const currentMessages = Array.isArray(decision.messages) ? decision.messages : [];
+            const alreadyInjected = currentMessages.some(m =>
+              m?.source?.kind === 'skill-invocation' && m?.source?.name === 'workflows'
+            );
+            if (!alreadyInjected) {
+              return { ...decision, messages: [...currentMessages, createSkillMessage('workflows', rendered)] };
+            }
           }
         }
       }
+      return decision;
     });
 
-    ctx.on('tools/pre-execute', event => {
-      const session = getSessionState(event?.sessionId);
-      const repo = event?.cwd || pluginConfig.repo || process.cwd();
-      const book = pluginConfig.ledgerFile && fs.existsSync(pluginConfig.ledgerFile) ? ledger(pluginConfig.ledgerFile) : undefined;
-      const res = evaluateToolExecution({
-        mode: session.mode, role: event?.role || session.role,
-        toolName: event?.toolName || event?.name, args: event?.args || event?.input || {},
-        repo, scratch: pluginConfig.scratch, book
-      });
+    ctx.on('tools/pre-execute', async (exec, next) => {
+      const res = evaluateCarrier(exec);
       if (!res.allow) {
-        if (typeof event?.deny === 'function') return event.deny(res.reason);
-        throw new Error(`RECUSADO: ${res.reason}`);
+        const reason = `RECUSADO: ${res.reason}`;
+        if (typeof exec?.deny === 'function') exec.deny(reason);
+        return { kind: 'deny', reason };
       }
+      return typeof next === 'function' ? next() : { kind: 'allow' };
     });
   }
 
-  if (typeof ctx?.tools?.guard === 'function') {
-    ctx.tools.guard((toolName, args, meta = {}) => {
-      const session = getSessionState(meta?.sessionId);
-      const repo = meta?.cwd || pluginConfig.repo || process.cwd();
-      const res = evaluateToolExecution({
-        mode: meta?.mode || session.mode, role: meta?.role || session.role,
-        toolName, args, repo, scratch: pluginConfig.scratch
+  const registerToolsGuard = targetCtx => {
+    const tools = getService(targetCtx, 'tools');
+    if (typeof tools?.guard === 'function') {
+      tools.guard(execution => {
+        const res = evaluateCarrier(execution);
+        return res.allow ? undefined : `RECUSADO: ${res.reason}`;
       });
-      if (!res.allow) throw new Error(`RECUSADO: ${res.reason}`);
       return true;
-    });
+    }
+    return false;
+  };
+  if (!registerToolsGuard(ctx) && typeof ctx?.inject === 'function') {
+    ctx.inject(['tools'], childCtx => { registerToolsGuard(childCtx); });
   }
 
-  return { name, getSessionState, evaluateToolExecution, detectModeChange };
+  return { name, inject, getSessionState, evaluateToolExecution, detectModeChange };
 }
-export default { name, apply, evaluateToolExecution, detectModeChange, verifyGuardReady };
+export default { name, inject, apply, evaluateToolExecution, detectModeChange, verifyGuardReady };

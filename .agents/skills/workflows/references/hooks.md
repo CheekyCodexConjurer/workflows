@@ -13,16 +13,13 @@ No DSH, combine as tres camadas nativas com o plugin Cordis minimo do repositori
 1. **Sandbox nativo e presets de permissao**: `workspace-write` para execucao
    autorizada e `read-only` (ou `toolFilter` somente-leitura) para `BRAIN`,
    `ALINHAMENTO`, `REVIEW`, `RESEARCH.DEEP`, `BUG.INV` e subagentes revisores.
-2. **Plugin Cordis minimo (`scripts/dsh-plugin.mjs`)**: integra-se aos eventos
-   nativos `agent/pre-step`, `tools/pre-execute` e `ctx.tools.guard` do DSH para:
-   - Injetar contexto compacto do livro ativo na sessao (`agent/pre-step`).
-   - Bloquear ferramentas de subagentes (`subagent`, `subagent_fork`,
-     `send_message`, `workflow`, `spawn_teammate`, `run_code`) quando o modo
-     ativo for `BRAIN` ou `ALINHAMENTO`.
-   - Bloquear mutacoes (`edit`, `write`, `str_replace_editor`) em modos
-     `no-write`, em arquivos fora do `scope` do livro ou em `protectedPaths`.
-   - Exigir que comandos de terminal (`bash`, `pwsh`) passem pelas verificacoes
-     de `wf-guard.mjs` e que `git commit` so ocorra com `wf-gate` aprovado.
+2. **Plugin Cordis minimo (`scripts/dsh-plugin.mjs`)**: declara `export const inject = ['tools', 'skills']` (leitura segura via `ctx.get('tools')` / `ctx.get('skills')`) e integra-se as assinaturas oficiais do Cordis/DSH:
+   - `agent/pre-step`: waterfall `(payload, next)` usando `payload.messages`, `payload.agent` e `await next()`, preservando a decisao (`{ ...decision, messages }`) e injetando `<skill_content name="workflows">` quando `$workflows mode=...` e acionado.
+   - `tools/pre-execute`: waterfall `(exec, next)` usando `exec.name`, `exec.arguments` e `next()`, retornando `{ kind: 'deny', reason: 'RECUSADO: ...' }` quando bloqueado:
+     - Bloqueia ferramentas de subagentes (`subagent`, `subagent_fork`, `send_message`, `workflow`, `spawn_teammate`, `run_code` com delegacao indireta) em `BRAIN` e `ALINHAMENTO`.
+     - Bloqueia escrita (`write`, `edit`, `apply_patch`, `notebook_edit`) em modos `no-write`/`COMMIT` ou fora do `scope`.
+     - Submete comandos de terminal (`bash`, `pwsh`) ao `wf-guard.mjs` e isola subagentes revisores somente-leitura.
+   - `ctx.tools.guard`: recebe `execution` (`exec`) e retorna string de motivo de bloqueio (`RECUSADO: ...`) ou `undefined` quando permitido.
 
 ## Codex App
 
