@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { inside, plainPath, writeModes, noWriteModes, ledger } from './state.mjs';
 import { projectConfig, protectedPath } from './project-config.mjs';
 import { inspect, words } from './wf-guard.mjs';
+import { attachFailureLearning } from './wf-failures.mjs';
 
 export const name = 'workflows-guard';
 export const inject = ['tools', 'skills'];
@@ -18,7 +19,22 @@ const shellTools = new Set(['pwsh', 'powershell', 'bash', 'sh', 'cmd', 'persiste
 const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit', 'str_replace_editor']);
 const cancelBrainPattern = /\b(?:cancel(?:ar)?\s+brain|sair\s+do\s+brain|encerrar\s+brain|exit\s+brain|stop\s+brain)\b/i;
 const modePattern = /(?:^|\s)(?:\$workflows|\/workflows)\s+mode=([A-Za-z.]+)\b/i;
-const reviewerPromptPattern = /\b(?:role\s*=\s*reviewer|revisor\s+independente\s+somente-leitura|revisor\s+somente-leitura|read-only\s+independent\s+reviewer)\b/i;
+// Naming the reviewer ROLE is a designation; merely mentioning it is not. The cue verb has to sit
+// in the same sentence as the role wording, because a delegated child that only QUOTES this guard's
+// own refusal message used to be pinned read-only with no way back: it cannot produce the user
+// message `role=executor` that releases the designation, and shell, writes and delegation are all
+// refused by that very role. Measured: a child whose task text quoted
+// "Revisor somente-leitura: ferramenta de execucao/escrita/delegacao recusada" could neither edit
+// nor run a test nor report back.
+const reviewerRolePattern = /\brole\s*=\s*reviewer\b/i;
+const reviewerCuePattern = /(?:\batue\b|\batua\b|\batuar\b|\baja\b|\bagir\b|\bassuma\b|\bseja\b|\bvoc[eê]\s+[eé]\b|\byou\s+are\b|\bact\s+as\b|\bassume\b|\bpapel\s*:|\brole\s*:)[^.!?]{0,120}?\b(?:revisor|reviewer)\b[^.!?]{0,120}?\b(?:somente-leitura|read-only)\b/i;
+// `read-only independent reviewer` is the English wording the previous pattern accepted: it must keep
+// designating, or a session told in English to review without writing would stay free to write.
+const reviewerEnglishPattern = /\bread-only\s+(?:independent\s+)?reviewer\b/i;
+export function isReviewerDesignation(text) {
+  const input = String(text || '');
+  return reviewerRolePattern.test(input) || reviewerCuePattern.test(input) || reviewerEnglishPattern.test(input);
+}
 // The designation is deliberately sticky, so it needs a way back: only a user message can carry
 // it, and an agent cannot forge one, so an explicit release is safe and avoids a session that can
 // never write or use the terminal again because a quoted phrase tripped the pattern above.
@@ -134,7 +150,7 @@ export function resolveRole(mode, role, source = 'designated') {
   return mode === 'REVIEW' ? 'reviewer' : 'executor';
 }
 
-export function evaluateToolExecution({ mode = 'ALINHAMENTO', role = 'executor', toolName, args = {}, repo = process.cwd(), scratch, config, book, bookError, authorized = [] }) {
+export function evaluateToolExecution({ mode = 'ALINHAMENTO', role = 'executor', roleSource = 'designated', toolName, args = {}, repo = process.cwd(), scratch, config, book, bookError, authorized = [] }) {
   verifyGuardReady();
   const activeMode = mode || book?.mode || 'ALINHAMENTO';
   if (!validModes.has(activeMode)) return { allow: false, reason: `Modo workflows desconhecido: ${activeMode}` };
@@ -143,7 +159,13 @@ export function evaluateToolExecution({ mode = 'ALINHAMENTO', role = 'executor',
   const activeScratch = scratch || book?.scratch || cfg.scratch;
 
   if (role === 'reviewer') {
-    if (shellTools.has(tool) || writeTools.has(tool) || subagentTools.has(tool) || tool === 'run_code') {
+    // A DESIGNATED reviewer is pinned read-only and never delegates: a child of it would not carry
+    // that pin. The role REVIEW implies is a different thing. REVIEW is a no-write mode, so the
+    // fronts it dispatches inherit REVIEW (or fall back to a no-write default) and stay read-only
+    // themselves (`resolveRole`); that is what lets review parallelise read-only investigation
+    // without widening a single permission. Shell and writes stay refused for both.
+    const delegation = roleSource === 'mode' && subagentTools.has(tool);
+    if (shellTools.has(tool) || writeTools.has(tool) || tool === 'run_code' || (subagentTools.has(tool) && !delegation)) {
       return { allow: false, reason: 'Revisor somente-leitura: ferramenta de execucao/escrita/delegacao recusada' };
     }
     return { allow: true, mode: activeMode };
@@ -301,6 +323,17 @@ function createSkillMessage(skillName, text) {
 export function apply(ctx, pluginConfig = {}) {
   verifyGuardReady();
   const stateBySession = new Map();
+  // Aprendizado de falhas: observa `tools/result` e devolve as licoes JA VALIDADAS deste projeto.
+  // Nao participa de nenhuma decisao de permissao: o guard continua sendo a unica autoridade.
+  // BRAIN veda artefato persistente e o revisor e somente-leitura por contrato, entao nenhum dos
+  // dois grava registro; a decisao usa o MESMO estado de sessao que o guard ja mantem.
+  const learning = attachFailureLearning(ctx, {
+    defaultRepo: pluginConfig.repo || process.cwd(), shellTools,
+    recordingAllowed: carrier => {
+      const session = getSessionState(carrier);
+      return session.mode !== 'BRAIN' && resolveRole(session.mode, session.role, session.roleSource) !== 'reviewer';
+    }
+  });
   const resolveSessionKey = carrier => carrier?.agent?.session?.id || carrier?.agent?.session?.header?.id || carrier?.session?.id || carrier?.session?.header?.id || carrier?.sessionId || carrier?.agent?.id || 'default';
   const getSessionState = (sessionIdOrCarrier = 'default') => {
     const isObj = typeof sessionIdOrCarrier === 'object' && sessionIdOrCarrier !== null;
@@ -331,11 +364,15 @@ export function apply(ctx, pluginConfig = {}) {
     // by a `mode` role source left over from an earlier REVIEW.
     const carrierRole = carrier?.role || carrier?.agent?.role;
     const role = carrierRole === 'reviewer' ? 'reviewer' : resolveRole(session.mode, session.role, session.roleSource);
+    // The source travels with the role: a reviewer the user designated never delegates, while the
+    // reviewer REVIEW implies may open read-only fronts (`evaluateToolExecution`).
+    const roleSource = carrierRole === 'reviewer' ? 'designated' : session.roleSource;
     // A missing or invalid configured book is a real control loss, not a reason to allow
     // everything: task scope cannot be enforced without it, so it fails closed.
     return evaluateToolExecution({
       mode: carrier?.mode || session.mode,
       role,
+      roleSource,
       toolName: carrier?.name || carrier?.toolName,
       args: carrier?.arguments || carrier?.args || carrier?.input || {},
       repo,
@@ -351,7 +388,7 @@ export function apply(ctx, pluginConfig = {}) {
       const userText = extractMessagesText(payload);
       if (releaseRolePattern.test(userText)) {
         session.role = 'executor'; session.roleSource = 'designated';
-      } else if (payload?.role === 'reviewer' || payload?.agent?.role === 'reviewer' || reviewerPromptPattern.test(userText)) {
+      } else if (payload?.role === 'reviewer' || payload?.agent?.role === 'reviewer' || isReviewerDesignation(userText)) {
         session.role = 'reviewer';
         session.roleSource = 'designated';
       }
@@ -378,24 +415,26 @@ export function apply(ctx, pluginConfig = {}) {
         : { kind: 'enter', messages: Array.isArray(payload?.messages) ? [...payload.messages] : [] };
       if (!decision || decision.kind === 'reject') return decision;
 
+      const currentMessages = Array.isArray(decision.messages) ? decision.messages : [];
+      const injected = [];
       if (nextMode?.skillTriggered) {
         const skills = getService(ctx, 'skills');
         if (typeof skills?.get === 'function') {
           const cwd = payload?.agent?.session?.header?.cwd || pluginConfig.repo || process.cwd();
           const skill = await skills.get('workflows', { cwd, signal: payload?.signal, scope: payload?.agent });
           if (skill?.content) {
-            const rendered = renderSkillBlock(skill);
-            const currentMessages = Array.isArray(decision.messages) ? decision.messages : [];
             const alreadyInjected = currentMessages.some(m =>
               m?.source?.kind === 'skill-invocation' && m?.source?.name === 'workflows'
             );
-            if (!alreadyInjected) {
-              return { ...decision, messages: [...currentMessages, createSkillMessage('workflows', rendered)] };
-            }
+            if (!alreadyInjected) injected.push(createSkillMessage('workflows', renderSkillBlock(skill)));
           }
         }
       }
-      return decision;
+      // Licoes validadas de chats anteriores entram como mensagem de DADO (fonte propria, texto
+      // gerado de campos estruturados): o texto bruto de um erro nunca vira instrucao.
+      const lessons = learning.lessonMessage(payload);
+      if (lessons) injected.push(lessons);
+      return injected.length ? { ...decision, messages: [...currentMessages, ...injected] } : decision;
     });
 
     // Deny by returning the decision object: the exec record is plain data and has no deny().

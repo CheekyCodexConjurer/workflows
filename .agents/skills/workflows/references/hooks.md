@@ -20,7 +20,48 @@ No DSH, combine as tres camadas nativas com o plugin Cordis minimo do repositori
    - **Livro do objetivo**: o plugin resolve o livro ativo do repo da sessao em `.local/workflows/**` (livro utilizavel mais recente daquele repo); `ledgerFile` no `config` do patch fixa um livro explicito, e o instalador grava esse pino **apenas no perfil dedicado**, nunca no perfil desktop, que serve todas as sessoes. Um `ledgerFile` configurado e ausente/invalido **falha fechado** para ferramentas de escrita e de terminal nos modos executores (`DELIVER`, `BUG.FIX`, `DEBUG`, `AUDIT.FIX`); leitura segue liberada e `COMMIT` nao e afetado. Um pino de outro repo e ignorado de proposito (naquele repo vale o livro dele) e, sem livro utilizavel, nao ha escopo declarado a fiscalizar.
    - **CodeGraph**: somente a forma literal `codegraph <init|index|sync|status|serve>` e liberada como preparo; comando encadeado (`codegraph sync; git reset --hard`) nao herda essa autorizacao e cai no `wf-guard.mjs`, que recusa composicao. `command` e `argv` juntos sao recusados como ambiguos: o host executa apenas um deles e validar o outro nao valida nada.
    - **Papel reviewer**: pertence a atividade de revisao. O papel implicado por `REVIEW` vale enquanto `REVIEW` estiver ativo; sair para qualquer outro modo (inclusive `COMMIT`, `BUG.INV`, `RESEARCH.DEEP`, `ALINHAMENTO` e `BRAIN`) limpa o papel, sem deixar escrita, terminal e delegacao travados. Revisor designado explicitamente (prompt de revisao ou `role=reviewer` no carrier) continua somente-leitura em qualquer modo; `role=executor` numa mensagem do usuario desfaz essa designacao, que de outro modo seria permanente.
-   - **Teste de runtime**: o teste do DSH no repo resolve o executavel (nao usa caminho fixo) e **aponta o perfil para o plugin deste checkout**, com um livro real fixado; assim o runtime valida o codigo entregue, e nao a copia instalada. Runtime ausente aparece como `skipped` no resumo, com o motivo e os caminhos tentados; `WF_REQUIRE_DSH_RUNTIME=1` transforma a ausencia em falha e `=0` declara a dispensa; `DSH_RUNTIME_EXE` fixa um executavel e, se o caminho nao existir, a ausencia e barulhenta em vez de cair para outra instalacao.
+     Revisor designado nao delega: a designacao existe para isolar aquela revisao. No
+     modo `REVIEW`, o papel implicado pelo modo pode despachar frentes de
+     investigacao **somente-leitura** em paralelo, porque o filho herda `REVIEW` (ou
+     cai no padrao no-write) e continua sem escrita no produto, sem terminal e sem
+     delegar (`delegation.md`).
+   - **Aprendizado de falhas**: o plugin observa o evento oficial `tools/result` (modo `emit`,
+     desfecho final ja congelado) e registra o que falhou — inclusive as recusas do proprio guard,
+     porque uma chamada negada vira resultado `{ isError: true, error: { message: 'RECUSADO: ...' } }`
+     no pipeline do runtime. O observador e somente-leitura: nao altera permissao, decisao nem o
+     resultado observado, e erro ao registrar e contido. O registro fica **por projeto** em
+     `.local/workflows/failures/<projeto>-<hash>.json`; o subdiretorio e deliberado, porque um
+     `*.json` solto em `.local/workflows/` seria lido como livro invalido pela varredura do livro
+     ativo, e a chave do projeto mistura nome legivel com digest do caminho, de modo que dois
+     repositorios nunca compartilham arquivo.
+     Toda mensagem e **saneada antes de gravar**: segredos (chaves, `Bearer`/`Basic`, `-u`,
+     `.credentials.*`), e-mails, IPs privados, caminhos do repo e do perfil e texto em forma de
+     instrucao saem; sobra um resumo curto, sem `<>`, apenas para inspecao humana. O caminho
+     absoluto do projeto **e** gravado no arquivo do registro e citado no rodape do bloco de
+     remocao: e por desenho, para o registro saber a qual projeto pertence e para o agente poder
+     remover a licao; nao e dado sensivel, e a promessa de saneamento cobre o texto do erro. Causas repetidas
+     agrupam por causa classificada + ferramenta (`LESSON_THRESHOLD = 3`) e viram licao
+     **candidata**, que **nunca** e apresentada ao agente. A CLI `wf-failures.mjs`
+     (`list`, `validate --id L1|--all`, `remove --id L1|--all`, `path`) valida ou remove; remover e
+     definitivo e a causa dispensada nao volta como candidata. So licoes **validadas** entram no
+     `agent/pre-step`, no maximo uma vez por sessao, como mensagem de **dado** com fonte propria
+     (`{ kind: 'plugin', plugin: 'workflows-fail-learning', form: 'notice' }`): o texto e gerado de
+     campos estruturados (ferramenta, causa, contagem), **nunca** do texto bruto do erro, e o bloco
+     se declara dado historico, nao instrucao. O plugin **nunca** escreve em `SKILL.md` nem em
+     configuracao versionada. O registro vale em qualquer modo executor e em `ALINHAMENTO` (e
+     telemetria no `.local/` ignorado, nao escrita no produto), mas e suspenso em `BRAIN`, que veda
+     artefato persistente, e para o papel de revisor, que e somente-leitura por contrato: nos dois a
+     decisao sai do mesmo estado de sessao que o guard ja mantem. A mensagem injetada e reconstruida
+     de primitivos validados (id `L<n>`, ferramenta saneada, contagem inteira, causa da tabela fixa),
+     nunca lida do arquivo, e um registro adulterado ou malformado nao derruba o passo. A gravacao
+     usa trava curta: com o registro ocupado a ocorrencia e descartada em silencio (melhor esforco) e
+     a remocao pela CLI avisa em vez de perder a atualizacao.
+     Limites medidos: chave partida por espaco ou quebra de linha, IPv6 e faixas de loopback nao sao
+     detectadas (o registro e local e o corte de `MAX_SUMMARY` limita o raio). Limite do host: saida
+     diferente de zero **nao** e `isError`; o plugin le o marcador `[exit code: N]` no fim do texto,
+     so em ferramenta de terminal declarada — heuristica estreita, provada por teste unitario e nunca
+     substituta do desfecho real.
+   - **Teste de runtime**: o teste do DSH no repo resolve o executavel (nao usa caminho fixo) e **aponta o perfil para o plugin deste checkout**, com um livro real fixado; assim o runtime valida o codigo entregue, e nao a copia instalada. Runtime ausente aparece como `skipped` no resumo, com o motivo e os caminhos tentados; `WF_REQUIRE_DSH_RUNTIME=1` transforma a ausencia em falha e `=0` declara a dispensa; `DSH_RUNTIME_EXE` fixa um executavel e, se o caminho nao existir, a ausencia e barulhenta em vez de cair para outra instalacao. O mesmo teste prova o aprendizado de falhas ponta a ponta: o chat 1 (processo A) registra as recusas reais do guard — uma delas com alvo em forma de segredo, que precisa aparecer saneado no disco —, a CLI valida a licao e o chat 2 (processo **novo**, sessao nova) a recebe como dado, sem licao do projeto vizinho, sem texto bruto de erro e com o SHA256 do `SKILL.md` inalterado. Medido nessa sonda: um comando de terminal com saida diferente de zero chegou como `isError` do sandbox do host (`SetNamedSecurityInfoW`/`grantWrite`), nao como marcador `[exit code: N]`. A mensagem de licoes entra na sessao pela mesma chamada que o agent-loop usa (`session.append('user/message', message, { surfaceOp: 'append' })`); o teste anexa a mensagem real a uma sessao do runtime e exige `seq` numerico, o que prova durabilidade e aceitacao do evento — **nao** a validacao da fonte `plugin`, que esse caminho nao confere (o formato segue o do plugin first-party `time-context`). A prova registrada no livro mostra `skipped 0`, ou seja, o teste de integracao executou de verdade; `WF_REQUIRE_DSH_RUNTIME=1` continua disponivel para tornar a ausencia do executavel uma falha explicita em vez de `skipped`.
 
 ## Codex App
 
