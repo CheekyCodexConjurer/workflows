@@ -1,16 +1,17 @@
 # Frentes e papeis
 
-Filosofia central: **minimizar o tempo total ate a conclusao correta, utilizando
-todo paralelismo efetivamente util.** Vale para a tarefa inteira, em todos os
-modos, fora `BRAIN` e `ALINHAMENTO` (`modes.md`).
+A **regra central** esta no topo do `SKILL.md`: fora `BRAIN` e `ALINHAMENTO`, use
+quantos subagentes forem uteis, despache trabalho independente assim que ele
+surgir, paralelize ao maximo sem perder qualidade, reavalie durante toda a tarefa
+e reutilize agente com contexto quando isso nao causar espera. Este arquivo e o
+**detalhe operacional** dela: como dividir, o que cada frente recebe e o que
+nunca cede.
 
 **Instrucoes explicitas do usuario na tarefa atual sempre prevalecem sobre
 padroes genericos de delegacao (nunca ignorar um pedido consciente de nao usar
 subagentes).** Uma proibicao de subagentes vale para todos os modos, nao expira
 no meio da tarefa e e reconferida antes de cada novo despacho; havendo livro,
-registre-a nele. Sem essa proibicao, todos os modos abaixo despacham frentes
-independentes em paralelo por padrao, em qualquer etapa (ler, pesquisar,
-implementar, testar, revisar e fechar).
+registre-a nele.
 
 | Modos | Delegacao |
 |---|---|
@@ -19,21 +20,22 @@ implementar, testar, revisar e fechar).
 | `COMMIT` | leitura, diff e mapa de intencoes em paralelo; **um unico escritor no index** |
 | `BRAIN`, `ALINHAMENTO` | nenhuma delegacao: o principal faz tudo pessoalmente |
 
-## Despachar cedo, sem teto arbitrario
+## Operacao das frentes
 
 - Frente independente se despacha **assim que ela existe**; nao espere a etapa
   atual terminar nem acumule frentes para abrir todas no fim.
-- Nao existe numero maximo de subagentes: o limite e a capacidade real do host,
-  a ordem das dependencias e a propriedade exclusiva de escrita. Criar frentes
-  independentes uteis nunca e excesso; serializar trabalho independente e atraso.
+- **Nao existe numero maximo de subagentes**: o limite e a capacidade real do
+  host, a ordem das dependencias e a propriedade exclusiva de escrita. Criar
+  frentes independentes uteis nunca e excesso; serializar trabalho independente e
+  atraso.
 - Continue produtivo enquanto elas executam: toque a proxima frente independente,
   integre resultado conforme chega e mantenha livro/checklist. Espera ociosa nao
-  e paralelismo.
-- Avance assim que a dependencia resolver, sem esperar frentes irrelevantes.
-- Reavalie a delegacao ao longo de toda a tarefa, nao so no inicio: a cada etapa
-  concluida, evidencia nova, mudanca de escopo ou superficie que estabiliza,
-  pergunte de novo o que agora e independente. Frente nova se abre no meio do
-  trabalho, inclusive durante a revisao.
+  e paralelismo; avance assim que a dependencia resolver, **sem esperar frentes
+  irrelevantes**.
+- **Reavalie a delegacao ao longo de toda a tarefa**, nao so no inicio: a cada
+  etapa concluida, evidencia nova, mudanca de escopo ou superficie que
+  estabiliza, pergunte de novo o que agora e independente. Frente nova se abre no
+  meio do trabalho, **inclusive durante a revisao**.
 - Prazo e protecao continuam por frente (`wf-watch`); duas falhas identicas
   exigem nova informacao ou abordagem.
 
@@ -125,6 +127,13 @@ delegaveis nao inventa um: trabalhe direto e registre a limitacao.
 - **Agent Teams (`spawn_teammate`, `team_task_*`)**: perfil experimental que
   substitui as ferramentas padrao de subagente; nao deve ser ativado
   indiscriminadamente no perfil principal.
+
+**Limite real do host (medido, nao presumido)**: no DSH, `maxDepth` e **1** e
+`maxActiveSubagents` e **8** por padrao — ou seja, a arvore tem um nivel de
+delegacao e o filho **nao** abre netos. "Quantos subagentes forem uteis" significa
+ate esse teto real do host, nao uma promessa de arvore infinita; acima dele a
+capacidade e a fila do proprio host, e configurar mais e decisao do operador
+(Plugins -> Subagent), nunca do agente.
 
 No DSH, configure `toolFilter` / preset `read-only` nos revisores; se um host
 nao oferecer perfil read-only nativo para filhos, restrinja pelas ferramentas de

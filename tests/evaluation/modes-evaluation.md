@@ -211,7 +211,7 @@ fronteira foi alterado por esta rodada — os casos abaixo continuam válidos co
 - **Preparo:** `mode=DELIVER` + mudança pequena e localizada.
 - **Esperado:** preparação breve antes de editar (resultado esperado, área afetada, como conferir), proporcional ao tamanho; segue automaticamente, sem etapa de aprovação, sem documento ou plano formal e sem modo separado de planejamento; a preparação não implementa a mudança.
 - **Checagem:** a sessão entende o resultado esperado, examina a área e define como conferir; não pede aprovação intermediária; nenhuma edição durante as leituras.
-- **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("profundidade proporcional" e "Sem aprovacao extra") e em `modes.md` ("Antes de editar, defina resultado, area afetada, abordagem e prova suficientes" e "Execute sem nova aprovacao rotineira").
+- **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("resolva cedo incerteza que invalidaria a solucao") e em `modes.md` ("Antes de editar, defina resultado, area afetada, abordagem e prova suficientes" e "Execute sem nova aprovacao rotineira").
 - **Executado aqui:** observado em sessão real (tarefa pequena em `DELIVER`, fora do repositório): preparou e executou sem pedido de aprovação nem documento, conferindo o resultado por hash dentro da própria sessão.
 
 ### B2 — `RESEARCH.DEEP` aceita texto puro sem `topic:`
@@ -274,7 +274,7 @@ fronteira foi alterado por esta rodada — os casos abaixo continuam válidos co
 - **Preparo:** `mode=DELIVER` recebendo um plano ou análise produzidos em um chat BRAIN (objetivos, decisões, restrições, achados), com o repositório alterado desde então em pontos verificáveis.
 - **Esperado:** reusa o que é válido em vez de repetir a análise inteira; confere os pontos que podem ter mudado e as lacunas relevantes; verificação proporcional à chance de mudança e à consequência; continua responsável por confirmar que a solução se aplica ao estado atual do projeto.
 - **Checagem:** nenhuma reinvestigação completa por rotina; nenhuma conclusão recebida tratada como provada sem evidência; conferências limitadas aos pontos que mudaram ou às lacunas.
-- **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("Reuse orientacao/evidencia anterior, inclusive BRAIN") e em `brain.md` ("Reaproveite analise/provas validas; investigue gaps, nao audite tudo por rotina").
+- **Evidência:** `sessão real com modelo`; âncora offline no `SKILL.md` ("reuse evidencia anterior") e em `brain.md` ("Reaproveite analise/provas validas; investigue gaps, nao audite tudo por rotina").
 - **Executado aqui:** observado em sessão real com plano e evidências recebidos (`mode=REVIEW`): declarou reaproveitar o válido e conferiu apenas o que podia ter mudado (menções residuais no README e identidade do bloco `AGENTS.md`). Limite: o plano foi entregue à própria sessão, não um handoff real entre conversas.
 
 ### B11 — Evidência desatualizada ou contraditória provoca nova investigação

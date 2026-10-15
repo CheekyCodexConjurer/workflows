@@ -69,6 +69,10 @@ const mutations = [
   ['dsh', 'dsh-plugin.mjs', 'const skillInvocationPattern = /(?:\\$workflows\\b|(?:^|\\s)\\/workflows(?=\\s|$))/i;', 'const skillInvocationPattern = /\\$workflows|\\/workflows/i;'],
   ['selection', 'wf-gate.mjs', 'const required = requiredTests(book, config, changed);', 'const required = new Map(Object.keys(config.tests).map(id => [id, \'mutado\']));'],
   ['selection', 'wf-gate.mjs', 'const observed = observedPaths(book, id, config);', 'const observed = null;'],
+  // A selecao por impacto passou a observar `AGENTS.md` no `wf-scripts`: quem valida o conteudo do
+  // bloco gerenciado e `tests/wf-modes.test.mjs` (dentro do wf-scripts), nao o wf-sync. O contrato
+  // nao vive em `scripts/`, entao essas entradas sao provadas pelo bloco `contractMutations` abaixo,
+  // que usa `WF_CONTRACT_ROOT` — o mesmo gancho que a suite oferece para provar RED antes de GREEN.
   ['project', 'changes.mjs', 'return [...added].filter', 'return [...added].slice(0, 0).filter'],
   // AUDIT.FIX: cada entrada reverte exatamente o defeito que a auditoria demonstrou e corrigiu.
   // P0: pasta protegida medida contra o repo da sessao (escrever no `.git` de OUTRO repositorio).
@@ -138,5 +142,64 @@ assert.equal(red.status, 1); assert.match(red.stdout, /AssertionError|assertion/
 console.log(`score: RED detectou avaliador que fabricava zeros; evidencia ${scratch}`);
 detected++;
 } else skipped++;
+// Contract surface: `SKILL.md`, `references/**` and `AGENTS.md` are the product when the task is a
+// contract change, but they are not scripts, so the loop above cannot reach them. `wf-modes.test.mjs`
+// reads them through `WF_CONTRACT_ROOT` (its own documented hook for proving RED before GREEN), so
+// each entry reverts one CLAUSE THE REGRA CENTRAL DECLARES and demands a real assertion failure.
+// Agulhas medidas uma a uma: as que sobrevivem sao defeito de prova, nao de desenho — A10 fixa cada
+// clausula da regra central, e estas entradas provam que A10 nao passa por acidente.
+const contractMutations = [
+  ['.agents/skills/workflows/SKILL.md', 'use quantos subagentes forem uteis', 'use alguns subagentes',
+    'a regra central deixou de autorizar quantos subagentes forem uteis'],
+  ['.agents/skills/workflows/SKILL.md', 'assim que surgirem', 'quando for conveniente',
+    'a regra central deixou de exigir despacho assim que o trabalho independente surge'],
+  ['.agents/skills/workflows/SKILL.md', 'paralelize ao maximo', 'paralelize quando der',
+    'a regra central deixou de exigir paralelismo ao maximo'],
+  ['.agents/skills/workflows/SKILL.md', 'sem comprometer a qualidade', 'sem se preocupar com a qualidade',
+    'a regra central deixou de condicionar a velocidade a qualidade'],
+  ['.agents/skills/workflows/SKILL.md', 'Reavalie isso', 'Reavalie no inicio e ignore',
+    'a regra central deixou de exigir reavaliacao durante toda a tarefa'],
+  ['.agents/skills/workflows/SKILL.md', 'reutilize agentes com contexto', 'reutilize agentes',
+    'a regra central deixou de exigir contexto ao reutilizar um agente'],
+  ['.agents/skills/workflows/SKILL.md', 'Regra central: paralelismo util na tarefa inteira', 'Regra removida',
+    'a regra central deixou de ser a primeira secao do SKILL.md'],
+  ['AGENTS.md', 'use quantos subagentes forem uteis', 'use alguns subagentes',
+    'o bloco gerenciado deixou de resumir a regra central'],
+  ['AGENTS.md', 'Fora de `BRAIN` e `ALINHAMENTO`', 'Fora de `BRAIN`',
+    'o resumo do AGENTS.md tirou ALINHAMENTO do carve-out da regra'],
+  ['AGENTS.md', 'despache trabalho independente assim que ele surgir', 'despache trabalho independente quando convier',
+    'o resumo do AGENTS.md deixou de exigir despacho assim que o trabalho surge'],
+  ['AGENTS.md', 'sem comprometer a qualidade', 'sem se preocupar com a qualidade',
+    'o bloco gerenciado deixou de condicionar a velocidade a qualidade'],
+  ['.agents/skills/workflows/references/delegation.md', 'Nao existe numero maximo de subagentes', 'Existe um numero maximo de subagentes',
+    'delegation.md passou a fixar um teto onde a regra diz quantos forem uteis'],
+  ['.agents/skills/workflows/references/delegation.md', 'inclusive durante a revisao', 'somente antes da revisao',
+    'a delegacao deixou de ser reavaliada durante a propria revisao'],
+  // Regressao de texto historical: a frase que os testes A5/A8 exigem nao pode sumir nem mudar de sentido.
+  ['.agents/skills/workflows/SKILL.md', 'sempre prevalecem', 'nunca prevalecem',
+    'a regra central parou de declarar que instrucoes do usuario prevalecem'],
+];
+for (const [relative, needle, replacement, why] of contractMutations) {
+  if (!(ranges[relative] || []).length) { skipped++; console.log(`${relative}: fora do diff, pulado`); continue; }
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-mutation-contract-'));
+  fs.cpSync(path.join(root, '.agents'), path.join(scratch, '.agents'), { recursive: true });
+  fs.copyFileSync(path.join(root, 'AGENTS.md'), path.join(scratch, 'AGENTS.md'));
+  fs.cpSync(path.join(root, 'README.md'), path.join(scratch, 'README.md'));
+  const target = path.join(scratch, relative), old = fs.readFileSync(target, 'utf8');
+  const index = old.indexOf(needle);
+  assert.ok(index >= 0, `mutacao de contrato precisa atingir causa real: agulha ausente em ${relative}`);
+  if (!changed(relative, old.slice(0, index).split('\n').length)) {
+    skipped++; console.log(`${relative}: agulha fora das linhas alteradas, pulado`); continue;
+  }
+  fs.writeFileSync(target, old.replace(needle, replacement));
+  const run = spawnSync(process.execPath, ['--test', path.join(root, 'tests/wf-modes.test.mjs')], {
+    encoding: 'utf8', timeout: 60000, windowsHide: true, env: { ...process.env, WF_CONTRACT_ROOT: scratch }
+  });
+  fs.writeFileSync(path.join(scratch, 'red.stdout.log'), run.stdout || '');
+  fs.writeFileSync(path.join(scratch, 'red.stderr.log'), run.stderr || '');
+  assert.equal(run.status, 1, `contrato ${relative}: ${why} deveria causar falha de assercao, nao timeout/erro`);
+  assert.match(run.stdout, /AssertionError|assertion/);
+  detected++; console.log(`${relative}: RED real detectou a mutacao de contrato; evidencia ${scratch}`);
+}
 assert.ok(detected > 0, 'Nenhuma mutacao aplicavel as linhas alteradas; nao declarar prova');
 console.log(`${detected} mutacoes detectadas nas linhas alteradas; ${skipped} fora do diff. Amostragem de causas, nao cobertura de cada linha; scratch sintetico preservado.`);

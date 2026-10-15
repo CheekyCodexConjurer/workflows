@@ -6,12 +6,22 @@ license: MIT
 
 # Workflows
 
-`$workflows mode=<MODE>` e a invocacao nativa `/workflows mode=<MODE>` sao
-equivalentes. Texto seguinte e contexto. Modos desconhecidos nao sao aliases.
-Sem modo: **ALINHAMENTO**, consultivo: investiga, testa e diagnostica a fundo
-sem alterar produto, configuracao versionada, dados reais, livro ou Git
-(`modes.md`). Verbo imperativo nao autoriza executar: recomende o modo
-explicito e aguarde.
+## Regra central: paralelismo util na tarefa inteira
+
+**Fora de BRAIN e ALINHAMENTO, use quantos subagentes forem uteis.** Despache
+trabalhos independentes **assim que surgirem** e paralelize ao maximo para
+concluir no menor tempo possivel, sem comprometer a qualidade. **Reavalie isso
+durante toda a tarefa** e **reutilize agentes com contexto** quando nao causar
+espera. **Instrucoes explicitas do usuario na tarefa atual sempre prevalecem**:
+nunca ignore um pedido consciente de nao usar subagentes. Tres salvaguardas
+nunca cedem: essa proibicao, **revisor sempre somente-leitura e nunca o autor**
+do que avalia, e **dois agentes nunca escrevem a mesma area** (`delegation.md`).
+
+`$workflows mode=<MODE>` e `/workflows mode=<MODE>` sao equivalentes; texto
+seguinte e contexto e modo desconhecido nao e alias. Sem modo: **ALINHAMENTO**,
+consultivo: investiga, testa e diagnostica a fundo sem alterar produto,
+configuracao versionada, dados reais, livro ou Git (`modes.md`).
+Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
 
 ## Modos e fechamento
 
@@ -48,38 +58,28 @@ explicito e aguarde.
 5. **Evidencia nova substitui conclusao velha.** `wf-ledger decide` com a mesma
    chave supera a decisao anterior. Reuse provas validas enquanto os caminhos
    observados (`observedPaths`) nao mudarem; nao repita investigacao sem motivo.
-6. **Velocidade com paralelismo util na tarefa inteira**, fora `BRAIN` e
-   `ALINHAMENTO` (que nunca delegam): sem proibicao do usuario na tarefa atual,
-   despache frentes independentes assim que surgirem, sem teto numerico
-   arbitrario, seguindo produtivo enquanto executam e reavaliando a delegacao
-   em cada etapa, inclusive nas revisoes (superficie estavel ganha revisor
-   somente-leitura, nunca o autor).
-   **Instrucoes explicitas do usuario na tarefa atual sempre prevalecem sobre
-   padroes genericos de delegacao: nunca ignore um pedido consciente de nao usar
-   subagentes.** Frente nao amplia permissao, dois escritores nunca na mesma
-   area, revisor sempre somente-leitura e nenhum agente cria links para pastas do
-   repo. Reaproveite frente continuavel concluida com contexto/permissao
-   adequados sem sacrificar paralelismo util, sem atrasar frente paralela
-   (`delegation.md`).
+6. **Velocidade com paralelismo util na tarefa inteira** (regra central, no topo):
+   fora `BRAIN`/`ALINHAMENTO`, sem teto numerico arbitrario.
+   Reaproveite frente continuavel concluida com contexto e permissao adequados,
+   sem sacrificar paralelismo util, sem atrasar frente paralela. Frente nao
+   amplia permissao, dois escritores nunca na mesma area, revisor sempre
+   somente-leitura e nenhum agente cria links para pastas do repo (`delegation.md`).
 7. **Execucao com prazo e protecao.** Use `wf-watch` (prazo obrigatorio e fim da
    arvore); duas falhas identicas exigem nova informacao/abordagem. `wf-guard`
    recusa remocao fora do scratch e links para o repo. Isso e analise textual,
    nao sandbox: isolamento real vem do sandbox/permissoes do host (`hooks.md`).
 8. **Prova observa o resultado.** Selecione testes por risco, dependencias e
-   caminhos afetados (`requiredTests`/`observedPaths`). Exija prova efetiva de
-   regressao/resultado sem RED/GREEN ou mutacao cerimoniais quando nao aplicavel;
-   falha de infraestrutura, spawn ou timeout nunca vale como RED. Entregue
-   exigencia -> arquivo/commit -> teste. `wf-gate` confere 100% da lista,
-   arquivos e provas. Scripts leem `.workflows.json`; dominio fica no AGENTS.md
-   (`project.md`); tamanho tem fonte unica em `size.md`.
+   caminhos afetados (`requiredTests`/`observedPaths`). Exija prova efetiva sem
+   RED/GREEN ou mutacao cerimoniais quando nao aplicavel; falha de
+   infraestrutura, spawn ou timeout nunca vale como RED. Entregue exigencia ->
+   arquivo/commit -> teste; `wf-gate` confere a lista, os arquivos e as provas
+   (`proof.md`, `project.md`, `size.md`).
 9. **Revisao independente antes de commit.** Revisor nao-autor somente-leitura
    avalia superficies estaveis em paralelo (`review-surface`) e consolida no
    fechamento (`review`), comparando a tabela com o pedido original completo.
-   Saida objetiva: cobertura (`checkedRequirements`), evidencias/testes
-   examinados, problemas P0-P2 demonstrados (`blockers`), veredito (`APROVADA`,
-   `REPROVADA` ou `PARCIAL`) e identificacao real do revisor (sem cerimonia de 7
-   notas obrigatorias; legados com `scores` seguem legiveis). Superficie ao vivo
-   exige execucao real; nunca invente aprovacao (`review.md`).
+   Saida: cobertura, evidencias examinadas, problemas P0-P2 demonstrados,
+   veredito e identificacao real do revisor. Superficie ao vivo exige execucao
+   real; nunca invente aprovacao (`review.md`).
 10. **Sessao adaptativa, mesmo idioma do usuario.** Ao fim de etapa ou em `N=3`
     compactacoes, `wf-handoff` gera passagem e recomenda sessao nova, mas nunca
     encerra automaticamente agentes ativos ou trabalho util so por atingir um
@@ -91,16 +91,14 @@ explicito e aguarde.
 ## Ciclo: preparar -> fazer -> provar -> revisar -> fechar
 
 - Preparar: resultado observavel, area afetada, dependencias e como conferir;
-  profundidade proporcional. Resolva cedo incerteza que invalidaria a solucao.
-  Reuse orientacao/evidencia anterior, inclusive BRAIN. Sem aprovacao extra.
+  resolva cedo incerteza que invalidaria a solucao e reuse evidencia anterior.
 - Fazer: execute pelo livro, paralelizando onde permitido, sem ampliar escopo.
-- Provar: confira cedo o caminho completo e regressoes relevantes; reuso valido
-  enquanto `observedPaths` nao mudarem. Marque concluida so com evidencia.
-- Revisar: separe superficies independentes, inicie revisores somente-leitura
-  assim que cada area estabilizar (`review-surface`) e consolide em `review`;
-  mudanca posterior invalida apenas a superficie afetada.
-- Fechar: `wf-gate` antes do commit local; confira as entregas do livro e
-  informe pendencias. Sem gate exigido satisfeito, nao declare sucesso.
+- Provar: confira cedo o caminho completo e regressoes; reuso valido enquanto
+  `observedPaths` nao mudarem; marque concluida so com evidencia.
+- Revisar: separe superficies, inicie revisores somente-leitura assim que cada
+  area estabilizar (`review-surface`) e consolide em `review`.
+- Fechar: `wf-gate` antes do commit local; confira as entregas e informe
+  pendencias. Sem gate exigido satisfeito, nao declare sucesso.
 
 ## Leia sob demanda (em references/)
 

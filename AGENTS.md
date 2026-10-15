@@ -16,13 +16,18 @@
   investigacao em implementacao; nunca usam subagentes sob nenhuma
   circunstancia.
 - Preserve mudancas existentes; sem reset/pull/merge/push/publicacao/destruicao
-  sem pedido. Instrucoes explicitas do usuario na tarefa atual sempre prevalecem
-  sobre padroes genericos de delegacao (nunca ignorar pedido consciente de nao
-  usar subagentes); sem essa proibicao, todos os modos fora `BRAIN` e
-  `ALINHAMENTO` despacham frentes independentes assim que elas surgem, sem teto
-  numerico de subagentes, e o principal segue produtivo enquanto elas executam,
-  reavaliando a delegacao em cada etapa, inclusive nas revisoes
-  (`references/delegation.md`). Isolamento real do host, plugin Cordis do DSH
+  sem pedido.
+- **Fora de `BRAIN` e `ALINHAMENTO`, use quantos subagentes forem uteis**:
+  despache trabalho independente assim que ele surgir e paralelize ao maximo
+  para concluir no menor tempo possivel, sem comprometer a qualidade; reavalie a
+  delegacao durante toda a tarefa (inclusive nas revisoes) e reutilize agente com
+  contexto quando isso nao causar espera.
+  Instrucoes explicitas do usuario na tarefa atual sempre prevalecem sobre esse
+  padrao (nunca ignore pedido consciente de nao usar subagentes); frente nao
+  amplia permissao, dois escritores nunca na mesma area, revisor sempre
+  somente-leitura e nunca o autor. Detalhes em
+  `.agents/skills/workflows/SKILL.md` (regra central) e
+  `references/delegation.md`. Isolamento real do host, plugin Cordis do DSH
   (`scripts/dsh-plugin.mjs`) e hooks do Codex: `references/hooks.md`.
 - Execucao longa usa livro com pedido, exigencias consolidadas por secao (`## `)
   congeladas (`consolidate` para legados), entregas e autorizacoes literais

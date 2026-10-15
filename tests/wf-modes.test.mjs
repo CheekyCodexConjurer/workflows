@@ -242,6 +242,69 @@ test('A8: instrucoes explicitas do usuario prevalecem sobre delegacao padrao ([P
   assert.match(review, /sem cerimonia obrigatoria de sete\s+notas numericas/i, 'review.md deve remover a cerimonia obrigatoria de 7 notas');
 });
 
+// A10: a regra central de paralelismo e o entregavel principal deste pedido, entao cada clausula
+// dela precisa de ancora propria. Sem isto um enfraquecimento silencioso ("paralelize ao maximo"
+// virando "paralelize quando der", ou o bloco inteiro sumindo) passaria com as suites verdes.
+test('A10: cada clausula da regra central de paralelismo tem ancora propria', () => {
+  const skill = text('.agents/skills/workflows/SKILL.md');
+  const agents = text('AGENTS.md');
+  // A regra e a PRIMEIRA secao de nivel 2 do SKILL.md (posicao exigida pelo pedido).
+  const headings = [...skill.matchAll(/^##\s+[^\n]+/gm)].map(m => m[0].trim());
+  assert.match(headings[0], /Regra central/i, `a regra central precisa ser a primeira secao do SKILL.md; encontrado: ${headings[0]}`);
+  assert.match(headings[0], /paralelismo util na tarefa inteira/i, 'a regra central nomeia o paralelismo na tarefa inteira');
+
+  const clausulas = [
+    [/fora de\s+BRAIN\s+e\s+ALINHAMENTO/i, 'a regra vale fora de BRAIN e ALINHAMENTO'],
+    [/use quantos subagentes forem uteis/i, 'usa quantos subagentes forem uteis (sem teto arbitrario)'],
+    [/assim que surgirem/i, 'despacha trabalho independente assim que ele surge'],
+    [/paralelize ao maximo/i, 'paraleliza ao maximo'],
+    [/menor tempo possivel/i, 'busca o menor tempo possivel'],
+    [/sem comprometer a qualidade/i, 'sem comprometer a qualidade'],
+    [/reavalie isso\s+durante toda a tarefa/i, 'reavalia durante TODA a tarefa, nao so no inicio'],
+    [/reutilize agentes com contexto/i, 'reutiliza agentes com contexto'],
+    [/nao causar\s+espera/i, 'o reuso nao pode causar espera'],
+    [/\*\*assim que surgirem\*\*/i, 'marca "assim que surgirem" como obrigacao, nao sugestao'],
+    // O verbo de despacho e imperativo e fecha a frase anterior: "Talvez despache" nao casa.
+    [/uteis\.\*\*\s+Despache\s+trabalhos independentes/i, 'o despacho e imperativo ("Despache"), nao sugestao ("Talvez despache")'],
+    [/trabalhos independentes/i, 'nomeia o trabalho independente como alvo do despacho'],
+  ];
+  for (const [pattern, why] of clausulas) assert.match(skill, pattern, `regra central (SKILL.md): ${why}`);
+
+  // Salvaguardas que a propria regra declara que nunca cedem.
+  assert.match(skill, /instrucoes explicitas do usuario[\s\S]{0,60}sempre prevalecem|proibicao de subagentes pedida pelo usuario/i, 'a proibicao do usuario prevalece');
+  assert.match(skill, /nunca ignore um pedido consciente de nao usar subagentes/i, 'a proibicao do usuario e explicita');
+  assert.match(skill, /revisor sempre somente-leitura e nunca o autor/i, 'revisor somente-leitura e nunca o autor');
+  assert.match(skill, /dois agentes nunca escrevem a mesma area/i, 'dois agentes nunca escrevem a mesma area');
+
+  // O resumo no bloco gerenciado repete a clausula principal e as salvaguardas. Cada clausula do
+  // resumo tem ancora propria: o espelho do AGENTS.md ja ficou frouxo em 6 delas (medido), e o
+  // resumo e o UNICO canal que alcanca um subagente, que nao recebe o corpo do SKILL.md.
+  assert.match(agents, /use quantos subagentes forem uteis/i, 'AGENTS.md resume a regra central');
+  assert.match(agents, /Fora de `BRAIN` e `ALINHAMENTO`/i, 'AGENTS.md preserva o carve-out BRAIN/ALINHAMENTO');
+  assert.match(agents, /despache trabalho independente assim que ele surgir/i, 'AGENTS.md preserva o despacho assim que surge');
+  assert.match(agents, /paralelize ao maximo/i, 'AGENTS.md preserva o paralelismo ao maximo');
+  assert.match(agents, /menor tempo possivel/i, 'AGENTS.md preserva o menor tempo possivel');
+  assert.match(agents, /sem comprometer a qualidade/i, 'AGENTS.md preserva "sem comprometer a qualidade"');
+  assert.match(agents, /reavalie a\s+delegacao durante toda a tarefa/i, 'AGENTS.md preserva a reavaliacao durante toda a tarefa');
+  assert.match(agents, /inclusive nas revisoes/i, 'AGENTS.md preserva a reavaliacao inclusive nas revisoes');
+  assert.match(agents, /reutilize agente com\s+contexto/i, 'AGENTS.md preserva o reuso com contexto');
+  assert.match(agents, /quando isso nao causar espera/i, 'AGENTS.md preserva "quando isso nao causar espera"');
+  assert.match(agents, /dois\s+escritores nunca na mesma area/i, 'AGENTS.md preserva a propriedade exclusiva de escrita');
+  assert.match(agents, /revisor sempre\s+somente-leitura e nunca o autor/i, 'AGENTS.md preserva o isolamento do revisor');
+  assert.match(agents, /nunca ignore pedido\s+consciente de nao usar subagentes/i, 'AGENTS.md preserva a proibicao do usuario');
+
+  // delegation.md e o detalhe operacional: aponta a regra central e nao fixa teto onde ela diz
+  // "quantos forem uteis".
+  const delegation = text('.agents/skills/workflows/references/delegation.md');
+  assert.match(delegation, /regra central[\s\S]{0,40}esta no topo do `SKILL\.md`/i, 'delegation.md aponta a regra central como fonte');
+  assert.match(delegation, /nao existe numero maximo de subagentes|o limite e a capacidade real do host/i, 'delegation.md nao fixa teto de subagentes');
+  assert.doesNotMatch(delegation, /existe um numero maximo de subagentes/i, 'delegation.md nao pode afirmar teto fixo');
+
+  // Controle negativo: "quantos forem uteis" nao pode virar teto nem autorizacao em BRAIN.
+  assert.doesNotMatch(skill, /no maximo\s+\d+\s+subagentes/i, 'a regra nao fixa teto numerico arbitrario');
+  assert.match(skill, /fora de BRAIN e ALINHAMENTO/i, 'BRAIN/ALINHAMENTO ficam de fora da regra');
+});
+
 // Parallelismo util vale na tarefa inteira, em todos os modos fora BRAIN e ALINHAMENTO, e a
 // delegacao e reavaliada em cada etapa, inclusive durante a revisao. A regra e universal: o
 // controle negativo falha se o texto a restringir a modos executores.
