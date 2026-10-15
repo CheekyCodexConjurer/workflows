@@ -35,9 +35,12 @@ AGENTS.md daquele projeto. Todos os controles leem a mesma configuracao.
 
 Sem arquivo: scratch dedicado, proteção de `.git`, prazo e proibição de links
 continuam. Sem `maxFileLines` valem as faixas dinâmicas, que nunca bloqueiam por
-não-código (`size.md`). Os scripts avisam o que não foi configurado: testes,
-mutação (`pulado`), superfícies ao vivo, idioma (usar o registrado no livro) e
-seleção de testes por impacto. Configuração inválida é recusada.
+não-código (`size.md`). Os scripts avisam o que não foi configurado: limite
+obrigatório de linhas (ou limite fixo, com a política dinâmica 300/450/600
+ativa), comandos de teste do projeto, mutação (`pulado`), superfícies ao vivo
+declaradas e idioma (usar o registrado no livro). A seleção de testes por
+impacto não gera aviso: ela vive no gate (`requiredTests`/`observedPaths`).
+Configuração inválida é recusada.
 
 `wf-watch --ledger livro --project-test unit` usa comando/prazo configurados.
 `wf-watch --ledger livro --mutation` grava o diff e passa seu caminho à

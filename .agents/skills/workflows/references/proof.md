@@ -28,11 +28,12 @@ procurar frases nao prova comportamento. Paridade exercita ao menos resultado
 permitido **e** rejeitado, motivos e estado/lifecycle relevante; duas saidas
 vazias ou bloqueado=bloqueado nao demonstram equivalencia util.
 
-`wf-ledger table --file livro --output tabela.md` gera:
+A tabela e gerada por `wf-ledger table --file livro --output tabela.md`, nunca
+escrita a mao, e `wf-gate` exige esse texto exato no relatorio (`table(book)`):
 
-| Exigencia original | Onde (arquivo/commit) | Teste que prova | Estado |
+| Exigencia | Onde (arquivo/commit) | Teste que prova | Estado |
 |---|---|---|---|
-| cada exigencia consolidada congelada, sem omissoes | caminho/revisao | ID e evidencia observada | atendido/parcial/nao feito/bloqueado |
+| 1: cada exigencia consolidada congelada, sem omissoes | caminho/revisao | ID e evidencia observada | atendido/parcial/nao feito/bloqueado |
 
 O revisor recebe **pedido original e lista congelada**; compara cada linha,
 nao so diff ou relato. Item sem linha/prova e nao feito; o gate recusa omissao.

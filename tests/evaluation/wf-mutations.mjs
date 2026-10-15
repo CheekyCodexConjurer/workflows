@@ -49,7 +49,7 @@ const mutations = [
   // P0/P1 found by the adversarial review: two command shapes at once, the protected-path
   // contract on the tool path, the link/junction refusal and the write-tool set.
   ['dsh', 'dsh-plugin.mjs', 'if (names.length > 1) {', 'if (false) {'],
-  ['dsh', 'dsh-plugin.mjs', 'if (protectedPath(repo, full, cfg)) return { allow: false, reason: `Escrita em pasta protegida: ${rawTarget}` };', 'if (false) return null;'],
+  ['dsh', 'dsh-plugin.mjs', 'if (protectedAnywhere(repo, full, cfg)) return { allow: false, reason: `Escrita em pasta protegida: ${rawTarget}` };', 'if (false) return null;'],
   ['dsh', 'dsh-plugin.mjs', 'catch (e) { return { allow: false, reason: `Alvo de escrita recusado: ${e.message}` }; }', 'catch (e) { return { allow: true, mode: activeMode }; }'],
   ['dsh', 'dsh-plugin.mjs', "const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit', 'str_replace_editor']);", "const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit']);"],
   ['dsh', 'dsh-plugin.mjs', "if (typeof book.updatedAt !== 'string' || !writeModes.includes(book.mode)", 'if (!writeModes.includes(book.mode)'],
@@ -69,15 +69,47 @@ const mutations = [
   ['dsh', 'dsh-plugin.mjs', 'const skillInvocationPattern = /(?:\\$workflows\\b|(?:^|\\s)\\/workflows(?=\\s|$))/i;', 'const skillInvocationPattern = /\\$workflows|\\/workflows/i;'],
   ['selection', 'wf-gate.mjs', 'const required = requiredTests(book, config, changed);', 'const required = new Map(Object.keys(config.tests).map(id => [id, \'mutado\']));'],
   ['selection', 'wf-gate.mjs', 'const observed = observedPaths(book, id, config);', 'const observed = null;'],
-  ['project', 'changes.mjs', 'return [...added].filter', 'return [...added].slice(0, 0).filter']
+  ['project', 'changes.mjs', 'return [...added].filter', 'return [...added].slice(0, 0).filter'],
+  // AUDIT.FIX: cada entrada reverte exatamente o defeito que a auditoria demonstrou e corrigiu.
+  // P0: pasta protegida medida contra o repo da sessao (escrever no `.git` de OUTRO repositorio).
+  ['dsh', 'wf-guard.mjs', 'const owner = ownerRepo(target);', 'const owner = null;'],
+  // P1: COMMIT e git-only tambem no terminal; `git config` de escrita e `git diff --output=` deixaram
+  // de ser leitura; a isencao textual de `git rm` saiu do modo sem escrita.
+  ['dsh', 'wf-guard.mjs', 'if (activeMode === \'COMMIT\') {', 'if (false) {'],
+  ['dsh', 'wf-guard.mjs', "if (args.some(v => v === '--output' || v.startsWith('--output='))) return false;", 'if (false) return false;'],
+  ['dsh', 'wf-guard.mjs', "return rest.filter(v => !v.startsWith('-')).length === 1;", 'return true;'],
+  ['dsh', 'wf-guard.mjs', 'if (!isGitReadOnly(argv)) {', 'if (false) {'],
+  // A revisao independente achou tres classes ainda abertas; estas entradas cobrem os reparos.
+  ['dsh', 'wf-guard.mjs', 'value.length >= 5 && flag.startsWith(value)', 'false'],
+  ['dsh', 'wf-guard.mjs', "if (rel.toLowerCase() !== '.gitignore') {", 'if (false) {'],
+  ['dsh', 'dsh-plugin.mjs', "const handoffWrite = invoke('wf-handoff\\\\.mjs');", 'const handoffWrite = false;'],
+  // P1/P2 do plugin: executor com livro e CLI de escrita em modo sem escrita, MCP desconhecido,
+  // avaliacao fail-closed, delegacao concatenada no PTC e a saida do papel em REVIEW.
+  ['dsh', 'dsh-plugin.mjs', 'if (writer) {', 'if (false) {'],
+  ['dsh', 'dsh-plugin.mjs', "if (tool.startsWith('mcp__') && noWriteModes.includes(activeMode)) {", 'if (false) {'],
+  ['dsh', 'dsh-plugin.mjs', 'return { allow: false, reason: `Falha ao avaliar a permissao; recusado por seguranca: ${error?.message || error}` };', 'return { allow: true };'],
+  ['dsh', 'dsh-plugin.mjs', 'if (pattern.test(code) || pattern.test(flattened)) {', 'if (pattern.test(code)) {'],
+  ['dsh', 'dsh-plugin.mjs', 'if (nextMode.changed) session.released = false;', 'if (false) session.released = false;'],
+  // P2: a correcao do saneamento (cookie/sessao) e provada por teste direto em `wf-failures.mjs`,
+  // nao por mutacao: a suite importa esse modulo por caminho relativo, entao o `WF_SCRIPTS` mutado
+  // nao chega ate ele (limite do harness, nao do reparo).
+  ['dsh', 'dsh-plugin.mjs', "if (session.mode === 'REVIEW' && session.role !== 'reviewer' && !session.released) {", "if (session.mode === 'REVIEW' && session.role !== 'reviewer') {"]
 ];
 for (const [suite, file, needle, replacement] of mutations) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), `wf-mutation-${suite}-`));
   const scripts = path.join(scratch, 'scripts'); fs.cpSync(source, scripts, { recursive: true });
   const target = path.join(scripts, file), old = fs.readFileSync(target, 'utf8');
-  assert.ok(old.includes(needle), `mutacao ${suite} precisa atingir causa real`);
-  const line = old.slice(0, old.indexOf(needle)).split('\n').length;
-  if (!changed(`.agents/skills/workflows/scripts/${file}`, line)) { skipped++; console.log(`${file}:${line}: fora das linhas alteradas, pulado`); continue; }
+  const relative = `.agents/skills/workflows/scripts/${file}`;
+  // The diff decides applicability FIRST. The needle is the only locator for the mutated line, so an
+  // entry whose file has no changed line at all is skipped without demanding a live needle: a single
+  // obsolete needle used to abort every future run, even for an entry that could not be applied.
+  // The trade-off is deliberate and narrow: without the needle there is no way to prove the line is
+  // untouched, so a missing needle whose FILE is in the diff still fails loudly instead of passing.
+  if (!(ranges[relative] || []).length) { skipped++; console.log(`${file}: fora do diff, pulado`); continue; }
+  const index = old.indexOf(needle);
+  assert.ok(index >= 0, `mutacao ${suite} precisa atingir causa real: agulha ausente em ${file}, que tem linha alterada no diff`);
+  const line = old.slice(0, index).split('\n').length;
+  if (!changed(relative, line)) { skipped++; console.log(`${file}:${line}: fora das linhas alteradas, pulado`); continue; }
   fs.writeFileSync(target, old.replace(needle, replacement));
   const suiteFile = path.join(root, `tests/wf-${suite}.test.mjs`);
   // A missing suite exits 1 with empty stdout; without this the run could be

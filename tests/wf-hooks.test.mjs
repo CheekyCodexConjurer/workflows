@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
-import { fixture, init, scripts, command, ok, call, write } from './wf-helpers.mjs';
+import { fixture, init, scripts, command, ok, call, write, read, ready } from './wf-helpers.mjs';
 
 // Codex-only hooks contract. Runs that must succeed go through `hook`; runs whose refusal is
 // the point (removed hosts, malformed payload) go through `hookRaw`, because a real refusal
@@ -65,4 +65,35 @@ test('commit via watcher continua negado sem gate e payload desconhecido falha f
   assert.ok(denied(hook(f, 'codex', 'guard', { tool_name: 'terminal' })));
   assert.ok(denied(hook(f, 'codex', 'guard', { tool_name: 'Bash', tool_input: 'not-an-object' })));
   assert.ok(denied(hook(f, 'codex', 'guard', {})));
+});
+// `--event handoff` is the Codex PostCompact hook of references/hooks.md: it runs the real
+// passagem writer and answers with the PostCompact context. Everything it writes (the passagem
+// file and the book update) stays inside the fixture's temporary root; nothing outside it.
+test('handoff escreve a passagem ao lado do livro e responde como PostCompact', () => {
+  const f = init(fixture());
+  const result = hook(f, 'codex', 'handoff', {}, ['--compacted']);
+  assert.equal(result.hookSpecificOutput?.hookEventName, 'PostCompact');
+  const text = result.hookSpecificOutput.additionalContext;
+  assert.equal(typeof text, 'string');
+  const answer = /^Passagem: (.+)\. Recomendar sessao nova; idioma pt-BR\.$/.exec(text);
+  assert.ok(answer, `resposta de handoff inesperada: ${text}`);
+  const output = answer[1];
+  assert.ok(output.startsWith(f.root + path.sep), `passagem fora da pasta do livro: ${output}`);
+  const passagem = fs.readFileSync(output, 'utf8');
+  assert.match(passagem, /^# Passagem: fixture/, 'a passagem precisa citar o livro');
+  assert.match(passagem, /Compactacoes acumuladas nesta sessao: 1;/, '--compacted conta a compactacao');
+  const book = read(f.file);
+  assert.equal(book.compactions, 1, 'o contador de compactacoes persiste no livro');
+  assert.equal(book.lastHandoff.output, output, 'o livro registra a passagem gerada');
+});
+// `--event gate` runs the real wf-gate check: an approved book with the exact table passes as
+// "no objection" ({}), and a table that no longer matches the book is refused fail-closed
+// instead of letting the commit through.
+test('gate roda o wf-gate de verdade: livro aprovado passa e tabela velha recusa', () => {
+  const f = ready(fixture());
+  assert.deepEqual(hook(f, 'codex', 'gate', {}, ['--table', f.table]), {});
+  write(f.table, 'sem prova');
+  const verdict = hook(f, 'codex', 'gate', {}, ['--table', f.table]);
+  assert.ok(denied(verdict), 'gate nao pode liberar com tabela desatualizada');
+  assert.match(verdict.hookSpecificOutput.permissionDecisionReason, /Tabela exigencia -> onde -> teste/);
 });

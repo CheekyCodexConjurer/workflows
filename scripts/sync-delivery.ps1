@@ -143,6 +143,28 @@ function Get-NewLine {
     return "`n"
 }
 
+# SHA-256 de arquivo sem depender de resolucao de modulo. `Get-FileHash` pertence a
+# Microsoft.PowerShell.Utility, e no caminho real do hook post-commit o `sh` do Git entrega ao
+# Windows PowerShell 5.1 um PSModulePath com os diretorios do PowerShell 7 na frente: o modulo que
+# resolve e a copia errada e `Get-FileHash` fica ausente (Write-Host e ConvertFrom-Json continuam
+# funcionando), derrubando o sync inteiro. O resto deste script ja calcula digest com .NET; a hash
+# de arquivo passa a usar o mesmo caminho, imune ao ambiente de quem inicia o processo.
+function Get-Sha256 {
+    param([Parameter(Mandatory)][string]$Path)
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = $sha.ComputeHash($stream)
+        } finally {
+            $sha.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+    return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+}
+
 # Manifesto deterministico de uma arvore: linhas "<caminho relativo> <sha256>",
 # caminhos com separador '/', ordenadas ordinalmente, terminadas por nova linha.
 function Get-TreeManifest {
@@ -154,7 +176,7 @@ function Get-TreeManifest {
         $relative = $file.FullName.Substring($base.Length).TrimStart('\').Replace('\', '/')
         $entries.Add([pscustomobject]@{
             Relative = $relative
-            Hash     = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Hash     = Get-Sha256 -Path $file.FullName
         })
     }
     $lines = [string[]]@($entries | ForEach-Object { "$($_.Relative) $($_.Hash)" })
@@ -242,7 +264,7 @@ function Backup-Path {
         if ((Test-Path -LiteralPath $Path -PathType Container) -and (Test-Path -LiteralPath $target -PathType Container)) {
             if (Test-TreeEqual -Source $Path -Target $target) { return }
         } elseif ((Test-Path -LiteralPath $Path -PathType Leaf) -and (Test-Path -LiteralPath $target -PathType Leaf)) {
-            if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash) { return }
+            if ((Get-Sha256 -Path $Path) -eq (Get-Sha256 -Path $target)) { return }
         }
         throw "Colisao de backup (destino existente com conteudo diferente): $target"
     }
@@ -257,7 +279,7 @@ function Backup-Path {
         }
     } else {
         Copy-Item -LiteralPath $Path -Destination $target -Force
-        if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash) {
+        if ((Get-Sha256 -Path $Path) -ne (Get-Sha256 -Path $target)) {
             throw "Backup nao pode ser verificado: $Path"
         }
     }

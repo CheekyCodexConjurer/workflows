@@ -291,13 +291,66 @@ function isGitReadOnly(argv) {
   const args = stripGitGlobals(argv);
   const sub = args.find(v => !v.startsWith('-'));
   if (!sub) return true;
-  if (['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'cat-file', 'check-ignore', 'config', 'describe', 'shortlog'].includes(sub)) return true;
+  // `git -c <chave>=<programa>` injeta configuracao que o proprio git EXECUTA (`diff.external`,
+  // `diff.<driver>.textconv|command`, `core.pager`, `core.fsmonitor`, `core.editor`,
+  // `core.sshCommand`, `core.hooksPath`, alias) — medido, o git real rodou o programa apontado por
+  // `-c diff.external=...` durante um `diff`. `include.path`/`includeIf.*.path` entram na mesma
+  // lista: o arquivo incluido vira configuracao efetiva (medido) e pode carregar qualquer chave
+  // executavel. A forma deixa de ser leitura, entao o modo sem escrita a recusa.
+  const executavel = /^(diff\.external|diff\..*\.(textconv|command)|core\.(pager|fsmonitor|editor|sshcommand|hookspath|gitproxy)|uploadpack\.packobjectshook|alias\.|include\.|includeif\.)/i;
+  for (let i = 0; i < argv.length; i++) {
+    const token = String(argv[i]);
+    const attached = token.startsWith('--config-env=') || token.startsWith('-c=');
+    if (token === '-c' || token === '--config-env' || attached) {
+      const bruto = attached ? token.slice(token.indexOf('=') + 1) : String(argv[i + 1] || '');
+      const chave = bruto.split('=')[0];
+      if (executavel.test(chave)) return false;
+    }
+  }
+  // `--output` escreve um arquivo a partir de um subcomando que so LE: `git diff --output=novo.txt`
+  // cria arquivo no repositorio, entao a forma deixa de ser read-only.
+  if (args.some(v => v === '--output' || v.startsWith('--output='))) return false;
+  if (['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'cat-file', 'check-ignore', 'describe', 'shortlog'].includes(sub)) return true;
+  // `git config` escreve em `.git/config`, que e pasta protegida: `core.hooksPath` e `core.pager`
+  // passam a executar no proximo git do repositorio. So as formas de LEITURA sao read-only —
+  // flags de escrita primeiro, depois as flags de consulta, e por fim a forma de chave unica
+  // (`git config user.email` le; `git config user.email x` grava).
+  if (sub === 'config') {
+    const rest = args.slice(args.indexOf(sub) + 1);
+    // O parse-options do git aceita PREFIXO nao ambiguo de opcao longa: `--unset-a` e `--unset-all`.
+    // Comparar por igualdade exata deixava a familia inteira de acoes de um argumento alcanacavel.
+    const matches = (flags, value) => flags.some(flag => flag === value
+      || (value.startsWith('--') && value.length >= 5 && flag.startsWith(value)));
+    if (rest.some(v => matches(['--unset', '--unset-all', '--add', '--replace-all', '--rename-section', '--remove-section', '--edit'], v) || v === '-e')) return false;
+    if (rest.some(v => matches(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list'], v) || v === '-l')) return true;
+    return rest.filter(v => !v.startsWith('-')).length === 1;
+  }
   if (sub === 'symbolic-ref') return readOnlySymbolicRef(args.slice(args.indexOf(sub) + 1));
   if (sub === 'branch') return args.includes('--list') || args.includes('--show-current') || args.filter(v => !v.startsWith('-')).length === 1;
   if (sub === 'tag') return args.includes('-l') || args.includes('--list') || args.filter(v => !v.startsWith('-')).length === 1;
   if (sub === 'remote') return args.includes('-v') || args.filter(v => !v.startsWith('-')).length === 1;
   if (sub === 'stash' || sub === 'worktree') return args.includes('list');
   return false;
+}
+// A pasta protegida pertence ao repositorio que CONTEM o alvo, nao ao repositorio da sessao. Uma
+// conversa aberta em outra pasta escrevia em `<repo>/.git/hooks/*` porque `.git` era medido contra o
+// repo da sessao — e o proximo commit daquele repositorio executaria o arquivo escrito. O mesmo vale
+// para os `protectedPaths` declarados: a checagem acompanha o dono do caminho.
+function ownerRepo(target) {
+  let dir = path.dirname(target);
+  for (;;) {
+    if (fs.existsSync(path.join(dir, '.git'))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+export function protectedAnywhere(repo, target, config) {
+  if (protectedPath(repo, target, config)) return true;
+  // Sem atalho para "esta dentro do repo da sessao": um repositorio ANINHADO (submodulo, clone
+  // vendorizado) tem o proprio `.git`, e o alvo so e medido corretamente contra o dono dele.
+  const owner = ownerRepo(target);
+  return Boolean(owner) && protectedPath(owner, target, config);
 }
 export function inspect({ repo, scratch, cwd = repo, argv, command, role = 'executor', config, scope, authorized = [], book, mode }) {
   config ||= projectConfig(repo);
@@ -325,9 +378,33 @@ export function inspect({ repo, scratch, cwd = repo, argv, command, role = 'exec
   if (exe === 'git') {
     const quoted = new Set([...(book?.authorizations || []).map(a => a.item), ...authorized]);
     gitRepoCheck(argv, repo, cwd);
+    // `git config` de ESCRITA tem alvo proprio, e ele esta nos argumentos: `-f/--file <caminho>`
+    // grava um arquivo arbitrario (inclusive o `.git/config` de OUTRO repositorio, fora do escopo e
+    // da pasta protegida) e `--global`/`--system` saem do repositorio. O alvo e conferido como
+    // qualquer outra escrita; sem `-f`, o destino e o `.git/config` do proprio repo, que e pasta
+    // protegida.
+    const gitArgs = stripGitGlobals(argv);
+    if (gitArgs[0] === 'config' && !isGitReadOnly(argv)) {
+      const flagIndex = gitArgs.findIndex(v => v === '-f' || v === '--file' || v.startsWith('--file='));
+      const inline = flagIndex >= 0 && gitArgs[flagIndex].includes('=')
+        ? gitArgs[flagIndex].slice(gitArgs[flagIndex].indexOf('=') + 1) : undefined;
+      const fileValue = flagIndex >= 0 ? (inline || gitArgs[flagIndex + 1]) : undefined;
+      if (fileValue) {
+        const full = absolute(fileValue, cwd);
+        if (protectedAnywhere(repo, full, config)) fail(`Escrita em pasta protegida: ${fileValue}`);
+        if (!inside(full, repo)) fail(`Fora da tarefa: config fora do repositorio (${fileValue})`);
+        const relative = path.relative(repo, full).replaceAll('\\', '/');
+        if (scope && !scope.includes(relative)) fail(`Fora da tarefa: ${relative}`);
+      } else {
+        if (gitArgs.some(v => v === '--global' || v === '--system')) fail('Configuracao git global/do sistema nao pertence a tarefa');
+        if (protectedAnywhere(repo, path.join(repo, '.git', 'config'), config)) fail('Escrita em pasta protegida: .git/config');
+      }
+    }
     if (noWriteModes.includes(activeMode)) {
-      const isCodegraphUntrack = argv.join(' ').includes('rm') && argv.includes('.codegraph');
-      if (!isGitReadOnly(argv) && !isCodegraphUntrack) {
+      // Sem isencao textual: `git rm` desfaz o indice (Git mutante) e `modes.md` exige autorizacao
+      // literal ou modo executor tambem para `git rm -r --cached .codegraph`. A isencao antiga
+      // aceitava `git rm -rf .codegraph`, que apaga a arvore de trabalho.
+      if (!isGitReadOnly(argv)) {
         fail(`Modo ${activeMode} somente-leitura: git mutante recusado`);
       }
     }
@@ -340,7 +417,7 @@ export function inspect({ repo, scratch, cwd = repo, argv, command, role = 'exec
     const targets = deleteTargets(argv, exe).map(p => absolute(p, cwd));
     for (const target of targets) {
       const protectedChild = config.protectedPaths.some(p => inside(path.resolve(repo, p.split('*')[0]), target, true));
-      if (protectedPath(repo, target, config) || protectedChild) fail(`Pasta protegida: ${target}`);
+      if (protectedAnywhere(repo, target, config) || protectedChild) fail(`Pasta protegida: ${target}`);
       if (!inside(target, scratch)) fail(`Remocao fora do scratch declarado: ${target}`);
       checkTree(target);
     }
@@ -361,7 +438,7 @@ export function inspect({ repo, scratch, cwd = repo, argv, command, role = 'exec
   }
   if (target) {
     target = absolute(target, cwd); destination = absolute(destination, cwd);
-    if (protectedPath(repo, target, config) || protectedPath(repo, destination, config)) fail('Link envolvendo pasta protegida');
+    if (protectedAnywhere(repo, target, config) || protectedAnywhere(repo, destination, config)) fail('Link envolvendo pasta protegida');
     if (inside(target, repo, true) || inside(destination, repo, true)) fail('Criacao de link/junction para ou dentro do repo recusada');
     if (!inside(destination, scratch)) fail('Destino do link fora do scratch');
     return { decision: 'allow', kind: 'link', target, destination };
@@ -370,7 +447,20 @@ export function inspect({ repo, scratch, cwd = repo, argv, command, role = 'exec
     const codegraphDir = path.join(path.resolve(repo), '.codegraph');
     for (const token of writeTargets(argv.slice(1), exe)) {
       const full = absolute(token, cwd);
-      if (protectedPath(repo, full, config)) fail(`Escrita em pasta protegida: ${token}`);
+      if (protectedAnywhere(repo, full, config)) fail(`Escrita em pasta protegida: ${token}`);
+      // COMMIT e git-only: o terminal nao edita arquivo nenhum. Sem esta recusa, `Set-Content
+      // produto.txt` escrevia o produto em COMMIT; a unica barreira restante era o gate, que so
+      // compara o conteudo preparado depois. O livro e gravado pela propria CLI do projeto, que nao
+      // passa por aqui. O contrato de COMMIT abre UMA excecao: ajustar `.gitignore` para itens
+      // claramente nao versionaveis (`commit.md`).
+      if (activeMode === 'COMMIT') {
+        // Comparacao pelo caminho RELATIVO ao repo: o `repo` do guard ja passou por normalizacao,
+        // entao comparar strings absolutas com o caminho montado pelo chamador nao e confiavel.
+        const rel = path.relative(path.resolve(repo), full).replaceAll('\\', '/');
+        if (rel.toLowerCase() !== '.gitignore') {
+          fail('Modo COMMIT (git-only): escrita de arquivo pelo terminal recusada');
+        }
+      }
       // The declared scratch is the designated working area; task scope only constrains the repo itself.
       if (inside(full, scratch)) continue;
       if (noWriteModes.includes(activeMode)) {

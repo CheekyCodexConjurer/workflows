@@ -33,6 +33,8 @@ autorizado, incluindo staging existente. Reorganize staged por intencao sem
 perder conteudo; nao inferir que sujeira e lixo. Ambiguidade fica pendente.
 Nao roda scripts/testes, nem cria livro/metadados. Pode ajustar .gitignore
 apenas para itens claramente nao versionaveis; nunca esconder arquivos/segredos.
+O ajuste de `.gitignore` e feito pelo terminal (a ferramenta de edicao continua
+recusada em `COMMIT`) e exige o arquivo no escopo da tarefa.
 
 Leitura, diff e mapa de intencoes podem correr em frentes paralelas
 somente-leitura; o index tem **um unico escritor** e a sequencia

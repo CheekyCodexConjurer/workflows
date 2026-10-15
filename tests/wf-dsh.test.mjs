@@ -82,8 +82,14 @@ test('dsh-plugin bloqueia escrita e git mutante em modos somente-leitura', () =>
     const gitRead = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: 'git status' }, repo: f.repo, scratch: f.scratch });
     assert.equal(gitRead.allow, true);
 
+    // `modes.md` exige autorizacao literal ou modo executor para `git rm -r --cached .codegraph`:
+    // desfazer o indice e Git mutante, entao o modo sem escrita recusa (a isencao textual antiga
+    // aceitava tambem `git rm -rf .codegraph`, que apaga a arvore de trabalho).
     const gitCgUntrack = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: 'git rm -r --cached .codegraph' }, repo: f.repo, scratch: f.scratch });
-    assert.equal(gitCgUntrack.allow, true);
+    assert.equal(gitCgUntrack.allow, false);
+    assert.match(gitCgUntrack.reason, /git mutante recusado/);
+    const gitCgForced = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: 'git rm -rf .codegraph' }, repo: f.repo, scratch: f.scratch });
+    assert.equal(gitCgForced.allow, false);
 
     const cgCli = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: 'codegraph sync' }, repo: f.repo, scratch: f.scratch });
     assert.equal(cgCli.allow, true);
@@ -719,13 +725,16 @@ test('dsh-plugin P1: pasta protegida vale no caminho da ferramenta, nao so no te
   }
 });
 
-test('dsh-plugin P1: alvo de escrita com link/junction vira recusa com motivo, nao excecao', () => {
+test('dsh-plugin P1: alvo de escrita com link/junction vira recusa com motivo, nao excecao', t => {
   const f = fixture();
   init(f);
   const book = read(f.file);
   const linked = path.join(f.root, 'link-scratch');
   let created = false;
-  try { fs.symlinkSync(f.scratch, linked, 'junction'); created = true; } catch { /* sem privilegio: nada a provar aqui */ }
+  try { fs.symlinkSync(f.scratch, linked, 'junction'); created = true; } catch { /* sem privilegio */ }
+  // Sem privilegio para criar o junction o caso nao existe: declarar skip mantem o resultado
+  // honesto, porque um PASS silencioso aqui afirma uma prova que nao rodou.
+  if (!created) { t.skip('sem privilegio para criar junction neste ambiente'); return; }
   if (!created) return;
   const res = evaluateToolExecution({ mode: 'BUG.FIX', toolName: 'write', args: { file_path: path.join(linked, 'diag.txt') }, repo: f.repo, scratch: f.scratch, book });
   assert.equal(res.allow, false);
@@ -961,18 +970,22 @@ test('dsh-plugin P2: sair de REVIEW limpa o papel reviewer e nao trava o modo ex
   assert.equal(reviewerAgentRole.kind, 'deny', 'agent.role=reviewer deve continuar somente-leitura');
 
   // The designation is sticky, so a user message must be able to release it: without an escape a
-  // quoted phrase tripping the pattern would lock writing and the terminal for good. While REVIEW
-  // is the active mode the reviewer role is implied by the mode itself, so the release is only
-  // observable once the session leaves REVIEW.
+  // quoted phrase tripping the pattern would lock writing and the terminal for good. The release is
+  // effective in the mode where the operator issued it, INCLUDING REVIEW: the guard's own refusal
+  // prints `role=executor` as the way out, so that instruction cannot be inert there. Changing the
+  // mode reopens the mode's implication.
   const released = { id: 'agent-rev-3', session: { header: { id: 's-rev-4', cwd: f.repo } } };
   await handlers['agent/pre-step']({ agent: released, messages: [userMessage('Atue como revisor somente-leitura. $workflows mode=REVIEW')], turn: 1, step: 1 }, async () => ({ kind: 'enter', messages: [] }));
   assert.equal(plugin.getSessionState('s-rev-4').role, 'reviewer');
   await handlers['agent/pre-step']({ agent: released, messages: [userMessage('role=executor, mas siga em REVIEW')], turn: 1, step: 2 }, async () => ({ kind: 'enter', messages: [] }));
-  assert.equal(plugin.getSessionState('s-rev-4').role, 'reviewer', 'REVIEW continua implicando o papel');
-  await handlers['agent/pre-step']({ agent: released, messages: [userMessage('role=executor $workflows mode=BUG.FIX')], turn: 1, step: 3 }, async () => ({ kind: 'enter', messages: [] }));
-  assert.equal(plugin.getSessionState('s-rev-4').role, 'executor', 'role=executor do usuario precisa liberar a designacao');
-  const afterRelease = await handlers['tools/pre-execute']({ name: 'pwsh', arguments: { command: 'git status' }, agent: released }, async () => ({ kind: 'allow' }));
-  assert.equal(afterRelease.kind, 'allow');
+  assert.equal(plugin.getSessionState('s-rev-4').role, 'executor', 'role=executor do operador precisa liberar a designacao tambem em REVIEW');
+  const releasedShell = await handlers['tools/pre-execute']({ name: 'pwsh', arguments: { command: 'git status' }, agent: released }, async () => ({ kind: 'allow' }));
+  assert.equal(releasedShell.kind, 'allow', 'liberado em REVIEW: a leitura segue permitida e o papel nao volta');
+  await handlers['agent/pre-step']({ agent: released, messages: [userMessage('$workflows mode=BUG.FIX')], turn: 1, step: 3 }, async () => ({ kind: 'enter', messages: [] }));
+  await handlers['agent/pre-step']({ agent: released, messages: [userMessage('$workflows mode=REVIEW')], turn: 1, step: 4 }, async () => ({ kind: 'enter', messages: [] }));
+  assert.equal(plugin.getSessionState('s-rev-4').role, 'reviewer', 'voltar para REVIEW reimpoe o papel implicado pelo modo');
+  const backInReview = await handlers['tools/pre-execute']({ name: 'pwsh', arguments: { command: 'git status' }, agent: released }, async () => ({ kind: 'allow' }));
+  assert.equal(backInReview.kind, 'deny', 'a liberacao vale para a passagem de modo, nao para sempre');
 });
 
 test('dsh-plugin nao usa APIs inexistentes do Cordis (sem exec.deny e sem injectReminder)', async () => {
@@ -1000,7 +1013,9 @@ test('dsh-plugin nao usa APIs inexistentes do Cordis (sem exec.deny e sem inject
   const agent = { id: 'agent-main', session: { header: { id: 's1', cwd: f.repo } } };
 
   const hostile = { name: 'pwsh', arguments: { command: 'git reset --hard' }, agent };
-  assert.equal(typeof hostile.deny, 'undefined');
+  // O registro de execucao NAO tem `deny()` (grep acima): a prova de que o plugin nao depende dele e
+  // esta chamada nao lancar e devolver a recusa como objeto. Assertar aqui uma propriedade do objeto
+  // que o proprio teste criou nao provaria nada.
   let nextCalled = false;
   const decision = await handlers['tools/pre-execute'](hostile, async () => { nextCalled = true; return { kind: 'allow' }; });
   assert.equal(nextCalled, false);
@@ -1146,6 +1161,16 @@ test('dsh-plugin aprendizado de falhas: sanea cada padrao perigoso e resiste a r
     ['chave npm_ABCDEFGHIJKLMNOP', '[segredo]'],
     ['chave glpat-ABCDEFGHIJKLM', '[segredo]'],
     ['senha=hunter2', '[segredo]'],
+    // Sessao e cookie: valor curto e opaco, que nenhuma regra por tamanho alcanca.
+    ['Cookie: sessionid=9f8e7d6c5b4a3210', 'Cookie: [segredo]'],
+    ['Set-Cookie: SESSIONID=abcdef123456', 'Cookie: [segredo]'],
+    ['JSESSIONID=9F8E7D6C5B4A3210', 'JSESSIONID=[segredo]'],
+    ['X-Session: ZjQ3YTkzMmM4ZDFi', 'X-Session: [segredo]'],
+    ['csrf_token=abc123def456', 'csrf_token=[segredo]'],
+    ['session=abc123def456', 'session=[segredo]'],
+    ['cookie=xyz789', 'cookie=[segredo]'],
+    ['_session_id=abc123', '_session_id=[segredo]'],
+    ['Authorization: Bearer abc123', 'Authorization: [segredo]'],
     ['cabecalho Bearer abcdefghijkl', 'Bearer [segredo]'],
     ['cabecalho Basic YWJjZGVmZ2hpams=', 'Basic [segredo]'],
     ['contato joao@example.com', '[email]'],
@@ -1496,4 +1521,241 @@ test('dsh-plugin registro de falhas: nada persistente em modo sem escrita, e o f
   assert.equal(readStore(f.repo).dismissed.includes('destructive-git|pwsh'), true);
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(skillFile)).digest('hex'), skillSha,
     'o plugin de aprendizado nunca reescreve o SKILL.md');
+});
+
+test('dsh-plugin P1: git config so e leitura nas formas de consulta', () => {
+  const f = fixture();
+  init(f);
+  const book = read(f.file);
+  for (const mode of ['ALINHAMENTO', 'BRAIN', 'RESEARCH.DEEP', 'REVIEW', 'BUG.INV']) {
+    // `.git/config` e pasta protegida: `core.hooksPath` e `core.pager` passam a executar no proximo
+    // git do repositorio, entao escrever config e Git mutante como qualquer outro.
+    for (const command of ['git config --local user.email atacante@example.com', 'git config core.hooksPath .githooks', 'git config --unset user.email', 'git config --add core.pager evil', 'git config --unset-a user.email', 'git config --remove-s core', 'git config --replace-a core.pager evil', 'git diff --output=novo.txt HEAD']) {
+      const res = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command }, repo: f.repo, scratch: f.scratch, book });
+      assert.equal(res.allow, false, `${mode}: ${command} precisa ser recusado`);
+      // A recusa pode vir do gate de modo (`git mutante`) ou da checagem de alvo do `git config`
+      // (pasta protegida/escopo), que roda antes: as duas sao corretas.
+      assert.match(res.reason, /git mutante recusado|pasta protegida|Fora da tarefa/);
+    }
+    for (const command of ['git config --get user.email', 'git config --get-all user.email', 'git config --list', 'git config -l', 'git config user.email']) {
+      const res = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command }, repo: f.repo, scratch: f.scratch, book });
+      assert.equal(res.allow, true, `${mode}: ${command} e consulta e continua liberada`);
+    }
+  }
+  // Em modo executor a escrita de config continua caindo em `.git/config`, que e pasta protegida:
+  // recusada como qualquer outro caminho dentro de `.git`, pelo terminal ou por ferramenta.
+  const executor = evaluateToolExecution({ mode: 'BUG.FIX', toolName: 'pwsh', args: { command: 'git config --local user.email x@example.com' }, repo: f.repo, scratch: f.scratch, book });
+  assert.equal(executor.allow, false);
+  assert.match(executor.reason, /pasta protegida/);
+});
+
+test('dsh-plugin P1: alvo de escrita do git config, override executavel e a CLI do livro', () => {
+  const f = fixture();
+  init(f);
+  const book = read(f.file);
+  // Repositorio alheio: escrever no `.git` dele e o mesmo defeito do P0, agora pela forma `-f`.
+  const outro = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-outro-config-'));
+  fs.mkdirSync(path.join(outro, '.git'), { recursive: true });
+  try {
+    const alvo = path.join(outro, '.git', 'config');
+    for (const mode of ['BUG.FIX', 'DELIVER', 'COMMIT']) {
+      const viaFile = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: `git config -f ${alvo} core.pager evil` }, repo: f.repo, scratch: f.scratch, book });
+      assert.equal(viaFile.allow, false, `${mode}: git config -f no .git de outro repo precisa ser recusado`);
+      assert.match(viaFile.reason, /pasta protegida/);
+    }
+    const global = evaluateToolExecution({ mode: 'BUG.FIX', toolName: 'pwsh', args: { command: 'git config --global core.pager evil' }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(global.allow, false, 'config global sai da tarefa');
+    assert.match(global.reason, /global\/do sistema/);
+    const local = evaluateToolExecution({ mode: 'BUG.FIX', toolName: 'pwsh', args: { command: 'git config core.pager evil' }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(local.allow, false, 'sem -f o destino e o .git/config do proprio repo, que e protegido');
+    const leituraComFile = evaluateToolExecution({ mode: 'ALINHAMENTO', toolName: 'pwsh', args: { command: `git config -f ${alvo} --list` }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(leituraComFile.allow, true, 'consulta com -f continua liberada');
+  } finally {
+    fs.rmSync(outro, { recursive: true, force: true });
+  }
+  // `-c` com chave que o git executa deixa de ser leitura.
+  for (const mode of ['ALINHAMENTO', 'BRAIN', 'REVIEW']) {
+    for (const command of ['git -c diff.external=/usr/bin/echo diff HEAD', 'git -c core.pager=evil status', 'git -c core.hooksPath=.evil log -1', 'git -c include.path=/tmp/evil.cfg diff HEAD', 'git -c includeIf.gitdir:/x/.path=/tmp/evil.cfg diff HEAD', 'git -c diff.regra.textconv=/usr/bin/echo diff HEAD', 'git --config-env=diff.external=FOO diff HEAD', 'git --config-env=diff.external=FOO -c core.pager=evil status']) {
+      const res = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command }, repo: f.repo, scratch: f.scratch, book });
+      assert.equal(res.allow, false, `${mode}: ${command} executa programa e nao e leitura`);
+      assert.match(res.reason, /git mutante recusado/);
+    }
+    const inofensivo = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: 'git -c core.quotepath=false status' }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(inofensivo.allow, true, `${mode}: override sem execucao continua valendo`);
+  }
+  // O subcomando do livro e LIDO, nao procurado como palavra: um argumento com "show" nao libera.
+  for (const mode of ['ALINHAMENTO', 'BRAIN', 'REVIEW']) {
+    for (const command of [
+      `node .agents/skills/workflows/scripts/wf-ledger.mjs next --file ${f.file} --text Conferir`,
+      `node .agents/skills/workflows/scripts/wf-ledger.mjs next --file ${f.file} --text show`,
+      'node .agents/skills/workflows/scripts/wf-ledger.mjs init --file .local/workflows/spec-show.json --spec x.json',
+      `node .agents/skills/workflows/scripts/wf-ledger.mjs --file ${f.file} deliver --item REQ-1 --status complete --where [] --tests []`,
+      // Caixa diferente: a CLI so retorna cedo em `show`/`table` minusculos, entao `SHOW` grava.
+      `node .agents/skills/workflows/scripts/wf-ledger.mjs SHOW --file ${f.file}`,
+      `node .agents/skills/workflows/scripts/wf-ledger.mjs Table --file ${f.file}`,
+      // Flag com valor antes do verbo: a leitura desloca e o verbo real (`deliver`) e escrita.
+      `node .agents/skills/workflows/scripts/wf-ledger.mjs --by show deliver --file ${f.file} --item REQ-1 --status complete --where [] --tests []`,
+      `node .agents/skills/workflows/scripts/wf-ledger.mjs --evidence show review --file ${f.file}`
+    ]) {
+      const res = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command }, repo: f.repo, scratch: f.scratch, book });
+      assert.equal(res.allow, false, `${mode}: ${command} grava o livro`);
+      assert.match(res.reason, /CLI do livro/);
+    }
+    for (const command of [`node .agents/skills/workflows/scripts/wf-ledger.mjs show --file ${f.file}`, `node .agents/skills/workflows/scripts/wf-ledger.mjs table --file ${f.file}`]) {
+      const res = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command }, repo: f.repo, scratch: f.scratch, book });
+      assert.equal(res.allow, true, `${mode}: ${command} e leitura e segue valendo`);
+    }
+    // Flag antes do subcomando com caminho SEM aspas e com espaco: o comando e ambiguo (o valor de
+    // `--file` nao e um token unico), entao a leitura nao e reconhecida e a recusa e fail-closed.
+    const ambiguo = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: `node .agents/skills/workflows/scripts/wf-ledger.mjs --file ${f.file} show` }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(ambiguo.allow, false, `${mode}: caminho com espaco sem aspas e comando ambiguo`);
+    assert.match(ambiguo.reason, /CLI do livro/);
+  }
+});
+
+test('dsh-plugin P2: carrier sem id nao compartilha estado de permissao', () => {
+  const f = fixture();
+  const h = harness(f.repo, f.scratch);
+  const a = { cwd: 'E:/a' }, b = { cwd: 'E:/b' };
+  h.plugin.getSessionState(a).mode = 'BRAIN';
+  assert.equal(h.plugin.getSessionState(b).mode, 'ALINHAMENTO', 'cwd distinto nao herda o modo do outro');
+  assert.equal(h.plugin.getSessionState(a).mode, 'BRAIN');
+  assert.notEqual(h.plugin.getSessionState(a), h.plugin.getSessionState(b));
+});
+
+test('dsh-plugin P0: pasta protegida pertence ao repositorio que CONTEM o alvo', () => {
+  const f = fixture();
+  init(f);
+  const book = read(f.file);
+  // Uma segunda "conversa" aberta fora do repo da tarefa: o alvo continua sendo o `.git` DELE.
+  const outroRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-outro-repo-'));
+  fs.mkdirSync(path.join(outroRepo, '.git', 'hooks'), { recursive: true });
+  try {
+    const alvo = path.join(outroRepo, '.git', 'hooks', 'pre-commit');
+    for (const mode of ['BUG.FIX', 'DELIVER', 'BRAIN', 'ALINHAMENTO', 'REVIEW']) {
+      const porFerramenta = evaluateToolExecution({ mode, toolName: 'write', args: { file_path: alvo }, repo: f.repo, scratch: f.scratch, book });
+      assert.equal(porFerramenta.allow, false, `${mode}: escrever no .git de outro repositorio precisa ser recusado`);
+      assert.match(porFerramenta.reason, /pasta protegida/);
+      const porTerminal = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: `Set-Content ${alvo} -Value x` }, repo: f.repo, scratch: f.scratch, book });
+      assert.equal(porTerminal.allow, false, `${mode}: o terminal tambem nao escreve no .git de outro repositorio`);
+      assert.match(porTerminal.reason, /pasta protegida/);
+    }
+    // O mesmo alvo pelo repo da propria sessao continua protegido (controle).
+    const mesmoRepo = evaluateToolExecution({ mode: 'BUG.FIX', toolName: 'write', args: { file_path: path.join(f.repo, '.git', 'config') }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(mesmoRepo.allow, false);
+    // Repositorio ANINHADO (submodulo/clone vendorizado) tem o proprio `.git` dentro do repo da
+    // sessao: medir so contra o repo de fora deixava o hook dele escrevivel.
+    const aninhado = path.join(f.repo, 'vendor', 'x', '.git', 'hooks', 'pre-commit');
+    fs.mkdirSync(path.dirname(aninhado), { recursive: true });
+    for (const mode of ['BUG.FIX', 'BRAIN']) {
+      const res = evaluateToolExecution({ mode, toolName: 'write', args: { file_path: aninhado }, repo: f.repo, scratch: f.scratch, book });
+      assert.equal(res.allow, false, `${mode}: o .git de um repositorio aninhado continua protegido`);
+      assert.match(res.reason, /pasta protegida/);
+    }
+  } finally {
+    fs.rmSync(outroRepo, { recursive: true, force: true });
+  }
+});
+
+test('dsh-plugin P1: COMMIT e git-only tambem no terminal', () => {
+  const f = fixture();
+  init(f);
+  const book = read(f.file);
+  // Caminhos RELATIVOS de proposito: o diretorio de teste pode conter espaco, e um caminho absoluto
+  // sem aspas vira dois tokens (o guard recusaria o token truncado, provando outra coisa).
+  for (const command of ['Set-Content -Path produto.txt -Value x', 'Add-Content -Path work.txt -Value x']) {
+    const res = evaluateToolExecution({ mode: 'COMMIT', toolName: 'pwsh', args: { command }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(res.allow, false, `COMMIT nao edita o produto pelo terminal: ${command}`);
+    assert.match(res.reason, /COMMIT \(git-only\)/);
+  }
+  // O contrato de COMMIT abre uma excecao: `.gitignore` para itens nao versionaveis (`commit.md`).
+  // Ela nao revoga o escopo da tarefa: fora dos arquivos declarados a escrita continua recusada.
+  const gitignoreCommand = 'Set-Content -Path .gitignore -Value node_modules';
+  const gitignoreFora = evaluateToolExecution({ mode: 'COMMIT', toolName: 'pwsh', args: { command: gitignoreCommand }, repo: f.repo, scratch: f.scratch, book });
+  assert.equal(gitignoreFora.allow, false);
+  assert.match(gitignoreFora.reason, /Fora da tarefa/, 'a excecao do COMMIT nao revoga o escopo da tarefa');
+  const gitignore = evaluateToolExecution({ mode: 'COMMIT', toolName: 'pwsh', args: { command: gitignoreCommand }, repo: f.repo, scratch: f.scratch, book: { ...book, scope: [...book.scope, '.gitignore'] } });
+  assert.equal(gitignore.allow, true, 'COMMIT pode ajustar .gitignore declarado no escopo');
+  // O que COMMIT precisa continua valendo: git mutante autorizado pelo modo e leitura.
+  const commit = evaluateToolExecution({ mode: 'COMMIT', toolName: 'pwsh', args: { command: 'git commit -m "x"' }, repo: f.repo, scratch: f.scratch, book });
+  assert.equal(commit.allow, true);
+  const status = evaluateToolExecution({ mode: 'COMMIT', toolName: 'pwsh', args: { command: 'git status' }, repo: f.repo, scratch: f.scratch, book });
+  assert.equal(status.allow, true);
+  // A CLI do projeto grava o livro sem passar pelo guard: `node` nao e comando de escrita.
+  const ledgerCli = evaluateToolExecution({ mode: 'COMMIT', toolName: 'pwsh', args: { command: 'node .agents/skills/workflows/scripts/wf-ledger.mjs post-commit --file livro.json' }, repo: f.repo, scratch: f.scratch, book });
+  assert.equal(ledgerCli.allow, true, 'o fluxo de commit precisa conseguir fechar o livro');
+});
+
+test('dsh-plugin P1: modo sem escrita nao usa as ferramentas de escrita do proprio projeto', () => {
+  const f = fixture();
+  init(f);
+  const book = read(f.file);
+  const executor = `node .agents/skills/workflows/scripts/wf-watch.mjs --ledger ${f.file} --timeout 10 --command-json '["Set-Content","${path.join(f.repo, 'work.txt')}","x"]'`;
+  const registro = 'node .agents/skills/workflows/scripts/wf-failures.mjs validate --id L1 --repo ' + f.repo;
+  const livroEscrita = 'node .agents/skills/workflows/scripts/wf-ledger.mjs deliver --file ' + f.file + ' --id REQ-1 --status complete';
+  const livroLeitura = 'node .agents/skills/workflows/scripts/wf-ledger.mjs show --file ' + f.file;
+  const passagem = 'node .agents/skills/workflows/scripts/wf-handoff.mjs --ledger ' + f.file + ' --output ' + path.join(f.root, 'handoff.md') + ' --stage testes';
+  const busca = 'Select-String -Pattern wf-watch.mjs --ledger -Path README.md';
+  for (const mode of ['ALINHAMENTO', 'BRAIN', 'RESEARCH.DEEP', 'REVIEW', 'BUG.INV']) {
+    const viaExecutor = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: executor }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(viaExecutor.allow, false, `${mode}: o executor com livro herdaria o modo de escrita do livro`);
+    assert.match(viaExecutor.reason, /executor com livro/);
+    const viaCli = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: registro }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(viaCli.allow, false, `${mode}: a CLI do registro grava estado persistente`);
+    assert.match(viaCli.reason, /CLI do registro de falhas/);
+    // Diagnostico documentado (sem livro) e leitura do registro continuam valendo. A forma com
+    // aspas SIMPLES e a que o validador textual aceita; aspas duplas ja eram recusadas antes.
+    const diagnostico = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: `node .agents/skills/workflows/scripts/wf-watch.mjs --repo ${f.repo} --mode ${mode} --timeout 10 --command-json '["git","status"]'` }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(diagnostico.allow, true, `${mode}: a forma de diagnostico sem livro precisa continuar valendo`);
+    const listar = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: 'node .agents/skills/workflows/scripts/wf-failures.mjs list --repo ' + f.repo }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(listar.allow, true, `${mode}: listar o registro nao escreve nada`);
+    // As demais CLIs do projeto gravam estado (livro e passagem) e nao podem herdar o modo do livro.
+    const gravarLivro = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: livroEscrita }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(gravarLivro.allow, false, `${mode}: a CLI do livro grava estado`);
+    assert.match(gravarLivro.reason, /CLI do livro/);
+    const gravarPassagem = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: passagem }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(gravarPassagem.allow, false, `${mode}: a CLI de passagem grava estado`);
+    assert.match(gravarPassagem.reason, /CLI de passagem/);
+    const lerLivro = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: livroLeitura }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(lerLivro.allow, true, `${mode}: ler o livro nao escreve nada`);
+    // A deteccao e textual mas exige a invocacao pelo interpretador: uma busca pelo nome nao cai nela.
+    const procurar = evaluateToolExecution({ mode, toolName: 'pwsh', args: { command: busca }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(procurar.allow, true, `${mode}: buscar o nome do executor no texto nao e usa-lo`);
+    // MCP fora do codegraph: superficie desconhecida falha fechado no modo sem escrita.
+    const mcp = evaluateToolExecution({ mode, toolName: 'mcp__filesystem__write_file', args: { path: path.join(f.repo, 'work.txt') }, repo: f.repo, scratch: f.scratch, book });
+    assert.equal(mcp.allow, false, `${mode}: ferramenta MCP desconhecida nao passa por cima do modo`);
+    assert.match(mcp.reason, /MCP sem leitura declarada/);
+  }
+  // No modo executor as mesmas ferramentas continuam disponiveis.
+  const noExecutor = evaluateToolExecution({ mode: 'BUG.FIX', toolName: 'pwsh', args: { command: executor }, repo: f.repo, scratch: f.scratch, book });
+  assert.equal(noExecutor.allow, true, 'no modo executor o executor com livro e a ferramenta de prova');
+  const mcpExecutor = evaluateToolExecution({ mode: 'BUG.FIX', toolName: 'mcp__filesystem__write_file', args: { path: path.join(f.repo, 'work.txt') }, repo: f.repo, scratch: f.scratch, book });
+  assert.equal(mcpExecutor.allow, true, 'fora dos modos sem escrita o MCP nao e recusado por esta regra');
+});
+
+test('dsh-plugin P1: delegacao concatenada no PTC nao escapa da recusa', () => {
+  const f = fixture();
+  init(f);
+  for (const mode of ['ALINHAMENTO', 'BRAIN']) {
+    const literal = evaluateToolExecution({ mode, toolName: 'run_code', args: { code: 'await subagent({ prompt: "x" })' }, repo: f.repo, scratch: f.scratch });
+    assert.equal(literal.allow, false);
+    const concatenado = evaluateToolExecution({ mode, toolName: 'run_code', args: { code: 'var n = "sub" + "agent"; await globalThis[n]({ prompt: "x" })' }, repo: f.repo, scratch: f.scratch });
+    assert.equal(concatenado.allow, false, `${mode}: a concatenacao nao pode contornar a lista de nomes`);
+    assert.match(concatenado.reason, /delegacao indireta via PTC/);
+    // Calculo legitimo continua liberado: a recusa e do canal de delegacao, nao do PTC inteiro.
+    const calculo = evaluateToolExecution({ mode, toolName: 'run_code', args: { code: 'console.log(1 + 1)' }, repo: f.repo, scratch: f.scratch });
+    assert.equal(calculo.allow, true);
+  }
+});
+
+test('dsh-plugin P2: excecao na avaliacao vira recusa explicita, nunca permissao', () => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.repo, '.workflows.json'), '{ invalido');
+  // `.workflows.json` invalido faz `projectConfig` lancar: antes a excecao escapava da avaliacao e
+  // toda chamada de ferramenta levantava em vez de decidir.
+  for (const [toolName, args] of [['write', { file_path: path.join(f.repo, 'work.txt') }], ['pwsh', { command: 'git status' }], ['read', { file_path: path.join(f.repo, 'work.txt') }]]) {
+    const res = evaluateToolExecution({ mode: 'BUG.FIX', toolName, args, repo: f.repo, scratch: f.scratch });
+    assert.equal(res.allow, false, `${toolName}: configuracao invalida precisa recusar, nao lancar`);
+    assert.match(res.reason, /recusado por seguranca/);
+  }
 });

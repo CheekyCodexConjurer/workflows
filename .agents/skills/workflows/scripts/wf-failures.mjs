@@ -89,8 +89,8 @@ const REDACTIONS = [
   [/\b(?:AKIA|ASIA)[0-9A-Z]{12,}/g, '[segredo]'],
   [/\bAIza[0-9A-Za-z_-]{20,}/g, '[segredo]'],
   [/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}/g, '[jwt]'],
-  [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [segredo]'],
-  [/\bBasic\s+[A-Za-z0-9+/=]{8,}/gi, 'Basic [segredo]'],
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer [segredo]'],
+  [/\bBasic\s+[A-Za-z0-9+/=]{4,}/gi, 'Basic [segredo]'],
   [/(^|\s)(-u\s+)[^\s'"]+/gi, '$1$2[credencial]'],
   // Valor separado por espaco (`--token abc`, `-p abc`) nao casa com a forma `chave: valor`. A
   // fronteira e `[^\w-]` e nao `\s`, senao a flag citada entre aspas ou parenteses escapava.
@@ -98,7 +98,15 @@ const REDACTIONS = [
   // Sem `\b` inicial: entre o espaco e o ponto nao existe fronteira de palavra, e a regra nao casava.
   [/\.credentials\.[A-Za-z0-9_-]+/g, '[credencial]'],
   [/\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?:\.\d{1,3})?\b/g, '[ip-privado]'],
-  [/((?:senha|password|passwd|pwd|token|secret|api[-_]?key|apikey|access[-_]?key|client[-_]?secret|authorization)\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi, '$1[segredo]'],
+  [/((?:senha|password|passwd|pwd|token|secret|api[-_]?key|apikey|access[-_]?key|client[-_]?secret|authorization|session|cookie|sid)\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi, '$1[segredo]'],
+  // Sessao e cookie: o valor costuma ser curto e opaco, entao nenhuma regra por tamanho o pega.
+  // Medido: `Cookie: sessionid=...`, `Set-Cookie: SESSIONID=...`, `JSESSIONID=...` e
+  // `X-Session: ...` saiam intactos do resumo gravado em disco.
+  [/\b(?:set-)?cookie\s*:\s*[^\r\n]*/gi, 'Cookie: [segredo]'],
+  // Sem `\b` inicial: `_session_id` e nome de cookie comum, e `_` e caractere de palavra — a
+  // fronteira de palavra deixava a chave inteira passar intacta (medido).
+  [/((?:jsessionid|phpsessid|asp\.net_sessionid|session[-_]?id|session[-_]?token|csrf[-_]?token|xsrf[-_]?token|auth[-_]?token|refresh[-_]?token|id[-_]?token)\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi, '$1[segredo]'],
+  [/((?:^|[^\w-])x-(?:session|auth|csrf|api)[\w-]*\s*:\s*)([^\s,;]+)/gi, '$1[segredo]'],
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]'],
   // Base64/base64url continuo, inclusive com `-`/`_`.
   [/\b[A-Za-z0-9+/_-]{40,}={0,2}\b/g, '[segredo]'],

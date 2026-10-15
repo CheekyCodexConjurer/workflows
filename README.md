@@ -146,9 +146,12 @@ Copy-Item -Recurse .agents\skills\codegraph      "$HOME\.agents\skills\"
 Copy-Item -Recurse .agents\skills\evidence-first "$HOME\.agents\skills\"
 ```
 
-Regras globais — copie o bloco abaixo para:
-
-- Codex: `~/.codex/AGENTS.md`
+Regras globais — não há bloco para copiar à mão: o bloco gerenciado (entre
+`<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->`) é gravado no `AGENTS.md`
+do Codex, em `~/.codex/AGENTS.md`, por `scripts\install.ps1` (migração global) e
+por `scripts\sync-delivery.ps1` (distribuição validada), preservando o texto
+pessoal fora dos marcadores. A fonte única do conteúdo é o
+[`AGENTS.md`](AGENTS.md) deste repositório ([veja abaixo](#bloco-agentsmd)).
 
 ### Em outro projeto
 
@@ -160,7 +163,7 @@ repositório.
 ## Sincronização da distribuição validada
 
 Ao concluir uma entrega commitada, um passo único sincroniza a distribuição
-validada para o Codex:
+validada para o Codex e o DSH:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sync-delivery.ps1
@@ -173,27 +176,32 @@ Contrato do script:
   sincronização em segundo plano com `-SkipAhk`; o commit nunca espera nem
   falha por causa disso, e o log fica em `.local\sync\`);
 - backup verificável por origem antes de escrever qualquer arquivo (layout
-  `<BackupRoot>\<timestamp-id>\<origem>\`, origens `skills` e `codex`);
+  `<BackupRoot>\<timestamp-id>\<origem>\`, origens `skills`, `codex` e `dsh`);
 - conferência por hash do que foi aplicado: manifesto SHA256 por skill
   conferido contra o repositório antes de gravar `version.json`, com o bloco
   do Codex regravado entre os marcadores preservando o texto pessoal byte a
   byte;
 - versão aplicada identificada por `commit` + data do commit, gravada em
   `version.json` na raiz da distribuição, com o hash de cada skill;
-- falha é reportada sem derrubar a entrega: cada alvo falha sozinho (exit
-  diferente de 0 e pendência nomeada) e os demais alvos seguem;
+- falha é reportada sem derrubar a entrega: falha de **preflight** (raízes
+  sobrepostas, skill ou `AGENTS.md` ausente, versão e hashes) aborta antes de
+  qualquer escrita, sem sincronização parcial; depois dele, cada alvo falha
+  sozinho (exit diferente de 0 e pendência nomeada) e os demais alvos seguem;
 - reexecução sem mudanças termina em "Nada a fazer" — nada é escrito e nenhum
   backup novo é criado;
 - nunca interrompe tarefas em andamento: no máximo avisa que o Codex App pode
   exigir reabrir a conversa.
 
 Alvos: skills (`workflows`, `codegraph` e `evidence-first`) em
-`-DistributionRoot`, o bloco gerenciado do `AGENTS.md` do Codex e a
-recarga do Prompt Pad quando ele estiver rodando. Parâmetros: `-RepoRoot`
-(default: diretório pai de `scripts\`),
+`-DistributionRoot`, o bloco gerenciado do `AGENTS.md` do Codex, o alvo `Dsh:`
+quando o DSH está presente (bloco do `AGENTS.md` e skills locais em `-DshRoot`)
+e a recarga do Prompt Pad quando ele estiver rodando; o alvo `Dsh:` é impresso
+no cabeçalho e precisa estar atual para a execução concluir "Nada a fazer".
+Parâmetros: `-RepoRoot` (default: diretório pai de `scripts\`),
 `-DistributionRoot` (default `%USERPROFILE%\.agents\skills`), `-CodexRoot`
-(default `%USERPROFILE%\.codex`), `-BackupRoot` (default
-`%USERPROFILE%\.workflows-backups`), `-SkipCodex`,
+(default `%USERPROFILE%\.codex`), `-DshRoot` (default `%USERPROFILE%\.dsh`, ou
+`DSH_HOME` quando definido), `-BackupRoot` (default
+`%USERPROFILE%\.workflows-backups`), `-SkipCodex`, `-SkipDsh`,
 `-SkipAhk` e `-DryRun` (imprime o plano sem escrever nada).
 
 ## Bloco AGENTS.md
@@ -518,7 +526,9 @@ execução, as 6 comparações controladas — sequencial vs. paralelo, subagent
 reutilizado, revisão única vs. paralela por superfície, CodeGraph vs. descoberta textual,
 ferramentas nativas vs. PTC e antes vs. depois da simplificação — e a telemetria
 observacional das 18 sessões reais do DeepSeek Harness). A permanência do BRAIN é
-garantida tanto pelo contrato quanto pelo plugin Cordis (`scripts/dsh-plugin.mjs`).
+contratual (comportamental): o plugin Cordis (`scripts/dsh-plugin.mjs`) aplica o
+modo enquanto a sessão vive, guardando o estado em memória do processo, sem
+prometer persistência.
 
 ## Limitações
 

@@ -90,7 +90,26 @@ test('A1: nenhum contrato nega preparo de CodeGraph a BRAIN/ALINHAMENTO, e a aut
   const hits = contractFiles(contractRoot).flatMap(rel => hitsOf(rel, forbiddenCodeGraphClaims));
   assert.deepEqual(hits, [], `afirmacao proibida sobre preparo de CodeGraph:\n${hits.join('\n')}`);
 
-  // Positive control: without this, deleting the files would make the scan pass vacuously.
+  // Positive control of the four detectors themselves: the SAME regexes must still match a
+  // known-bad sample, one per detector. Without it, neutralising a regex (e.g. replacing its body
+  // with /nunca-casa-nada/) leaves the scan above green forever, because no paragraph could ever
+  // produce a hit. Each sample is matched against the whole list, so the assertion also proves the
+  // failure is attributed to the detector whose shape the sample imitates.
+  const badSamples = [
+    ['excecao-de-preparo-no-modo', 'CodeGraph pode ser preparado em todos os modos, exceto BRAIN.'],
+    ['modo-com-negacao-de-preparo', 'BRAIN nunca prepara CodeGraph: nao faz init, index nem sync.'],
+    ['proibicao-explicita-do-preparo', 'O preparo do CodeGraph e proibido em BRAIN.'],
+    ['modo-com-proibicao-explicita', 'Em BRAIN o preparo do CodeGraph e proibido, inclusive o init.'],
+  ];
+  assert.deepEqual(badSamples.map(([name]) => name), forbiddenCodeGraphClaims.map(([name]) => name),
+    'a amostra ruim precisa cobrir exatamente os detectores declarados');
+  for (const [name, sample] of badSamples) {
+    const detected = forbiddenCodeGraphClaims.filter(([, pattern, also]) =>
+      paragraphs(sample).some(p => pattern.test(p) && (!also || also.test(p)))).map(([hit]) => hit);
+    assert.ok(detected.includes(name), `detector ${name} nao casa a amostra ruim "${sample}" (casou: ${detected.join(', ') || 'nenhum'})`);
+  }
+
+  // Second positive control: without this, deleting the files would make the scan pass vacuously.
   const modes = paragraphs(text('.agents/skills/workflows/references/modes.md'))
     .filter(p => AUTHORISES_BRAIN.test(p) && /(?:todos|every|all)/i.test(p));
   assert.ok(modes.length, 'modes.md deve autorizar CodeGraph em todos os modos, inclusive BRAIN');

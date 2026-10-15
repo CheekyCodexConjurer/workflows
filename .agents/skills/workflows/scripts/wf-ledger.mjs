@@ -37,6 +37,11 @@ export function run(options) {
     return book;
   }
   forBook(ledger(file));
+  // O subcomando e validado ANTES de `update`: um verbo desconhecido (inclusive em caixa diferente,
+  // porque os retornos antecipados sao sensiveis a caixa) nao pode reescrever o livro — `updatedAt`
+  // e o criterio de escolha do livro ativo, entao a reescrita trocaria qual livro governa a sessao.
+  const comandos = ['show', 'freeze', 'consolidate', 'add-request', 'authorize', 'decide', 'supersede', 'block', 'deliver', 'scope', 'next', 'table', 'review-surface', 'review', 'post-commit', 'justify', 'size-exception'];
+  if (!comandos.includes(command)) fail('Use init/show/freeze/consolidate/add-request/authorize/decide/supersede/block/deliver/scope/next/table/review-surface/review/post-commit/justify/size-exception');
   if (command === 'show') return options.table ? table(ledger(file)) : ledger(file);
   if (command === 'table') { atomic(need(options, 'output'), table(ledger(file))); return 'Tabela gerada'; }
   return update(file, book => {

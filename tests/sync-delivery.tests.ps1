@@ -904,4 +904,43 @@ if ($null -ne $realDistVersionSha) {
 }
 Assert-Equal $realBackupsCount @(Get-ChildItem -LiteralPath $realBackupsRoot -Directory -ErrorAction SilentlyContinue).Count 'HOME real: nenhum backup novo em ~/.workflows-backups'
 
+Write-Host '== sync real pelo sh do Git (o caminho exato do hook post-commit) =='
+
+# O hook e um `#!/bin/sh`: o git o executa com o sh do Git, que entrega ao Windows PowerShell 5.1 o
+# ambiente de quem commitou. Medido neste repositorio: com um PSModulePath que comeca nos diretorios
+# do PowerShell 7, `Get-FileHash` (modulo Microsoft.PowerShell.Utility) nao resolve e o sync inteiro
+# morria no preflight — exit 1, sem banner e sem sincronizacao parcial, em 10 execucoes seguidas.
+# A suite nao percebia porque os cenarios de hook usam um stub do sync. Este caso roda o sync REAL,
+# com raizes temporarias, exatamente pelo sh, e exige o resultado completo.
+if ($shExe) {
+    $envShSync = New-TestEnv -Name 'sync-sh-real'
+    $shDsh = Join-Path $envShSync.Root 'dsh'
+    $shCommand = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$($syncScript -replace '\\', '/')'" +
+        " -RepoRoot '$($envShSync.Repo -replace '\\', '/')'" +
+        " -DistributionRoot '$($envShSync.Dist -replace '\\', '/')'" +
+        " -CodexRoot '$($envShSync.Codex -replace '\\', '/')'" +
+        " -DshRoot '$($shDsh -replace '\\', '/')'" +
+        " -BackupRoot '$($envShSync.Backup -replace '\\', '/')' -SkipAhk"
+    $runShSync = Invoke-Native -Command $shExe -Arguments @('-c', $shCommand)
+    Assert-Equal 0 $runShSync.ExitCode ("sh: o sync real conclui pelo caminho do hook ({0})" -f $runShSync.Output.Trim())
+    Assert-TextContains $runShSync.Output 'Distribuicao sincronizada' 'sh: o sync real aplica a distribuicao'
+    Assert-TextContains $runShSync.Output 'Resultado por alvo: skills=synced' 'sh: o alvo skills foi sincronizado pelo sh'
+    Assert-True (Test-Path -LiteralPath (Join-Path $envShSync.Dist 'workflows')) 'sh: a skill workflows existe na distribuicao'
+    Assert-True (Test-Path -LiteralPath (Join-Path $envShSync.Dist 'version.json')) 'sh: version.json gravado pelo sh'
+    # A assercao que DISCRIMINA o defeito: o script nao pode depender de resolucao de modulo para
+    # calcular hash. `Get-FileHash` pertence a Microsoft.PowerShell.Utility e some quando o filho do
+    # sh herda um PSModulePath com os diretorios do PowerShell 7 na frente; o helper .NET nao depende
+    # disso. Sem esta checagem o caso funcional acima passaria tambem com o codigo antigo numa maquina
+    # cujo sh nao seja hostil.
+    $syncText = Read-Utf8 -Path $syncScript
+    Assert-Equal $false $syncText.Contains('(Get-FileHash') 'sync: nao chama o cmdlet Get-FileHash'
+    Assert-TextContains $syncText 'function Get-Sha256' 'sync: calcula SHA-256 com .NET, imune a resolucao de modulo'
+    # O hook tambem deixou de falhar mudo: os ramos que antes saiam 0 sem registro agora nomeiam o
+    # motivo em skipped.log.
+    $hookText = Read-Utf8 -Path $hookTemplate
+    Assert-TextContains $hookText 'note_skip' 'hook: saida silenciosa registra o motivo em skipped.log'
+} else {
+    Write-Host '  SKIP  sh nao encontrado; sync real pelo caminho do hook nao exercitado'
+}
+
 Complete-Tests -Suite 'sync-delivery'

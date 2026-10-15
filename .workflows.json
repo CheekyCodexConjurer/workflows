@@ -2,14 +2,14 @@
   "version": 1,
   "maxFileLines": null,
   "tests": {
-    "wf-scripts": {"command": ["node", "--test", "tests/wf-ledger.test.mjs", "tests/wf-guard.test.mjs", "tests/wf-git-guard.test.mjs", "tests/wf-watch.test.mjs", "tests/wf-gate.test.mjs", "tests/wf-selection.test.mjs", "tests/wf-handoff.test.mjs", "tests/wf-hooks.test.mjs", "tests/wf-modes.test.mjs", "tests/wf-ab.test.mjs", "tests/wf-promotion.test.mjs", "tests/wf-project.test.mjs", "tests/wf-size.test.mjs", "tests/wf-dsh.test.mjs"], "timeoutSeconds": 240, "kind": "live", "paths": ["tests/wf-*.test.mjs", ".agents/skills/workflows/scripts/**", ".agents/skills/workflows/SKILL.md", ".agents/skills/workflows/references/**"]},
-    "wf-contract": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/contract.tests.ps1"], "timeoutSeconds": 30, "paths": [".agents/skills/workflows/SKILL.md", ".agents/skills/workflows/references/**"]},
-    "wf-install": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/install.tests.ps1"], "timeoutSeconds": 600, "paths": ["scripts/install.ps1", "scripts/lib/**", "tests/install.tests.ps1"]},
-    "wf-dsh-install": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/dsh-install.tests.ps1"], "timeoutSeconds": 120, "paths": ["scripts/install-dsh.ps1", "tests/dsh-install.tests.ps1"]},
-    "wf-sync": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/sync-delivery.tests.ps1"], "timeoutSeconds": 900, "paths": ["scripts/sync-delivery.ps1", "scripts/promote-workflows.ps1", "scripts/lib/**", "scripts/hooks/**", "scripts/install-git-hooks.ps1", "tests/sync-delivery.tests.ps1"]},
-    "wf-ahk": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/ahk-reload.tests.ps1"], "timeoutSeconds": 900, "paths": ["ahk/**", "tests/ahk-reload.tests.ps1"]}
+    "wf-scripts": {"command": ["node", "--test", "tests/wf-ledger.test.mjs", "tests/wf-guard.test.mjs", "tests/wf-git-guard.test.mjs", "tests/wf-watch.test.mjs", "tests/wf-gate.test.mjs", "tests/wf-selection.test.mjs", "tests/wf-handoff.test.mjs", "tests/wf-hooks.test.mjs", "tests/wf-modes.test.mjs", "tests/wf-ab.test.mjs", "tests/wf-promotion.test.mjs", "tests/wf-project.test.mjs", "tests/wf-size.test.mjs", "tests/wf-dsh.test.mjs"], "timeoutSeconds": 240, "kind": "live", "paths": ["tests/wf-*.test.mjs", "tests/wf-helpers.mjs", "tests/evaluation/wf-mutations.mjs", ".agents/skills/workflows/scripts/**", ".agents/skills/workflows/SKILL.md", ".agents/skills/workflows/references/**"]},
+    "wf-contract": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/contract.tests.ps1"], "timeoutSeconds": 30, "paths": [".agents/skills/workflows/SKILL.md", ".agents/skills/workflows/references/**", "scripts/**", "tests/Common.ps1", "tests/contract.tests.ps1"]},
+    "wf-install": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/install.tests.ps1"], "timeoutSeconds": 600, "paths": ["scripts/install.ps1", "scripts/lib/**", "tests/install.tests.ps1", "tests/Common.ps1"]},
+    "wf-dsh-install": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/dsh-install.tests.ps1"], "timeoutSeconds": 120, "paths": ["scripts/install-dsh.ps1", "tests/dsh-install.tests.ps1", "tests/Common.ps1"]},
+    "wf-sync": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/sync-delivery.tests.ps1"], "timeoutSeconds": 900, "paths": ["scripts/sync-delivery.ps1", "scripts/promote-workflows.ps1", "scripts/lib/**", "scripts/hooks/**", "scripts/install-git-hooks.ps1", "tests/sync-delivery.tests.ps1", "tests/Common.ps1", "AGENTS.md"]},
+    "wf-ahk": {"command": ["powershell.exe", "-NoProfile", "-File", "tests/ahk-reload.tests.ps1"], "timeoutSeconds": 900, "paths": ["ahk/**", "tests/ahk-reload.tests.ps1", "tests/Common.ps1"]}
   },
-  "mutation": {"command": ["node", "tests/evaluation/wf-mutations.mjs", "--diff", "{diff}"], "timeoutSeconds": 180},
+  "mutation": {"command": ["node", "tests/evaluation/wf-mutations.mjs", "--diff", "{diff}"], "timeoutSeconds": 600},
   "protectedPaths": [".git", ".local/rework-before-20261013"],
   "scratch": ".local/workflows/scratch",
   "liveSurfaces": [{"id": "process-tree", "paths": [".agents/skills/workflows/scripts/process.mjs", ".agents/skills/workflows/scripts/windows-job.ps1", ".agents/skills/workflows/scripts/wf-watch.mjs"], "test": "wf-scripts"}],

@@ -44,3 +44,31 @@ test('scratch com o mesmo path do repo em outra caixa nao libera remocao', { ski
   const f = fixture();
   refused(call('guard', '--repo', f.repo, '--scratch', f.repo.toUpperCase(), '--command-text', 'git status'), /amplo/);
 });
+// Classification of the write flags (`writeTargets` + pathFlags/dataFlags/switchFlags), exercised
+// through `inspect` by the CLI, so nothing had to be exported. Both directions are pinned:
+//   - the value of a PATH flag is the real target, so it is checked against the task scope;
+//   - the value of a DATA flag and a pure switch never become targets, so an in-scope write is not
+//     refused with "Fora da tarefa: x" / "Fora da tarefa: File" (the measured false positive).
+// Measured on a disposable copy of the scripts (WF_SCRIPTS): dropping `value` or `itemtype` from
+// `dataFlags` turns this test RED. Dropping `path` from `pathFlags` or `nonewline` from
+// `switchFlags` is behaviourally inert, because an unclassified flag also contributes its value as
+// a target — those two lists are redundant with the fallback, not weak tests.
+test('escrita por terminal reconhece o alvo real e nao confunde valor de dado com caminho', () => {
+  const f = fixture(), scope = path.join(f.root, 'scope.json');
+  write(scope, JSON.stringify(['work.txt']));
+  const scoped = text => guard(f, text, ['--scope', scope]);
+
+  // -Path is the write target: in scope it is an allowed, checked write; out of scope it is refused.
+  const allowed = scoped(`Set-Content -Path "${path.join(f.repo, 'work.txt')}" -Value x`);
+  ok(allowed);
+  assert.equal(JSON.parse(allowed.out).kind, 'write');
+  refused(scoped(`Set-Content -Path "${path.join(f.repo, 'other.txt')}" -Value x`), /Fora da tarefa: other\.txt/);
+
+  // -Value is DATA, never a target: `x` (and a value shaped like a path) must not be resolved.
+  ok(scoped(`Set-Content -Path "${path.join(f.repo, 'work.txt')}" -Value x -NoNewline`));
+  ok(scoped(`Set-Content -Path "${path.join(f.repo, 'work.txt')}" -Value "../outro.txt"`));
+
+  // New-Item: -Path is the target; the -ItemType value ("File") is data and must not become one.
+  ok(scoped(`New-Item -Path "${path.join(f.repo, 'work.txt')}" -ItemType File`));
+  refused(scoped(`New-Item -Path "${path.join(f.repo, 'other.txt')}" -ItemType File`), /Fora da tarefa: other\.txt/);
+});

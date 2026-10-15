@@ -3,8 +3,8 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { inside, plainPath, writeModes, noWriteModes, ledger } from './state.mjs';
-import { projectConfig, protectedPath } from './project-config.mjs';
-import { inspect, words } from './wf-guard.mjs';
+import { projectConfig } from './project-config.mjs';
+import { inspect, words, protectedAnywhere } from './wf-guard.mjs';
 import { attachFailureLearning, mayRecordFailures } from './wf-failures.mjs';
 
 export const name = 'workflows-guard';
@@ -183,7 +183,18 @@ export function resolveRole(mode, role, source = 'designated') {
   return mode === 'REVIEW' ? 'reviewer' : 'executor';
 }
 
-export function evaluateToolExecution({ mode = 'ALINHAMENTO', role = 'executor', roleSource = 'designated', toolName, args = {}, repo = process.cwd(), scratch, config, book, bookError, authorized = [] }) {
+export function evaluateToolExecution(carrier) {
+  // Um throw dentro do guard nao pode virar "allow" nem derrubar o passo: a reacao do host a uma
+  // excecao nao e observavel daqui, e uma configuracao invalida fazia TODA chamada de ferramenta
+  // levantar em vez de decidir. A decisao vira recusa explicita.
+  try {
+    return evaluateToolExecutionUnsafe(carrier);
+  } catch (error) {
+    return { allow: false, reason: `Falha ao avaliar a permissao; recusado por seguranca: ${error?.message || error}` };
+  }
+}
+
+function evaluateToolExecutionUnsafe({ mode = 'ALINHAMENTO', role = 'executor', roleSource = 'designated', toolName, args = {}, repo = process.cwd(), scratch, config, book, bookError, authorized = [] }) {
   verifyGuardReady();
   const activeMode = mode || book?.mode || 'ALINHAMENTO';
   if (!validModes.has(activeMode)) return { allow: false, reason: `Modo workflows desconhecido: ${activeMode}` };
@@ -218,8 +229,13 @@ export function evaluateToolExecution({ mode = 'ALINHAMENTO', role = 'executor',
     }
     if (tool === 'run_code') {
       const code = String(args?.code || args?.script || '');
+      // A checagem e textual e o PTC nao e sandbox: `"sub"+"agent"` contornava a lista de nomes
+      // (medido). Achatar aspas e concatenacao antes de procurar os nomes fecha essa forma sem
+      // remover a capacidade de calculo, que o contrato nao proibe.
+      const flattened = code.replace(/["'`]/g, '').replace(/\s*\+\s*/g, '').replace(/\s+/g, ' ');
       for (const forbidden of subagentTools) {
-        if (new RegExp(`\\b${forbidden}\\b`).test(code)) {
+        const pattern = new RegExp(`\\b${forbidden}\\b`);
+        if (pattern.test(code) || pattern.test(flattened)) {
           return { allow: false, reason: `Modo ${activeMode}: delegacao indireta via PTC (${forbidden}) recusada` };
         }
       }
@@ -228,6 +244,13 @@ export function evaluateToolExecution({ mode = 'ALINHAMENTO', role = 'executor',
 
   if (tool.startsWith('mcp__codegraph__') || tool === 'codegraph_explore') {
     return { allow: true, mode: activeMode, kind: 'codegraph' };
+  }
+
+  // Um servidor MCP fora do codegraph tem superficie desconhecida: em modo que promete nao alterar
+  // o produto, o desconhecido falha fechado em vez de passar por cima do modo, do escopo e das
+  // pastas protegidas.
+  if (tool.startsWith('mcp__') && noWriteModes.includes(activeMode)) {
+    return { allow: false, reason: `Modo ${activeMode} somente-leitura: ferramenta MCP sem leitura declarada (${tool}) recusada` };
   }
 
   if (writeTools.has(tool)) {
@@ -240,8 +263,10 @@ export function evaluateToolExecution({ mode = 'ALINHAMENTO', role = 'executor',
       try { full = plainPath(path.resolve(repo, rawTarget)); }
       catch (e) { return { allow: false, reason: `Alvo de escrita recusado: ${e.message}` }; }
       // The protected-path contract holds on every write path, tool or shell. `.git` writable
-      // through a tool means a hook that the next git command of that repo executes.
-      if (protectedPath(repo, full, cfg)) return { allow: false, reason: `Escrita em pasta protegida: ${rawTarget}` };
+      // through a tool means a hook that the next git command of that repo executes. A pasta
+      // protegida pertence ao repositorio que CONTEM o alvo: medir so contra o repo da sessao
+      // deixava uma conversa aberta em outra pasta escrever em `<repo>/.git/hooks/*`.
+      if (protectedAnywhere(repo, full, cfg)) return { allow: false, reason: `Escrita em pasta protegida: ${rawTarget}` };
     }
     if (noWriteModes.includes(activeMode)) {
       if (!full || !isAllowedNoWritePath(full, repo, activeScratch)) {
@@ -289,6 +314,43 @@ export function evaluateToolExecution({ mode = 'ALINHAMENTO', role = 'executor',
       try { tokens = words(text); } catch { tokens = null; }
     }
     if (codegraphInvocation(tokens)) return { allow: true, mode: activeMode, kind: 'codegraph-cli' };
+    // O executor sancionado e a CLI do registro sao ferramentas de ESCRITA do projeto: em modo sem
+    // escrita elas nao podem herdar o modo do LIVRO (que e sempre modo de escrita) e escrever o
+    // produto por dentro. O diagnostico documentado usa `--mode` explicito, sem livro.
+    if (noWriteModes.includes(activeMode)) {
+      // As CLIs do projeto GRAVAM estado (livro, passagem, registro). Em modo sem escrita elas nao
+      // podem herdar o modo do LIVRO — que e sempre modo de escrita — nem escrever livro ou handoff
+      // por dentro. A deteccao e textual e exige a invocacao do script pelo interpretador, para nao
+      // confundir uma busca pelo nome no texto do comando.
+      const invoke = name => new RegExp(`\\bnode\\b[^\\r\\n]*${name}`).test(text);
+      const watchWithBook = invoke('wf-watch\\.mjs') && /--ledger/.test(text);
+      const failuresWrite = invoke('wf-failures\\.mjs') && /\b(validate|remove)\b/.test(text);
+      // O subcomando e LIDO (o primeiro token que nao e flag nem valor de flag), nao procurado como
+      // palavra no texto: `next --text show` grava e um argumento com "show" nao pode liberar.
+      const ledgerVerb = (() => {
+        // Tokenizacao que respeita aspas: um caminho com espaco e UM token (o valor de `--file`).
+        const tokens = text.match(/"[^"]*"|\S+/g) || [];
+        const at = tokens.findIndex(t => /wf-ledger\.mjs"?$/.test(t));
+        if (at < 0) return null;
+        // Fail-closed: o verbo precisa ser o PRIMEIRO token depois do script e a comparacao e sensivel
+        // a caixa (a CLI so retorna cedo em `command === 'show'`/`'table'`; `SHOW` percorre o caminho
+        // de escrita). Qualquer flag antes dele desloca a leitura — uma flag desconhecida com valor
+        // viraria "verbo" (`--by show deliver ...`) — entao a forma nao e reconhecida como leitura.
+        const primeiro = tokens[at + 1];
+        return primeiro && !primeiro.startsWith('-') ? primeiro : null;
+      })();
+      // Apenas `show` e `table` sem `--output` retornam antes de `update`: todo o resto grava o livro.
+      const ledgerReadOnly = invoke('wf-ledger\\.mjs') && (ledgerVerb === 'show' || (ledgerVerb === 'table' && !/--output/.test(text)));
+      const ledgerWrite = invoke('wf-ledger\\.mjs') && !ledgerReadOnly;
+      const handoffWrite = invoke('wf-handoff\\.mjs');
+      const writer = watchWithBook ? 'executor com livro'
+        : failuresWrite ? 'CLI do registro de falhas'
+          : ledgerWrite ? 'CLI do livro'
+            : handoffWrite ? 'CLI de passagem' : null;
+      if (writer) {
+        return { allow: false, reason: `Modo ${activeMode} somente-leitura: ${writer} grava estado; use a forma de diagnostico (--repo/--mode) ou um modo executor` };
+      }
+    }
     try {
       const verdict = inspect({
         repo, scratch: activeScratch, cwd, command: argv ? undefined : text, argv,
@@ -384,14 +446,21 @@ export function apply(ctx, pluginConfig = {}) {
         && resolveRole(session.mode, session.role, session.roleSource) !== 'reviewer';
     }
   });
-  const resolveSessionKey = carrier => carrier?.agent?.session?.id || carrier?.agent?.session?.header?.id || carrier?.session?.id || carrier?.session?.header?.id || carrier?.sessionId || carrier?.agent?.id || 'default';
+  // A chave sentinela nao pode ser uma so para a maquina inteira: dois carriers sem id, mas com cwd
+  // distinto, compartilhavam modo e papel. Sem id, o cwd identifica a conversa.
+  const resolveSessionKey = carrier => {
+    const id = carrier?.agent?.session?.id || carrier?.agent?.session?.header?.id || carrier?.session?.id || carrier?.session?.header?.id || carrier?.sessionId || carrier?.agent?.id;
+    if (id) return id;
+    const cwd = carrier?.agent?.session?.header?.cwd || carrier?.cwd;
+    return cwd ? `cwd:${cwd}` : 'default';
+  };
   const getSessionState = (sessionIdOrCarrier = 'default') => {
     const isObj = typeof sessionIdOrCarrier === 'object' && sessionIdOrCarrier !== null;
     const key = isObj ? resolveSessionKey(sessionIdOrCarrier) : (sessionIdOrCarrier || 'default');
     if (!stateBySession.has(key)) {
       const parentKey = isObj ? sessionIdOrCarrier?.agent?.session?.header?.parentSession : undefined;
       const inheritedMode = parentKey && stateBySession.has(parentKey) ? stateBySession.get(parentKey).mode : (pluginConfig.defaultMode || 'ALINHAMENTO');
-      stateBySession.set(key, { mode: inheritedMode, role: 'executor', roleSource: 'designated', book: undefined, bookError: undefined });
+      stateBySession.set(key, { mode: inheritedMode, role: 'executor', roleSource: 'designated', released: false, book: undefined, bookError: undefined });
     }
     return stateBySession.get(key);
   };
@@ -444,7 +513,10 @@ export function apply(ctx, pluginConfig = {}) {
         // Autoridade do host (preset/filtro do agente), nao do texto.
         session.role = 'reviewer'; session.roleSource = 'designated';
       } else if (directive && releaseRolePattern.test(directive)) {
-        session.role = 'executor'; session.roleSource = 'designated';
+        // O operador encerra a designacao que ele mesmo fez. `released` impede que o papel implicado
+        // por REVIEW volte a ser imposto nesta mesma passagem de modo: a instrucao que a propria
+        // recusa imprime precisa funcionar em qualquer modo.
+        session.role = 'executor'; session.roleSource = 'designated'; session.released = true;
       } else if (directive && isReviewerDesignation(directive)) {
         session.role = 'reviewer';
         session.roleSource = 'designated';
@@ -452,14 +524,16 @@ export function apply(ctx, pluginConfig = {}) {
       let nextMode;
       if (directive) {
         nextMode = detectModeChange(directive, session.mode);
+        // Trocar de modo reabre a implicacao do modo: a liberacao vale para a passagem atual.
+        if (nextMode.changed) session.released = false;
         session.mode = nextMode.mode;
       }
       // Entering REVIEW implies the reviewer role; leaving it for an executor mode drops exactly
       // the role REVIEW implied, while a deliberately designated reviewer stays read-only.
-      if (session.mode === 'REVIEW' && session.role !== 'reviewer') {
+      if (session.mode === 'REVIEW' && session.role !== 'reviewer' && !session.released) {
         session.role = 'reviewer'; session.roleSource = 'mode';
       }
-      if (session.roleSource === 'mode') {
+      if (session.roleSource === 'mode' && !session.released) {
         if (session.mode === 'REVIEW') session.role = 'reviewer';
         else { session.role = 'executor'; session.roleSource = 'designated'; }
       }

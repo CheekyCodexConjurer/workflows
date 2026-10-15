@@ -19,8 +19,18 @@ export function command(exe, argv, cwd, input) {
 export function call(action, ...argv) { return command(process.execPath, [path.join(scripts, `wf-${action}.mjs`), ...argv]); }
 export function ok(result) { assert.equal(result.code, 0, result.out + result.err); return result; }
 export function refused(result, pattern) { assert.notEqual(result.code, 0); if (pattern) assert.match(result.err + result.out, pattern); }
+// As fixtures vivem em %TEMP% e nada as removia: cada execucao das suites deixa dezenas de
+// diretorios para tras. Medido nesta auditoria: ~20.000 diretorios acumulados (~30 GB) encheram o
+// disco e bloquearam a prova de mutacao com ENOSPC. A remocao roda no fim do processo do teste.
+const temporarios = new Set();
+process.on('exit', () => {
+  for (const dir of temporarios) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* o sistema limpa depois */ }
+  }
+});
 export function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-test '));
+  temporarios.add(root);
   const repo = path.join(root, 'repo'), scratch = path.join(root, 'scratch');
   fs.mkdirSync(repo); fs.mkdirSync(scratch);
   const file = path.join(root, 'ledger.json'), spec = path.join(root, 'spec.json'), request = path.join(root, 'request.txt');

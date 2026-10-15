@@ -18,7 +18,6 @@ param(
     [string]$BackupRoot,
     [string]$ProfileName = 'workflows',
     [string]$LedgerFile,
-    [switch]$PatchDesktopProfile,
     [switch]$SkipDesktopPatch,
     [switch]$DryRun
 )

@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { args, need, fail, ledger, plainPath, inside } from './state.mjs';
-import { inspect, words } from './wf-guard.mjs';
+import { inspect, words, protectedAnywhere } from './wf-guard.mjs';
 import { check } from './wf-gate.mjs';
 import { run as handoff } from './wf-handoff.mjs';
-import { forBook, protectedPath } from './project-config.mjs';
+import { forBook } from './project-config.mjs';
 import { execution } from './wf-watch.mjs';
 
 function context(book) {
@@ -74,7 +74,7 @@ export function run(options, payload) {
   if (!paths.length) fail('Ferramenta de escrita sem caminho conferivel');
   for (const p of paths) {
     const full = plainPath(path.resolve(cwd, p)), rel = path.relative(book.repo, full).replaceAll('\\', '/');
-    if (protectedPath(book.repo, full, config)) fail(`Arquivo em pasta protegida: ${p}`);
+    if (protectedAnywhere(book.repo, full, config)) fail(`Arquivo em pasta protegida: ${p}`);
     if (!inside(full, book.repo) || !book.scope.includes(rel)) fail(`Arquivo fora da tarefa: ${p}`);
   }
   return allowed;
