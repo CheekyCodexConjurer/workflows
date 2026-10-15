@@ -91,13 +91,21 @@ export function snapshot(book) {
 // Paths outside that set cannot invalidate it, so unrelated work does not force re-runs.
 export function observedPaths(book, id, config, entries = []) {
   const paths = new Set(entries);
-  for (const delivery of book.deliveries || []) {
-    if ((delivery.tests || []).includes(id)) for (const where of delivery.where || []) paths.add(where.replaceAll('\\', '/'));
-  }
   for (const surface of config?.liveSurfaces || []) if (surface.test === id) for (const p of surface.paths) paths.add(p);
   const declared = config?.tests?.[id]?.paths;
   if (Array.isArray(declared)) for (const p of declared) paths.add(p);
-  // No declared/observed surface: keep the conservative whole-scope behaviour.
+  // Cobertura PROPRIA (`paths` da suite ou superficie ao vivo) manda sozinha: o `where` da entrega NAO
+  // entra. Ele diz onde a ENTREGA mexeu, e uma entrega cita varias suites com um `where` de dezenas de
+  // arquivos — usa-lo fazia a suite "observar" arquivo que ela nao executa. Medido: o contrato (que le
+  // `SKILL.md` e `references/**`) era invalidado por edicao em `wf-gate.mjs` e re-executava a toa.
+  // Sem cobertura propria, o `where` e a unica aproximacao disponivel e evita cair no escopo inteiro;
+  // sem ele tambem, `null` mantem a comparacao conservadora, que nunca aprova por vacuidade.
+  const temFonte = Array.isArray(declared) || (config?.liveSurfaces || []).some(s => s.test === id);
+  if (!temFonte) {
+    for (const delivery of book.deliveries || []) {
+      if ((delivery.tests || []).includes(id)) for (const where of delivery.where || []) paths.add(where.replaceAll('\\', '/'));
+    }
+  }
   return paths.size ? [...paths].sort() : null;
 }
 export const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);

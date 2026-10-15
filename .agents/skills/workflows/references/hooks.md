@@ -71,6 +71,46 @@ No DSH, combine as tres camadas nativas com o plugin Cordis minimo do repositori
      substituta do desfecho real.
    - **Teste de runtime**: o teste do DSH no repo resolve o executavel (nao usa caminho fixo) e **aponta o perfil para o plugin deste checkout**, com um livro real fixado; assim o runtime valida o codigo entregue, e nao a copia instalada. Runtime ausente aparece como `skipped` no resumo, com o motivo e os caminhos tentados; `WF_REQUIRE_DSH_RUNTIME=1` transforma a ausencia em falha e `=0` declara a dispensa; `DSH_RUNTIME_EXE` fixa um executavel e, se o caminho nao existir, a ausencia e barulhenta em vez de cair para outra instalacao. O mesmo teste prova o aprendizado de falhas ponta a ponta: o chat 1 (processo A) registra as recusas reais do guard — uma delas com alvo em forma de segredo, que precisa aparecer saneado no disco —, a CLI valida a licao e o chat 2 (processo **novo**, sessao nova) a recebe como dado, sem licao do projeto vizinho, sem texto bruto de erro e com o SHA256 do `SKILL.md` inalterado. Medido nessa sonda: um comando de terminal com saida diferente de zero chegou como `isError` do sandbox do host (`SetNamedSecurityInfoW`/`grantWrite`), nao como marcador `[exit code: N]`. A mensagem de licoes entra na sessao pela mesma chamada que o agent-loop usa (`session.append('user/message', message, { surfaceOp: 'append' })`); o teste anexa a mensagem real a uma sessao do runtime e exige `seq` numerico, o que prova durabilidade e aceitacao do evento — **nao** a validacao da fonte `plugin`, que esse caminho nao confere (o formato segue o do plugin first-party `time-context`). A prova registrada no livro mostra `skipped 0`, ou seja, o teste de integracao executou de verdade; `WF_REQUIRE_DSH_RUNTIME=1` continua disponivel para tornar a ausencia do executavel uma falha explicita em vez de `skipped`.
 
+3. **Lista de tarefas nativa (`todo_write`)**: a ferramenta do bundle
+   `@deepseek-ai/dsh-tool-todo` recebe `todos` como a lista **completa**, que
+   substitui a anterior; cada item tem `content` (linha imperativa curta) e
+   `status` (`pending` | `in_progress` | `completed`). Nesta instalacao
+   `allowParallelInProgress: true`, entao mais de um item pode ficar
+   `in_progress` quando o trabalho corre em paralelo (com `false` o host recusa
+   mais de um). Nao existe ferramenta de leitura: a lista chega ao modelo apenas
+   como resultado da propria chamada e pelos argumentos dela no historico, sem
+   injecao nem lembrete automatico no prompt.
+   **A lista visivel nao sobrevive ao turno**: a projecao `todos` volta a `null`
+   em `turn/start` (o `turn/end` mantem a checklist concluida visivel para quem
+   inspeciona a sessao) e o ultimo snapshot fica no log da sessao, sem reenvio ao
+   turno seguinte. Por isso o uso e **por turno**: reconstruir a lista no comeco
+   de cada turno da tarefa e atualiza-la quando uma etapa termina, outra comeca,
+   surge trabalho novo ou um item bloqueia (`communication.md`) — sem chamada a
+   cada ferramenta quando o progresso nao mudou. A lista mostra andamento; o livro
+   continua sendo a fonte das exigencias, autorizacoes e provas, e atualizar a
+   lista **nao amplia permissao nenhuma** (`ledger.md`, `modes.md`).
+
+## Rota isolada/headless (limites medidos, nao presumidos)
+
+Uma sessao `dsh headless --patch <yml>` **nao carrega o guard do Workflows**: o
+plugin so existe no perfil desktop, e sem injetar a entrada `workflows-guard` no
+patch a escrita proibida **passa** (medido: o filho criou o arquivo). Qualquer
+prova de recusa por modo nessa rota precisa injetar o guard — senao nao ha recusa
+a observar, e o silencio parece aprovacao.
+
+Nessa mesma rota, `$workflows mode=X` no texto **nao registra o modo**: a
+diretiva so e aceita de mensagem com `source.kind: 'user'` **e** `rpcId`, e sem
+ela a sessao cai em `defaultMode || 'ALINHAMENTO'` (medido: 5 de 5 sessoes
+rotuladas ALINHAMENTO mesmo com a skill presente). Para provar comportamento de
+modo em sessao isolada, imponha o modo pelo `config.defaultMode` do proprio
+plugin. No chat do aplicativo a diretiva funciona normalmente: o limite e da rota
+isolada, nao do contrato.
+
+Recusa de escrita em filho aberto pela ferramenta `workflow` **nao devolve a
+mensagem literal** ao pai: a chamada volta nula e o arquivo fica ausente. A prova
+observavel nessa rota e a ausencia do arquivo mais a recusa do proprio principal;
+a mensagem literal aparece quando o filho e aberto por `subagent`.
+
 ## Codex App
 
 [Fonte oficial](https://learn.chatgpt.com/docs/hooks): `hooks.json` junto da

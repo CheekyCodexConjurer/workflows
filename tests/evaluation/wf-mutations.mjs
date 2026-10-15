@@ -29,6 +29,10 @@ const mutations = [
   ['hooks', 'wf-hook.mjs', "if (role === 'reviewer') fail('Revisor somente-leitura: ferramenta de execucao/escrita recusada');", "if (false) fail('Revisor somente-leitura: ferramenta de execucao/escrita recusada');"],
   ['project', 'requirements.mjs', 'return blocks.map', 'return blocks.slice(0, 1).map'],
   ['gate', 'project-config.mjs', 'maxFileLines: max,', 'maxFileLines: null,'],
+  // O digest da suite tem de DEPENDER da definicao dela: com um valor constante, mudar a propria
+  // suite deixaria de invalidar a prova dela (e `suiteSha256` viraria decoracao). A suite de selecao
+  // falha no caso que exige "definicao da suite mudou".
+  ['selection', 'project-config.mjs', "return digest(JSON.stringify(SUITE_FIELDS.map(field => [field, entry?.[field] ?? null])));", "return digest('definicao constante');"],
   // New behaviours: size bands, destructive git, impact selection and scoped evidence reuse.
   ['size', 'project-config.mjs', "if (lines <= sizeBands.justify) return { ok: true, band: 'cohesion',", 'if (false) return { ok: true, band: \'cohesion\','],
   ['size', 'project-config.mjs', "if (justified) return { ok: true, band: 'new-justified',", 'if (false) return { ok: true, band: \'new-justified\','],
@@ -36,7 +40,34 @@ const mutations = [
   ['git-guard', 'wf-guard.mjs', 'if (inside(full, scratch)) continue;', 'if (false) continue;'],
   ['git-guard', 'wf-guard.mjs', "{ name: 'commit-amend', sub: 'commit', flags: /^--amend(?:=|$)/, why: 'git commit --amend reescreve historico' },", ''],
   ['git-guard', 'wf-guard.mjs', "if (!token.startsWith('-')) { out.push(...tokens.slice(i)); break; }", ''],
-  ['dsh', 'wf-ledger.mjs', "case 'review-surface':", "case 'review-surface-mutado':"],
+  // Revisao por parte: `tests/wf-review.test.mjs` (a suite da mutacao) consome `WF_SCRIPTS`, entao
+  // cada entrada reverte exatamente a regra que a prova por parte fixa. Uma revisao ampla deixar de
+  // ser recusada como substituta da revisao de uma parte e o defeito central deste pedido.
+  ['review', 'wf-review.mjs', 'if (owner) issues.push(\'Exigencia \' + id + \' em duas partes (\' + owner + \', \' + part.id + \'): cada exigencia pertence a uma parte\');', 'if (false) issues.push(\'Exigencia repetida\');'],
+  // A identidade de quem assina a revisao final e a frescura da prova de cada parte: sem estas
+  // duas recusas, o revisor de uma parte poderia assinar a consolidacao das ligacoes que ele mesmo
+  // produziu, e uma prova velha deixaria de bloquear o fechamento.
+  ['review', 'wf-review.mjs', "if (authors.has(proof.reviewer)) fail(`Revisao final exige revisor distinto do revisor de parte: ${proof.reviewer}`);", ''],
+  // As tres condicoes do predicado de frescura de uma parte, uma por entrada: sem a cobertura de
+  // exigencias bastava alargar uma parte ja revisada para a revisao final ampla fechar sozinha.
+  ['review', 'wf-review.mjs', "if (!entry || entry.verdict !== 'APROVADA') return false;", 'if (!entry) return false;'],
+  ['review', 'wf-review.mjs', 'if (!part.files.every(f => entry.snapshot?.[f] === current[f])) return false;', ''],
+  ['review', 'wf-review.mjs', 'return part.requirements.every(id => checked.has(id));', 'return true;'],
+  ['review', 'wf-review.mjs', 'for (const f of part.files) if (proof.snapshot[f] !== current[f]) fail(`Superficie desatualizada: ${f}`);', ''],
+  ['review', 'wf-review.mjs', "if (!proof.consolidateSurfaces) fail('Revisao final precisa de consolidateSurfaces: true para consolidar as revisoes de parte');", ''],
+  ['review', 'wf-review.mjs', "if (!Array.isArray(proof.connections) || !proof.connections.length) fail('Revisao final das partes exige connections: conferir as ligacoes entre as partes e o pedido completo');", ''],
+  ['review', 'wf-review.mjs', 'if (Number.isFinite(latest) && startedAt < latest) fail(\'Revisao final comecou antes de a ultima parte terminar: as ligacoes nao foram conferidas\');', ''],
+  // A fila de despacho nao pode oferecer uma parte que AINDA NAO estabilizou: isso abriria o revisor
+  // antes de o trabalho daquela parte terminar, exatamente o que o pedido queria evitar.
+  ['review', 'wf-review.mjs', "const stable = part.status === 'stable' || !productionPending.length;", 'const stable = true;'],
+  // Reuso de revisor: o vinculo parte -> revisor -> sessao existe para RETOMAR o mesmo revisor com o
+  // contexto, e para nao abrir um segundo em cima de uma atribuicao viva. Cada mutacao abaixo reverte
+  // uma dessas garantias e precisa fazer a suite de revisao falhar.
+  ['review', 'wf-review.mjs', "return { action: 'retomar', reviewer: link.reviewer, session: link.session };", "return { action: 'abrir', reason: 'sempre abrir' };"],
+  ['review', 'wf-review.mjs', "if (link.status !== 'available') {", 'if (false) {'],
+  ['review', 'wf-review.mjs', "if (state !== 'available' && !motive) fail(`Sessao ${state} exige --reason com o motivo concreto`);", ''],
+  ['review', 'wf-review.mjs', "if (target.action === 'retomar' && target.reviewer !== reviewer) {", 'if (false) {'],
+  ['review', 'wf-review.mjs', "if (!motive) fail(`Liberar a parte ${id} exige --reason: substituir revisor so com o motivo registrado`);", ''],
   ['dsh', 'dsh-plugin.mjs', 'return res.allow ? undefined : `RECUSADO: ${res.reason}`;', 'return undefined;'],
   // P1/P2 do plugin DSH: a autorizacao de preparo do CodeGraph, o livro por tarefa e o papel
   // implicado por REVIEW. Cada mutacao reverte exatamente o defeito que a correcao eliminou.
@@ -67,10 +98,50 @@ const mutations = [
   ['dsh', 'dsh-plugin.mjs', '^[ \\\\t]*(?:[-*][ \\\\t]+)?${reviewerCueSource}', '${reviewerCueSource}'],
   ['dsh', 'dsh-plugin.mjs', 'const reviewerRolePattern = /^[ \\t]*role\\s*=\\s*reviewer\\b/im;', 'const reviewerRolePattern = /\\brole\\s*=\\s*reviewer\\b/i;'],
   ['dsh', 'dsh-plugin.mjs', 'const skillInvocationPattern = /(?:\\$workflows\\b|(?:^|\\s)\\/workflows(?=\\s|$))/i;', 'const skillInvocationPattern = /\\$workflows|\\/workflows/i;'],
-  ['selection', 'wf-gate.mjs', 'const required = requiredTests(book, config, changed);', 'const required = new Map(Object.keys(config.tests).map(id => [id, \'mutado\']));'],
-  ['selection', 'wf-gate.mjs', 'const observed = observedPaths(book, id, config);', 'const observed = null;'],
-  // A selecao por impacto passou a observar `AGENTS.md` no `wf-scripts`: quem valida o conteudo do
-  // bloco gerenciado e `tests/wf-modes.test.mjs` (dentro do wf-scripts), nao o wf-sync. O contrato
+  // A agulha precisa cair DENTRO de `requiredTests`: apontar para a linha da chamada deixava a
+  // entrada pulada ("fora das linhas alteradas") e o mutante nao entrava no placar. Mutar a
+  // classificacao local para "tudo global" reverte exatamente o defeito que a selecao por impacto
+  // corrigiu — e a suite de selecao tem de falhar.
+  ['selection', 'wf-gate.mjs', '? SUITE_FIELDS.filter(field => JSON.stringify(beforeTests[id]?.[field]) !== JSON.stringify(afterTests[id]?.[field]))', '? SUITE_FIELDS', 'mudanca local no .workflows.json'],
+  // Apagar a configuracao inteira (ou remover uma suite sem herdeiro) zerava a exigencia: o arquivo
+  // DELETADO nao entra em `changedRanges`. Mutar esta recusa reverte o furo e o caso novo falha.
+  ['selection', 'wf-gate.mjs', 'if (removal) fail(removal);', 'if (false) fail(removal);', 'apagar a configuracao inteira|suite removida'],
+  // Validade por SUITE: a prova passa a valer pela definicao da suite, nao pelo arquivo inteiro. Sem
+  // esta comparacao (ou caindo sempre no global), corrigir uma agulha de mutacao ou a definicao de
+  // OUTRA suite voltaria a invalidar a prova de todas — o defeito que o pedido mede. A suite de
+  // selecao tem de falhar.
+  ['selection', 'wf-gate.mjs', 'if (suiteScopedNow && green.suiteSha256 && suiteHash) {', 'if (false) {', 'mudar a definicao de OUTRA suite'],
+  ['selection', 'wf-gate.mjs', 'if (green.suiteSha256 !== suiteHash) fail(`Teste ${id} ficou antigo: definicao da suite mudou`);', '', 'mudar a definicao de OUTRA suite'],
+  // Invalidez PROPORCIONAL: mudar so a definicao de uma suite (ou so incluir uma nova) nao pode
+  // voltar a exigir TODAS. Cada ramo abaixo e uma dessas regras; mutar o ramo faz a suite de
+  // selecao falhar porque as suites nao afetadas voltariam a ser exigidas.
+  ['selection', 'wf-gate.mjs', "if (semTestsESemPonteiro(before) !== semTestsESemPonteiro(now)) return broad;", 'if (true) return broad;', 'mudanca local no .workflows.json|mudar campo fora de tests'],
+  ['selection', 'wf-gate.mjs', "fields === null ? 'suite nova sem execucao registrada' : fields.length ? `suite afetada: ${fields.join(', ')}` : null", 'null', 'suite nova no mapa'],
+  ['selection', 'wf-gate.mjs', "from.length ? `suite removida: cobertura reaproveitada de ${from.join(', ')}` : null", 'null', 'suite removida'],
+  // ID citado pela entrega sem comando legitimo (nem na configuracao, nem no HEAD) aceitava execucao
+  // de comando livre. A ressalva da revisao era que NADA fixava esta defesa: a agulha a mata. E o
+  // guarda de recusa, nao o `doHead` — mutar o segundo nao derruba o caso, porque com ID ausente da
+  // configuracao o `doHead` ja e indefinido de qualquer forma.
+  ['selection', 'wf-gate.mjs', 'if (!declarado && !doHead && (id !== \'mutation\' || !config.mutation) && Object.keys(config.tests).length) {', 'if (false) {', 'nao existe na configuracao nem no HEAD'],
+  // A isencao de `mutation` era larga demais: projeto que DECLARA suites e NAO configura mutacao
+  // aprovava uma entrega citando so `mutation`, provada com comando livre e sem comando legitimo
+  // contra o que comparar. A agulha fecha a isencao para quem nao tem mutacao configurada.
+  ['selection', 'wf-gate.mjs', "(id !== 'mutation' || !config.mutation)", 'id !== \'mutation\'', 'so mutation sem mutacao configurada'],
+  // Suite que SAIU da configuracao mas segue citada por entrega tem o comando conferido contra o que
+  // ela declarava no HEAD. Apontado pelo revisor como conferencia sem agulha que a matasse: a que
+  // existia matava o guarda de ID fabricado, nao esta. O caso correspondente e o de suite removida.
+  ['selection', 'wf-gate.mjs', 'const declared = declarado || doHead;', 'const declared = declarado;', 'comando do HEAD conferido'],
+  ['selection', 'wf-gate.mjs', 'const observed = observedPaths(book, id, config);', 'const observed = null;', 'cumprimento 9'],
+  // O `where` da entrega volta a entrar na cobertura da suite: uma suite com `paths` proprios passa a
+  // "observar" arquivo que nao executa, entao edicao sem relacao invalida a prova e forca reexecucao —
+  // exatamente o desperdicio que a selecao por impacto elimina. O caso 10 fixa a distincao.
+  // Suite que MANTE a chave e PERDE os `paths`: a cobertura que ela declarava fica sem prova, e o gate
+  // aprovava com o arquivo alterado e nada cobrindo (blocker P2 da revisao). Dispensar so quando outra
+  // suite assumiu os `paths` e o que separa a correcao certa da cerimonia.
+  ['selection', 'wf-gate.mjs', 'if (agregada(id) && (id in beforeTests) && !perdeuPaths(id)) continue;', 'if (agregada(id) && (id in beforeTests)) continue;', 'perde os paths'],
+  ['selection', 'state.mjs', 'if (!temFonte) {', 'if (true) {', 'cumprimento 10'],
+  // A selecao por impacto observa `AGENTS.md` na suite de texto (`wf-text`): quem valida o conteudo do
+  // bloco gerenciado e `tests/wf-modes.test.mjs` (dentro do wf-text), nao o wf-sync. O contrato
   // nao vive em `scripts/`, entao essas entradas sao provadas pelo bloco `contractMutations` abaixo,
   // que usa `WF_CONTRACT_ROOT` — o mesmo gancho que a suite oferece para provar RED antes de GREEN.
   ['project', 'changes.mjs', 'return [...added].filter', 'return [...added].slice(0, 0).filter'],
@@ -99,7 +170,7 @@ const mutations = [
   // nao chega ate ele (limite do harness, nao do reparo).
   ['dsh', 'dsh-plugin.mjs', "if (session.mode === 'REVIEW' && session.role !== 'reviewer' && !session.released) {", "if (session.mode === 'REVIEW' && session.role !== 'reviewer') {"]
 ];
-for (const [suite, file, needle, replacement] of mutations) {
+for (const [suite, file, needle, replacement, caso] of mutations) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), `wf-mutation-${suite}-`));
   const scripts = path.join(scratch, 'scripts'); fs.cpSync(source, scripts, { recursive: true });
   const target = path.join(scripts, file), old = fs.readFileSync(target, 'utf8');
@@ -119,8 +190,16 @@ for (const [suite, file, needle, replacement] of mutations) {
   // A missing suite exits 1 with empty stdout; without this the run could be
   // mistaken for a detection. Only a real assertion failure counts as RED.
   assert.ok(fs.existsSync(suiteFile), `mutacao ${suite} exige a suite tests/wf-${suite}.test.mjs existente`);
-  const run = spawnSync(process.execPath, ['--test', suiteFile], {
-    encoding: 'utf8', timeout: 60000, windowsHide: true, env: { ...process.env, WF_SCRIPTS: scripts }
+  // A suite inteira pode passar do timeout conforme cresce (a de selecao leva ~86s com 27 casos), e
+  // entao `run.status` vira `null` — que o assert abaixo leria como "nao detectou". Duas saidas, nesta
+  // ordem: (1) a entrada declara `case` e so aquele caso roda, o que e proporcional e rapido; (2) sem
+  // `case`, o timeout se ajusta ao tamanho da suite. Provar a causa nao exige rodar os 27 casos.
+  const argv = ['--test'];
+  if (caso) argv.push(`--test-name-pattern=${caso}`);
+  argv.push(suiteFile);
+  const run = spawnSync(process.execPath, argv, {
+    encoding: 'utf8', timeout: caso ? 60000 : 240000, windowsHide: true,
+    env: { ...process.env, WF_SCRIPTS: scripts }
   });
   fs.writeFileSync(path.join(scratch, 'red.stdout.log'), run.stdout || '');
   fs.writeFileSync(path.join(scratch, 'red.stderr.log'), run.stderr || '');

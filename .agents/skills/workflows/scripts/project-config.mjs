@@ -10,6 +10,17 @@ export function isCodeFile(relative) {
   return codeExtensions.has(path.extname(relative).toLowerCase());
 }
 
+// Validade por SUITE: uma prova cobre a DEFINICAO da suite que rodou (command, paths, timeout, kind,
+// always), nao o arquivo de configuracao inteiro. Com o digest global, corrigir uma agulha de mutacao
+// ou a definicao de OUTRA suite invalidava a prova de todas, obrigando a reexecutar o que ninguem
+// tocou. `sha256` global continua existindo, para proveniencia e para a revisao final.
+export const SUITE_FIELDS = ['command', 'paths', 'timeoutSeconds', 'kind', 'always'];
+export function suiteDigest(entry) {
+  // Ordem fixa e campo ausente normalizado para `null`: o hash nao pode depender da ordem da
+  // declaracao nem invalidar a prova so porque um campo opcional passou a ser explicito.
+  return digest(JSON.stringify(SUITE_FIELDS.map(field => [field, entry?.[field] ?? null])));
+}
+
 export function projectConfig(repo, { warn = true } = {}) {
   repo = plainPath(repo);
   const file = path.join(repo, '.workflows.json');
@@ -61,7 +72,11 @@ export function projectConfig(repo, { warn = true } = {}) {
   if (warn && disabled.length) console.error(`AVISO workflows: ${exists ? file : 'sem .workflows.json'}; desligado: ${disabled.join(', ')}. Protecao do scratch/.git e prazo continuam obrigatorios.`);
   const config = { file, present: exists, sha256: digest(raw), maxFileLines: max, warningLines: max || 300,
     tests, mutation: value.mutation || null, protectedPaths, scratch, liveSurfaces,
-    userLanguage: value.userLanguage || null, disabled };
+    userLanguage: value.userLanguage || null, disabled,
+    // Hash por suite derivado da definicao validada, mais `mutation` (que tambem e uma prova
+    // registrada em `runs`). Fica FORA de `sha256`: mudar uma suite nao invalida a prova de outra.
+    suiteSha256: Object.fromEntries([...Object.entries(tests).map(([id, entry]) => [id, suiteDigest(entry)]),
+      ...(value.mutation ? [['mutation', suiteDigest(value.mutation)]] : [])]) };
   if (protectedPath(repo, scratch, config)) fail('scratch dentro de pasta protegida');
   return config;
 }

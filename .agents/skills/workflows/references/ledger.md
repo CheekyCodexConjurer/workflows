@@ -54,17 +54,65 @@ Todos os comandos abaixo recebem `--file livro`:
 - `size-exception --path <rel> --reason "motivo concreto"`: excecao estrutural
   de tamanho para arquivo no escopo; grava `sizeExceptions[<rel>] = {reason,
   date, revision}` (`size.md`).
-- `review-surface --evidence revisao.json`: registra revisao independente
-  somente-leitura de uma superficie estavel em paralelo (`surfaceReviews`),
-  vinculada a `files`, `checkedRequirements` e `snapshot`.
-- `review --evidence revisao.json`: importa e consolida revisao final de
-  nao-autor vinculada ao pedido e conteudo (agregando superficies validas de
-  `surfaceReviews` quando `consolidateSurfaces: true`).
+- `parts --parts arquivo.json` (ou `--add arquivo.json`): declara as partes de
+  revisao (`id`, `title`, `files[]`, `requirements[]`, `status` `declared` ou
+  `stable`). Cada exigencia pertence a exatamente uma parte; todo arquivo do
+  escopo e todo arquivo alterado pertencem a pelo menos uma parte. `--add`
+  acrescenta uma parte que estabilizou no meio da tarefa, sem apagar as demais.
+- `review-plan [--changed arquivo.json]`: fila acionavel do despacho, feita pelo
+  agente principal — `dispatch` (partes estaveis ainda sem revisao fresca),
+  `reassign` (obsoletas por mudanca posterior), `reviewing`, `reviewed`,
+  `working`, `resume`, `openNew`, `untouchedRequirements`, `structure.issues` e
+  `instruction`. Para cada parte da fila o plano diz o que fazer com o revisor
+  anterior: `resume` (`partId`, `reviewer`, `session`) manda RETOMAR a sessao
+  registrada e `openNew` (`partId`, `reason`) manda ABRIR revisor novo, sempre
+  com o motivo (sem vinculo, sessao nao continuavel/indisponivel, permissoes
+  inadequadas ou revisor que participou da autoria). Parte com atribuicao ATIVA
+  nao entra na fila de despacho: aparece em `working`, cuja `action` manda enviar
+  a mudanca ao revisor que ja trabalha nela (`atualizar`) ou aguardar
+  (`aguardar`) — nunca abrir outro. E o acionamento que faz a divisao comecar
+  durante a execucao, quando uma parte estabiliza.
+- `part-dispatch --part id --reviewer nome`: reserva a parte para um revisor;
+  recusa dois revisores para a mesma parte e recusa substituir por outro nome um
+  revisor com sessao retomavel registrada — retome a sessao ou registre a
+  substituicao com `part-release --reason`/`part-session --status`.
+- `part-session --part id --session ID [--reviewer nome] [--status available |
+  unavailable | permissions | authorship] [--reason "..."]`: grava no livro o
+  vinculo duravel parte -> revisor -> ID REAL da sessao do subagente, logo depois
+  de abrir o revisor; e o que sobrevive a compactacao do chat e permite ao plano
+  dizer retomar em vez de abrir. `--reviewer` e herdado da atribuicao ativa ou do
+  vinculo anterior quando omitido, e todo estado diferente de `available` exige
+  `--reason`; com atribuicao ativa, so a sessao do proprio revisor ativo pode ser
+  gravada antes de liberar. O vinculo nao promete outro chat: `send_message`
+  alcanca so filho continuavel do mesmo agente principal.
+- `part-release --part id --reason "..."`: devolve a parte ao agente principal e
+  exige o motivo. A atribuicao liberada nao volta sozinha a ser retomavel: o
+  vinculo fica marcado como indisponivel com esse motivo e o plano passa a dizer
+  abrir novo; quem quiser a MESMA sessao regrava o vinculo com `part-session`.
+- Retomar revisor NAO reaproveita a aprovacao antiga: a parte continua obsoleta e
+  so a prova NOVA do revisor retomado, para a versao atual dos arquivos e
+  exigencias, volta a valer (`reviewFresh` confere snapshot e cobertura).
+- `review-surface --part id --evidence revisao.json`: registra a revisao
+  independente somente-leitura de UMA parte em paralelo (`surfaceReviews`),
+  vinculada aos arquivos da parte, as exigencias dela e ao `snapshot`. A prova
+  exige `reviewer` (nunca o autor), `verdict`, `files` (exatamente os arquivos da
+  parte), `checkedRequirements` (exatamente as exigencias da parte), `blockers`,
+  `snapshot` (hash de cada arquivo revisado), `requestSha256`,
+  `requirementsSha256`, `startedAt` e `finishedAt`; o livro guarda, por parte,
+  arquivos, exigencias, identidade do revisor, inicio, fim, resultado, prova
+  (caminho + sha256) e a versao dos arquivos revisados.
+- `review --evidence revisao.json`: importa e consolida a revisao final de
+  nao-autor vinculada ao pedido e conteudo. Com mais de uma parte exige
+  `consolidateSurfaces: true` e `connections` (ligacoes entre as partes) e recusa
+  o fechamento quando falta a revisao de alguma parte, quando alguma esta
+  reprovada ou desatualizada, quando o revisor final e o autor ou o mesmo de
+  alguma parte, ou quando a final comecou antes de a ultima parte terminar; uma
+  revisao final ampla nao substitui a revisao das partes declaradas.
 
 Revisao objetiva: `reviewer` diferente de `author`, `verdict`
 `APROVADA`/`REPROVADA`/`PARCIAL`, `requestSha256`, `requirementsSha256`,
 `configSha256`, `snapshot`, `tableSha256`, `checkedRequirements`,
 `checkedControls` e `blockers` (notas numericas `scores` sao opcionais e
 mantidas apenas para compatibilidade com livros legados). Mudar arquivo invalida
-apenas os testes e superficies de revisao cujos caminhos observados foram
-afetados.
+a parte de revisao afetada (e as suas ligacoes) e apenas os testes cujos
+caminhos observados foram afetados; as demais partes continuam validas.

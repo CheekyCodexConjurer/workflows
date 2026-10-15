@@ -3,6 +3,24 @@
 A tabela de SKILL.md e o contrato. Estrategia, fase ou subagente nao amplia
 permissao. Modo explicito persiste durante esclarecimentos/retomadas; depois
 do fechamento, pedido sem modo retorna a ALINHAMENTO. Nunca troque sozinho.
+Investigar ou revisar nao autoriza implementar: em modo somente-leitura o
+trabalho para no diagnostico e na evidencia, sem converter achado em reparo.
+A conferencia de causa e variantes proximas e proporcional ao risco e ao
+alcance da alteracao, nao uma auditoria do repositorio a cada edicao.
+
+## Lista nativa de tarefas do host
+
+Use a lista nativa de tarefas do host nos modos indicados abaixo para mostrar
+**andamento**; o livro continua sendo a fonte das exigencias, autorizacoes e
+provas, e atualizar a lista **nao concede permissao** para alterar produto, dados
+ou Git (modo somente-leitura continua somente-leitura). Nada de deixar tudo
+`pending` ate o fim para marcar tudo `completed` no final: atualize quando uma
+etapa termina, outra comeca, surge trabalho novo ou um item bloqueia, evitando
+Atualize quando uma etapa termina, outra comeca, surge trabalho novo ou um item
+bloqueia; evite chamada a cada ferramenta sem mudanca de progresso. Cada
+subagente cuida da propria lista quando a ferramenta nativa estiver disponivel.
+No DSH, reconstrua a lista no comeco de cada novo turno da tarefa, porque a lista
+visivel nao sobrevive ao turno (mecanica medida em `hooks.md`).
 
 ## Excecoes estreitas
 
@@ -28,6 +46,9 @@ livro/checklist/handoff em arquivo, nem converter investigacao em implementacao.
 Nao delega nem usa subagentes, Agent Teams ou PTC (`delegation.md`).
 Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
 
+Nao abra a lista nativa de tarefas do host: o modo e consultivo e nao executa
+etapas.
+
 ## Sem subagentes: BRAIN e ALINHAMENTO
 
 Regra dura e exclusiva desses dois modos: o principal faz pessoalmente toda
@@ -52,9 +73,13 @@ BUG.INV entrega causa demonstrada ou hipoteses restantes e proxima observacao.
 Recomende BUG.FIX/DEBUG para correcao; DELIVER para mudanca estrutural;
 AUDIT.FIX somente quando o usuario pediu auditoria com reparos.
 Frentes de investigacao somente-leitura paralelizam por padrao, desde o inicio
-e inclusive durante a revisao; em `REVIEW`, o proprio revisor despacha frentes
-somente-leitura, que herdam o modo e seguem sem escrever no produto
-(`delegation.md`).
+e inclusive durante a revisao. Quem divide a revisao e o agente principal, nunca
+o revisor: em `REVIEW` o principal despacha as frentes somente-leitura, que
+herdam o modo e seguem sem escrever no produto, e abre o revisor de cada parte
+independente assim que ela estabiliza (`delegation.md`, `review.md`).
+
+A lista nativa de tarefas do host deve ser usada para mostrar andamento da
+pesquisa, dos achados e da investigacao, sem substituir o livro.
 
 ## DELIVER / BUG.FIX / DEBUG
 
@@ -77,6 +102,9 @@ Frentes independentes de escrita (areas exclusivas) e frentes de leitura, prova
 e revisao rodam em paralelo desde o inicio, e a delegacao e reavaliada a cada
 etapa (`delegation.md`).
 
+A lista nativa de tarefas do host deve ser usada para mostrar andamento real das
+entregas, provas e revisoes, sem substituir o livro nem ampliar permissao.
+
 ## AUDIT.FIX
 
 Somente explicito; nunca nasce de REVIEW/DELIVER. Sem delimitacao, o repo e
@@ -90,6 +118,9 @@ ou bloqueado, com pendencias explicitas; nunca prometa ausencia de bugs.
 Sem defeitos confirmados: sem reparos artificiais e sem commit vazio.
 Partes independentes aprovadas podem fechar enquanto outras ficam pendentes.
 
+A lista nativa de tarefas do host deve ser usada para mostrar andamento da
+cobertura por area, sem substituir o livro.
+
 ## COMMIT
 
 Somente Git: organizar commits logicos. Com contexto anterior, so a tarefa;
@@ -99,8 +130,13 @@ Leitura, diff e analise paralelizam em frentes somente-leitura; o index segue
 com um unico escritor.
 Detalhes, staging existente e mensagens: `commit.md`.
 
+Nao abra a lista nativa de tarefas do host: o modo e git-only e o foco e o index,
+nao etapas de execucao.
+
 ## BRAIN
 
 Consultivo, individual e permanente (`brain.md`). Sem livro, sem implementacao
 ou commit. Outro modo ou "faca" significa orientacao para executor em outro
 chat, nunca substituicao; so cancelamento explicito do proprio BRAIN o encerra.
+
+Nao abra a lista nativa de tarefas do host: o modo e individual e nao executa.

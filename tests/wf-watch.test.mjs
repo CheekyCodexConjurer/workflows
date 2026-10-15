@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fixture, init, call, ok, refused, read, watch, assertion, hash } from './wf-helpers.mjs';
+import { fixture, init, call, ok, refused, read, write, watch, assertion, hash } from './wf-helpers.mjs';
 
 test('watch exige prazo antes de executar', () => {
   const f = init(fixture());
@@ -15,6 +15,32 @@ test('watch registra execucao real, saida e conteudo testado', () => {
   const run = read(f.file).runs[0]; assert.equal(run.exitCode, 0); assert.equal(run.unchanged, true);
   assert.equal(fs.readFileSync(run.stdout, 'utf8').trim(), 'result=42');
   assert.ok(run.timeoutSeconds > 0); assert.ok(run.snapshot['work.txt']);
+});
+// Validade por suite: o registro guarda, alem do `configSha256` global (proveniencia), o hash da
+// DEFINICAO da suite executada. Sem o campo, o gate nao teria como distinguir "mudou a suite que eu
+// rodei" de "mudou outra suite" e voltaria a invalidar tudo.
+test('watch grava o hash da suite executada, alem do hash global da configuracao', () => {
+  const f = init(fixture()), file = path.join(f.repo, '.workflows.json');
+  write(file, { version: 1, tests: {
+    alfa: { command: assertion(f), timeoutSeconds: 30, paths: ['work.txt'] },
+    beta: { command: assertion(f), timeoutSeconds: 30, paths: ['outro.txt'] } } });
+  ok(call('watch', '--ledger', f.file, '--project-test', 'alfa', '--timeout', '20'));
+  const run = read(f.file).runs[0];
+  assert.ok(run.configSha256, 'o hash global continua gravado (proveniencia)');
+  assert.ok(run.suiteSha256, 'o hash da suite executada e gravado');
+  assert.notEqual(run.suiteSha256, run.configSha256, 'sao hashes de coisas diferentes');
+  // O hash gravado e o da DEFINICAO de `alfa`: mudar so `beta` nao muda o hash de `alfa`.
+  const antes = run.suiteSha256;
+  write(file, { version: 1, tests: {
+    alfa: { command: assertion(f), timeoutSeconds: 30, paths: ['work.txt'] },
+    beta: { command: assertion(f), timeoutSeconds: 45, paths: ['outro.txt'] } } });
+  ok(call('watch', '--ledger', f.file, '--project-test', 'alfa', '--timeout', '20'));
+  assert.equal(read(f.file).runs.at(-1).suiteSha256, antes, 'mudar OUTRA suite nao muda o hash de alfa');
+  assert.notEqual(read(f.file).runs.at(-1).configSha256, run.configSha256, 'o hash global mudou');
+});
+test('watch grava suiteSha256 nulo para execucao sem suite declarada', () => {
+  const f = init(fixture()); ok(watch(f, assertion(f)));
+  assert.equal(read(f.file).runs[0].suiteSha256, null);
 });
 test('watch encerra pai, filho e neto ao estourar o prazo', () => {
   const f = init(fixture());

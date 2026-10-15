@@ -68,7 +68,8 @@ export async function run(options) {
     argv.forEach((v, i) => { argv[i] = v.replaceAll('{diff}', diffFile); });
   }
   const startedAt = now(), result = await runWithGuard(argv, cwd, seconds, prefix);
-  const record = { ...result, id, kind, configSha256: config.sha256, diffFile, diffSha256, phase, key, argv, cwd, timeoutSeconds: seconds,
+  const record = { ...result, id, kind, configSha256: config.sha256, suiteSha256: config.suiteSha256?.[id] ?? null,
+    diffFile, diffSha256, phase, key, argv, cwd, timeoutSeconds: seconds,
     startedAt, finishedAt: now(), snapshot: inputSnapshot,
     unchanged: JSON.stringify(snapshot(book)) === JSON.stringify(inputSnapshot),
     stdoutSha256: digest(fs.readFileSync(result.stdout)), stderrSha256: digest(fs.readFileSync(result.stderr)) };

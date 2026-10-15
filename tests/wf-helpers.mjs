@@ -54,15 +54,36 @@ export function ready(f) {
   const book = read(f.file); Object.assign(book.deliveries[0], { status: 'complete', where: ['work.txt'], tests: ['result'] }); write(f.file, book);
   return approve({ ...f, table: path.join(f.root, 'table.md'), review: path.join(f.root, 'review.json') });
 }
+export const snapshot = book => Object.fromEntries([...book.scope].sort().map(p =>
+  [p, fs.existsSync(path.join(book.repo, p)) ? hash(fs.readFileSync(path.join(book.repo, p))) : '<deleted>']));
+// Revisao por parte: `parts` declara a divisao (do agente principal, nunca do revisor) e
+// `partReview` registra a prova de UMA parte, com identidade, inicio, fim e versao dos arquivos.
+export function parts(f, list, { add = false } = {}) {
+  const file = path.join(f.root, add ? 'parts-add.json' : 'parts.json');
+  write(file, list);
+  ok(call('ledger', 'parts', '--file', f.file, add ? '--add' : '--parts', file));
+  return list;
+}
+export function partReview(f, part, requirementIds, extra = {}) {
+  const book = read(f.file), file = path.join(f.root, `surface-${part.id}.json`);
+  const proof = { reviewer: `revisor-${part.id}`, verdict: 'APROVADA', blockers: [],
+    requestSha256: book.requestSha256, requirementsSha256: book.requirementsSha256,
+    files: [...part.files], checkedRequirements: [...requirementIds],
+    snapshot: Object.fromEntries(part.files.map(p => [p, fs.existsSync(path.join(f.repo, p)) ? hash(fs.readFileSync(path.join(f.repo, p))) : '<deleted>'])),
+    startedAt: '2026-10-15T10:00:00.000Z', finishedAt: '2026-10-15T10:05:00.000Z', ...extra };
+  write(file, proof);
+  ok(call('ledger', 'review-surface', '--file', f.file, '--part', part.id, '--evidence', file));
+  return proof;
+}
 // Synthetic non-author verdicts exercise the parser only, never approve this task.
 export function approve(f, extra = {}) {
   const book = read(f.file), config = path.join(f.repo, '.workflows.json');
   ok(call('ledger', 'table', '--file', f.file, '--output', f.table));
   write(f.review, { reviewer: 'fixture-non-author', verdict: 'APROVADA', requestSha256: book.requestSha256,
     requirementsSha256: book.requirementsSha256, configSha256: hash(fs.existsSync(config) ? fs.readFileSync(config) : ''),
-    snapshot: Object.fromEntries([...book.scope].sort().map(p => [p, fs.existsSync(path.join(f.repo, p)) ? hash(fs.readFileSync(path.join(f.repo, p))) : '<deleted>'])),
-    tableSha256: hash(fs.readFileSync(f.table)), checkedRequirements: book.deliveries.map(d => d.id), blockers: [], scores,
-    checkedControls: [], ...extra });
+    snapshot: snapshot(book), tableSha256: hash(fs.readFileSync(f.table)), checkedRequirements: book.deliveries.map(d => d.id),
+    blockers: [], scores, checkedControls: [],
+    startedAt: '2026-10-15T11:00:00.000Z', finishedAt: '2026-10-15T11:05:00.000Z', ...extra });
   ok(call('ledger', 'review', '--file', f.file, '--evidence', f.review)); return f;
 }
 export const gate = f => call('gate', '--ledger', f.file, '--table', f.table);

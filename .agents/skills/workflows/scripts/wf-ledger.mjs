@@ -4,6 +4,28 @@ import { args, need, fail, now, readJson, atomic, ledger, update, table, digest,
 import { cli } from './state.mjs';
 import { projectConfig, forBook } from './project-config.mjs';
 import { freeze, addRequest, consolidate } from './requirements.mjs';
+import { readParts, normalizeFiles, normalizeRequirements, knownRequirementIds, verifyParts, readEvidence,
+  surfaceProof, connectionProof, claimPart, releasePart, settlePart, bindPartSession, reviewPlan } from './wf-review.mjs';
+
+// Partes de revisao: o agente principal declara as partes independentes ANTES de fechar, porque e
+// ele que abre os revisores irmaos. Validar aqui impede que uma declaracao quebrada chegue ao gate.
+function shapeParts(book, list) {
+  const known = knownRequirementIds(book);
+  return list.map(part => ({
+    id: String(part.id || '').trim(),
+    title: part.title,
+    files: normalizeFiles(part.files),
+    requirements: normalizeRequirements(part.requirements, known),
+    status: part.status || 'declared',
+    note: part.note,
+  }));
+}
+function initParts(book, list) {
+  const parts = shapeParts(book, list);
+  const { issues } = verifyParts({ ...book, parts }, snapshot(book));
+  if (issues.length) fail(`Partes de revisao invalidas: ${issues[0]}`);
+  return parts;
+}
 
 export function run(options) {
   const command = options._[0];
@@ -33,6 +55,7 @@ export function run(options) {
       configSha256: config.sha256, language: config.userLanguage || spec.language, mutationStatus: config.mutation ? 'pending' : 'pulado' };
     freeze(book);
     for (const relative of book.scope) scopePath(book, relative);
+    if (spec.parts) book.parts = initParts(book, readParts(spec.parts));
     atomic(file, book, true);
     return book;
   }
@@ -40,10 +63,12 @@ export function run(options) {
   // O subcomando e validado ANTES de `update`: um verbo desconhecido (inclusive em caixa diferente,
   // porque os retornos antecipados sao sensiveis a caixa) nao pode reescrever o livro — `updatedAt`
   // e o criterio de escolha do livro ativo, entao a reescrita trocaria qual livro governa a sessao.
-  const comandos = ['show', 'freeze', 'consolidate', 'add-request', 'authorize', 'decide', 'supersede', 'block', 'deliver', 'scope', 'next', 'table', 'review-surface', 'review', 'post-commit', 'justify', 'size-exception'];
-  if (!comandos.includes(command)) fail('Use init/show/freeze/consolidate/add-request/authorize/decide/supersede/block/deliver/scope/next/table/review-surface/review/post-commit/justify/size-exception');
-  if (command === 'show') return options.table ? table(ledger(file)) : ledger(file);
-  if (command === 'table') { atomic(need(options, 'output'), table(ledger(file))); return 'Tabela gerada'; }
+  const comandos = ['show', 'freeze', 'consolidate', 'add-request', 'authorize', 'decide', 'supersede', 'block', 'deliver', 'scope', 'next', 'table', 'parts', 'review-plan', 'part-dispatch', 'part-release', 'part-session', 'review-surface', 'review', 'post-commit', 'justify', 'size-exception'];
+  if (!comandos.includes(command)) fail('Use init/show/freeze/consolidate/add-request/authorize/decide/supersede/block/deliver/scope/next/table/parts/review-plan/part-dispatch/part-release/part-session/review-surface/review/post-commit/justify/size-exception');
+  const active = ledger(file);
+  if (command === 'show') return options.table ? table(active) : active;
+  if (command === 'table') { atomic(need(options, 'output'), table(active)); return 'Tabela gerada'; }
+  if (command === 'review-plan') return reviewPlan(active, snapshot(active), { changedFiles: options.changed ? readJson(need(options, 'changed')) : [] });
   return update(file, book => {
     const known = id => [...book.deliveries.map(d => d.id), ...(book.needs || [])].includes(id);
     const item = options.item;
@@ -137,46 +162,70 @@ export function run(options) {
         if (!delivery) fail('Entrega desconhecida');
         delivery.phase = 'post-commit'; break;
       }
+      case 'parts': {
+        // `--parts` DECLARA a divisao (substitui a declaracao anterior); `--add` ACRESCENTA a parte
+        // que estabilizou no meio da tarefa, sem apagar as demais (reavaliacao durante a tarefa).
+        if (options.add) {
+          const current = new Map((book.parts || []).map(p => [p.id, p]));
+          for (const part of shapeParts(book, readParts(options.add))) current.set(part.id, part);
+          book.parts = [...current.values()];
+        } else book.parts = shapeParts(book, readParts(need(options, 'parts')));
+        const { issues } = verifyParts(book, snapshot(book));
+        if (issues.length) fail(`Partes de revisao invalidas: ${issues[0]}`);
+        break;
+      }
+      case 'part-dispatch': claimPart(book, need(options, 'part'), need(options, 'reviewer')); break;
+      case 'part-release': releasePart(book, need(options, 'part'), options.reason); break;
+      case 'part-session': {
+        // Vinculo duravel parte -> revisor -> ID real da sessao do subagente, gravado depois de abrir
+        // o revisor; e o que permite ao plano dizer "retomar" em vez de "abrir" apos a compactacao.
+        bindPartSession(book, need(options, 'part'), { session: need(options, 'session'),
+          reviewer: options.reviewer, status: options.status, reason: options.reason });
+        break;
+      }
       case 'review-surface': {
-        const proof = readJson(need(options, 'evidence'));
-        if (!proof.reviewer || proof.reviewer === book.author || !['APROVADA', 'REPROVADA', 'PARCIAL'].includes(proof.verdict)) fail('Revisao independente obrigatoria');
-        if (proof.requestSha256 !== book.requestSha256 || proof.requirementsSha256 !== book.requirementsSha256) fail('Revisao de outro pedido ou lista congelada');
-        if (!Array.isArray(proof.files) || !proof.files.length || proof.files.some(f => !book.scope.includes(f))) fail('Superficie de revisao exige arquivos do escopo');
-        if (!Array.isArray(proof.checkedRequirements) || !proof.checkedRequirements.length) fail('Superficie de revisao exige checkedRequirements');
-        if (!Array.isArray(proof.blockers) || (proof.verdict === 'APROVADA' && proof.blockers.length)) fail('Revisao com impeditivos');
-        const current = snapshot(book);
-        for (const f of proof.files) if (!proof.snapshot || proof.snapshot[f] !== current[f]) fail(`Superficie desatualizada: ${f}`);
-        const surfaceId = proof.surfaceId || [...proof.files].sort().join(',');
-        const entry = { ...proof, surfaceId, date: now(), evidence: path.resolve(options.evidence), evidenceSha256: digest(fs.readFileSync(options.evidence)) };
-        book.surfaceReviews = (book.surfaceReviews || []).filter(s => s.surfaceId !== surfaceId);
-        book.surfaceReviews.push(entry);
+        const evidence = readEvidence(need(options, 'evidence'));
+        const record = surfaceProof(book, { part: options.part || evidence.proof.part || evidence.proof.partId }, { current: snapshot(book), evidence });
+        book.surfaceReviews = (book.surfaceReviews || []).filter(s => s.surfaceId !== record.surfaceId);
+        book.surfaceReviews.push(record);
+        settlePart(book, record.partId, record);
         break;
       }
       case 'review': {
-        const proof = readJson(need(options, 'evidence')), current = snapshot(book);
+        const evidence = readEvidence(need(options, 'evidence'));
+        const proof = evidence.proof, current = snapshot(book);
         if (!proof.reviewer || proof.reviewer === book.author || !['APROVADA', 'REPROVADA', 'PARCIAL'].includes(proof.verdict)) fail('Revisao independente obrigatoria');
+        const linking = connectionProof(book, options, { current, evidence });
         if (proof.requestSha256 !== book.requestSha256 || JSON.stringify(proof.snapshot) !== JSON.stringify(current)) fail('Revisao de outro pedido ou conteudo');
         if (proof.requirementsSha256 !== book.requirementsSha256) fail('Revisor nao recebeu esta lista congelada');
         if (!Array.isArray(proof.blockers) || (proof.verdict === 'APROVADA' && proof.blockers.length)) fail('Revisao com impeditivos');
         const aspects = ['requirements', 'communication', 'simplicity', 'organization', 'safety', 'tests', 'commits'];
         if (proof.scores !== undefined && aspects.some(a => !Number.isInteger(proof.scores?.[a]) || proof.scores[a] < 1 || proof.scores[a] > 5)) fail('Revisao exige sete notas inteiras de 1 a 5');
-        const active = proof.consolidateSurfaces ? (book.surfaceReviews || []).filter(s =>
-          s.verdict === 'APROVADA' && s.requestSha256 === book.requestSha256 && s.requirementsSha256 === book.requirementsSha256
-          && s.files.every(f => s.snapshot?.[f] === current[f])) : [];
+        const approved = (book.surfaceReviews || []).filter(s => s.partId && s.verdict === 'APROVADA'
+          && s.requestSha256 === book.requestSha256 && s.requirementsSha256 === book.requirementsSha256
+          && s.files.every(f => s.snapshot?.[f] === current[f]));
         const checkedRequirements = proof.consolidateSurfaces
-          ? [...new Set([...(proof.checkedRequirements || []), ...active.flatMap(s => s.checkedRequirements)])]
+          ? [...new Set([...(proof.checkedRequirements || []), ...approved.flatMap(s => s.checkedRequirements)])]
           : proof.checkedRequirements;
-        const entry = { ...proof, checkedRequirements, date: now(), evidence: path.resolve(options.evidence), evidenceSha256: digest(fs.readFileSync(options.evidence)) };
+        const entry = { ...proof, checkedRequirements, parts: linking.parts, connections: linking.connections,
+          date: new Date().toISOString(), evidence: evidence.path, evidenceSha256: evidence.sha256 };
+        // `startedAt`/`finishedAt` vem conferidos pelo `connectionProof`; o guarda evita sobrescrever
+        // os campos da propria prova com `undefined` num caminho que nao os devolva.
+        if (linking.startedAt) entry.startedAt = linking.startedAt;
+        if (linking.finishedAt) entry.finishedAt = linking.finishedAt;
         book.reviewHistory ||= []; book.reviewHistory.push(entry);
         book.review = proof.verdict === 'APROVADA' ? entry : null;
         break;
       }
-      default: fail('Use init/show/freeze/consolidate/add-request/authorize/decide/supersede/block/deliver/scope/next/table/review-surface/review/post-commit/justify/size-exception');
+      default: fail('Use init/show/freeze/consolidate/add-request/authorize/decide/supersede/block/deliver/scope/next/table/parts/review-plan/part-dispatch/part-release/part-session/review-surface/review/post-commit/justify/size-exception');
     }
   });
 }
 cli(() => {
-  const options = args(), result = run(options);
-  console.log(typeof result === 'string' ? result : JSON.stringify(options._[0] === 'show'
-    ? result : { id: result.id, revision: result.revision, next: result.next }, null, 2));
+  const options = args(), result = run(options), verb = options._[0];
+  if (typeof result === 'string') { console.log(result); return; }
+  // `show` e `review-plan` devolvem o proprio estado; os verbos de escrita devolvem so o resumo,
+  // para o estado derivado (fila de despacho) nunca ser confundido com o livro gravado.
+  console.log(JSON.stringify(['show', 'review-plan'].includes(verb) ? result
+    : { id: result.id, revision: result.revision, next: result.next }, null, 2));
 });

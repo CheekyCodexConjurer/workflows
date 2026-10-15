@@ -6,7 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { fixture, init, call, ok, refused, read, write, scripts } from './wf-helpers.mjs';
+import { fixture, init, call, ok, refused, read, write, scripts, parts } from './wf-helpers.mjs';
 import { snapshot } from '../.agents/skills/workflows/scripts/state.mjs';
 import { attachFailureLearning, exitFailure, mayRecordFailures, projectKey, readStore, recordFailure, removeLesson, sanitize, storeFile, validateLesson } from '../.agents/skills/workflows/scripts/wf-failures.mjs';
 
@@ -610,25 +610,42 @@ test('revisao objetiva sem notas numéricas e revisao de superficie paralela', (
   init(f);
   const bookBefore = read(f.file);
   const currentSnap = snapshot(bookBefore);
+  const requirement = bookBefore.deliveries[0].id;
+  // A revisao de superficie agora e POR PARTE: o principal declara a parte e o revisor entrega a
+  // prova daquela parte, com identidade, inicio, fim e a versao dos arquivos revisados.
+  const part = { id: 'PARTE-1', files: [...bookBefore.scope], requirements: [requirement] };
+  parts(f, [part]);
   const surfaceEvidenceFile = path.join(f.scratch, 'surface-evidence.json');
   write(surfaceEvidenceFile, {
-    reviewer: 'outro-agente-revisor', verdict: 'APROVADA', surfaceId: 'surface-docs',
+    reviewer: 'outro-agente-revisor', verdict: 'APROVADA', partId: 'PARTE-1',
     requestSha256: bookBefore.requestSha256, requirementsSha256: bookBefore.requirementsSha256,
-    files: ['work.txt'], checkedRequirements: ['REQ-1'], blockers: [], snapshot: currentSnap
+    files: [...part.files], checkedRequirements: [requirement], blockers: [], snapshot: currentSnap,
+    startedAt: '2026-10-15T10:00:00.000Z', finishedAt: '2026-10-15T10:05:00.000Z'
   });
-  ok(call('ledger', 'review-surface', '--file', f.file, '--evidence', surfaceEvidenceFile));
-  assert.equal(read(f.file).surfaceReviews?.[0]?.surfaceId, 'surface-docs');
+  ok(call('ledger', 'review-surface', '--file', f.file, '--part', 'PARTE-1', '--evidence', surfaceEvidenceFile));
+  const recorded = read(f.file).surfaceReviews?.[0];
+  assert.equal(recorded?.partId, 'PARTE-1');
+  assert.deepEqual([recorded?.reviewer, recorded?.startedAt, recorded?.finishedAt],
+    ['outro-agente-revisor', '2026-10-15T10:00:00.000Z', '2026-10-15T10:05:00.000Z']);
 
+  // A final consolida as partes. `connections` e exigido quando ha mais de uma parte independente
+  // (as ligacoes entre elas); com uma parte unica esse registro nao se aplica.
   const finalEvidenceFile = path.join(f.scratch, 'final-evidence.json');
-  write(finalEvidenceFile, {
+  const final = {
     reviewer: 'revisor-consolidado', verdict: 'APROVADA',
     requestSha256: bookBefore.requestSha256, requirementsSha256: bookBefore.requirementsSha256,
-    checkedRequirements: [], consolidateSurfaces: true, blockers: [], snapshot: currentSnap
-  });
+    checkedRequirements: [], consolidateSurfaces: true, blockers: [], snapshot: currentSnap,
+    startedAt: '2026-10-15T11:00:00.000Z', finishedAt: '2026-10-15T11:05:00.000Z'
+  };
+  write(finalEvidenceFile, final);
   ok(call('ledger', 'review', '--file', f.file, '--evidence', finalEvidenceFile));
   const bookFinal = read(f.file);
   assert.equal(bookFinal.review.verdict, 'APROVADA');
-  assert.deepEqual(bookFinal.review.checkedRequirements, ['REQ-1']);
+  assert.deepEqual(bookFinal.review.checkedRequirements, [requirement]);
+  assert.deepEqual(bookFinal.review.parts, ['PARTE-1']);
+  // O registro por parte guarda a identidade e o periodo do revisor, nao so o veredito.
+  assert.deepEqual(bookFinal.surfaceReviews.map(s => [s.partId, s.reviewer, s.verdict]),
+    [['PARTE-1', 'outro-agente-revisor', 'APROVADA']]);
 });
 
 test('dsh-plugin P1: codegraph so passa literal; encadeado cai no guard de comandos', () => {
