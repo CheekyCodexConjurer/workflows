@@ -97,7 +97,8 @@ $workflows mode=RESEARCH     只读调研（调研本身就是交付）
 指导结构探索（符号、调用路径、影响）以及
 索引准备（`init`、`index`、`sync`），在所有模式中均获授权。
 这里不重新实现 CodeGraph 的任何功能。若要将它作为 MCP 暴露，
-请使用 harness 的官方机制。
+请使用 harness 的官方机制；在 DSH 中服务器可能没有默认项目，
+此时查询要显式传入工作区的 `projectPath`。
 
 ## Prompt Pad (AutoHotkey)
 
