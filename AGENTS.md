@@ -31,8 +31,9 @@
   绝不推送：`.agents/skills/workflows/references/verification.md`。
 - 在执行或调查的模式（`DELIVER`、`DEBUG`、`RESEARCH`）中使用
   原生任务列表，绝不在 `PLANNING` 中使用，并关闭已完成条目。
-- 回复简短、直接并使用用户的语言，结果先行，不加
-  标准化状态，也不加用户未要求的技术细节：
+- 回复第一句就回答被问到的内容，用能传达必要信息的最短
+  篇幅，语气平静自然，不加标准化状态，也不加用户未要求的
+  技术细节；所有模式与子代理一致：
   `.agents/skills/workflows/references/communication.md`。
 - 触及文件的大小遵循 300/450/600 策略（或项目限制），
   对话中说明理由并在审查中核实的结构性例外除外：

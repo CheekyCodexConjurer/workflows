@@ -24,7 +24,7 @@ hooks、服务器、项目配置，也不需要 `wf-*` 命令。
     │       ├── modes.md          各模式的权限与操作
     │       ├── delegation.md     工作线、角色与原生等待
     │       ├── verification.md   证据、审查、大小与提交
-    │       ├── communication.md  与用户的沟通、交付核对、
+    │       ├── communication.md  沟通与文风、交付核对、
     │       │                     任务列表与恢复
     │       └── research.md       按需研究、来源边界与 RESEARCH
     ├── codegraph/SKILL.md        结构探索 CodeGraph-first
