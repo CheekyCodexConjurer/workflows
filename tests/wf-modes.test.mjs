@@ -799,6 +799,52 @@ test('A19: proof.md fixa a prova por impacto, o reuso proporcional e a cobertura
   }
 });
 
+// A20: a Regra 6 do SKILL.md estava CORROMPIDA desde 69451da -- "sem teto numerico arbitrario."
+// terminava a frase e um fragmento orfao ("sem atrasar frente paralela e sem sacrificar
+// paralelismo util.") recomecava sem sujeito, repetindo a instrucao. Os pinos existentes so
+// exigiam as FRASES soltas (A7/A10), entao passavam VERDE sobre o texto quebrado: a suite media
+// presenca, nao coesao. Este caso exige a leitura continua: o teto, o despacho sem atraso e a
+// preservacao do paralelismo tem de estar na MESMA frase, sem paragrafo orfao no meio.
+test('A20: a Regra 6 e uma frase continua, sem o fragmento orfao que a corrompia', () => {
+  const skill = text('.agents/skills/workflows/SKILL.md');
+  const regra6 = skill.split(/\r?\n/).filter(l => !/^\s*$/.test(l))
+    .join(' ').match(/6\.\s+\*\*Velocidade com paralelismo[\s\S]*?\(\s*`?delegation\.md`?\s*\)\./);
+  assert.ok(regra6, 'SKILL.md precisa manter a Regra 6 delimitada (regra 6 ate delegation.md)');
+  const corpo = regra6[0].replace(/\s+/g, ' ');
+
+  // As tres grandezas continuam presentes...
+  assert.match(corpo, /sem teto numerico arbitrario/i, 'a Regra 6 declara o teto nao arbitrario');
+  assert.match(corpo, /sem atrasar frente paralela/i, 'a Regra 6 preserva o despacho sem atraso');
+  assert.match(corpo, /sem sacrificar paralelismo util/i, 'a Regra 6 preserva o paralelismo util');
+
+  // ...e agora LIGADAS: nada de ponto final antes do "sem atrasar" que reiniciava a instrucao.
+  assert.doesNotMatch(corpo, /arbitrario\.\s+sem atrasar/i,
+    'controle negativo: o fragmento orfao ("arbitrario." + "sem atrasar") nao pode voltar');
+  assert.match(corpo, /sem teto numerico arbitrario e sem atrasar frente paralela/i,
+    'a coesao exige "arbitrario e sem atrasar" na mesma frase (a corrupcao quebrava aqui)');
+
+  // Controle de vacuidade: reinserir o ponto final derruba a ancora de coesao acima.
+  const quebrado = corpo.replace('sem teto numerico arbitrario e sem atrasar',
+    'sem teto numerico arbitrario. sem atrasar');
+  assert.ok(!/sem teto numerico arbitrario e sem atrasar/i.test(quebrado),
+    'controle negativo: reintroduzir a quebra tem de derrubar a ancora de coesao');
+});
+
+// A21: a secao "Metricas de fechamento" pedia registrar tempo/rodadas no livro como se fosse
+// obrigacao de fechamento, mas NENHUM gate le essas decisoes (verificado em wf-gate.mjs). Regra
+// sem consumidor e cerimonia: o texto passa a declarar que e observabilidade, nao gate. O pino
+// exige a declaracao explicita e proibe a volta da redacao que a apresentava como obrigacao.
+test('A21: as metricas de fechamento sao observabilidade, nao um gate', () => {
+  const proof = text('.agents/skills/workflows/references/proof.md');
+  assert.match(proof, /Metricas de fechamento/i, 'proof.md mantem a secao de metricas');
+  assert.match(proof, /nao um gate/i, 'a secao declara explicitamente que nao e gate');
+  assert.match(proof, /nenhum gate le\s+essas decisoes/i, 'a secao diz que nenhum gate le as decisoes');
+  assert.match(proof, /quando o relatorio for pedido/i, 'o registro e condicionado ao relatorio pedido');
+  // Controle negativo: a redacao antiga (obrigacao de registro) nao pode voltar.
+  assert.doesNotMatch(proof, /Registre ali \*\*tempo total\*\*/i,
+    'controle negativo: a obrigacao de registrar metricas como gate nao pode voltar');
+});
+
 // ---------------------------------------------------------------- layer B: real scripts
 const forgedBook = (f, mode) => {
   const original = fs.readFileSync(f.request, 'utf8');

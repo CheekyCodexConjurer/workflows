@@ -19,6 +19,11 @@ import { args, cli, fail, need, readJson } from './state.mjs';
 
 // Candidatos na ordem de preferencia decidida pelo dono da tarefa.
 //
+// DECISAO (2026-10-16): o MODELO PRINCIPAL DA CONVERSA e o padrao -- DeepSeek V4.1 Flash com
+// esforco max. O Anti-Gravity (`agy`) entra como FALLBACK, nesta ordem: Gemini 4 Argon High e
+// depois Sonnet 5.5 High. Antes desta data a lista comecava pelo `agy`; a inversao preserva a
+// capacidade (nenhum candidato foi removido) e muda apenas qual deles e tentado primeiro.
+//
 // `provider`/`model` CONFIRMADOS no catalogo do host instalado (2026-10-15): o provider do
 // Anti-Gravity chama-se `agy`, e os identificadores reais sao `gemini-4-argon-high` e
 // `claude-sonnet-5-5-high` — o sufixo `-high` faz parte do ID, nao e parametro de esforco (o
@@ -26,25 +31,25 @@ import { args, cli, fail, need, readJson } from './state.mjs';
 // separado). Trocar de host e trocar ESTE ponto; o resto do modulo e derivado dele.
 export const defaultPreference = Object.freeze([
   Object.freeze({
+    id: 'host-default',
+    provider: null,
+    model: null,
+    reasoningEffort: null,
+    note: 'Modelo principal da conversa (DeepSeek V4.1 Flash Max); provider/model nulos significam usar o padrao do host. PRIMEIRA preferencia desde 2026-10-16.'
+  }),
+  Object.freeze({
     id: 'argon-high',
     provider: 'agy',
     model: 'gemini-4-argon-high',
     reasoningEffort: 'high',
-    note: 'Primeira preferencia: Gemini 4 Argon High pelo Anti-Gravity.'
+    note: 'Fallback 1: Gemini 4 Argon High pelo Anti-Gravity.'
   }),
   Object.freeze({
     id: 'sonnet-high',
     provider: 'agy',
     model: 'claude-sonnet-5-5-high',
     reasoningEffort: 'high',
-    note: 'Segunda preferencia: Sonnet 5.5 High pelo Anti-Gravity.'
-  }),
-  Object.freeze({
-    id: 'host-default',
-    provider: null,
-    model: null,
-    reasoningEffort: null,
-    note: 'Modelo principal da conversa; provider/model nulos significam usar o padrao do host. Ultimo recurso.'
+    note: 'Fallback 2: Sonnet 5.5 High pelo Anti-Gravity.'
   })
 ]);
 

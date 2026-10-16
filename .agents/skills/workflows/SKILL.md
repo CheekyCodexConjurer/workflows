@@ -57,11 +57,11 @@ Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
    chave supera a decisao anterior, e provas validas se reusam enquanto os
    caminhos observados (`observedPaths`) nao mudarem; nao repita investigacao.
 6. **Velocidade com paralelismo util na tarefa inteira.** Fora
-   `BRAIN`/`ALINHAMENTO`, sem teto numerico arbitrario.
-   sem atrasar frente paralela e sem sacrificar paralelismo util.
-   Reaproveite frente continuavel concluida com contexto e permissao adequados;
-   frente nao amplia permissao, dois escritores nunca na mesma area, revisor
-   somente-leitura e nenhum agente cria links para o repo (`delegation.md`).
+   `BRAIN`/`ALINHAMENTO`, sem teto numerico arbitrario e sem atrasar frente paralela
+   e sem sacrificar paralelismo util. Reaproveite frente continuavel concluida
+   com contexto e permissao adequados; frente nao amplia permissao, dois
+   escritores nunca na mesma area, revisor somente-leitura e nenhum agente cria
+   links para o repo (`delegation.md`).
 7. **Execucao com prazo e protecao.** Use `wf-watch` (prazo obrigatorio e fim da
    arvore); duas falhas identicas exigem nova informacao/abordagem. `wf-guard`
    recusa remocao fora do scratch e links para o repo; analise textual, nao
@@ -89,9 +89,9 @@ Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
 | Fase | O que exige |
 |---|---|
 | Preparar | antes de implementar: resultado esperado, area afetada, riscos decisivos e verificacao suficiente; o estrategista entra apos leitura inicial curta, recebe pedido, contexto e limites, e devolve modulos afetados, rota mais direta, frentes independentes, riscos e provas; use o plano dele e ajuste o necessario, sem outro planejamento completo nem auditoria ampla; depois execute pelo livro, paralelizando onde permitido, sem ampliar escopo |
-| Achar a causa | apos um achado, corrija a causa e confira variantes com a mesma logica; a conferencia e proporcional ao risco e ao alcance, nao uma auditoria do repo a cada edicao |
-| Provar, revisar e fechar | selecao por impacto e a suite completa nao e obrigatoria: cobertura especifica suficiente basta, e a execucao integral so vem de pedido explicito; reuso valido enquanto `observedPaths` nao mudarem; recusa dos casos incorretos e preservacao dos corretos; separe superficies, inicie revisores somente-leitura ao estabilizar (`review-surface`) e consolide em `review`; `wf-gate` antes do commit local, e sem gate satisfeito nao ha sucesso |
-| Reavaliar | se a mesma familia de falhas reaparecer, reconsidere com o estrategista, sem limite de revisoes e sem aprovar algo defeituoso |
+| Achar a causa | apos um achado, corrija a causa e confira variantes com a mesma logica; a conferencia e proporcional ao risco e ao alcance, nao uma auditoria do repo a cada edicao; investigue por rodadas com orcamento: duas buscas seguidas sem informacao nova encerram a rodada, e a terceira exige motivo declarado |
+| Provar, revisar e fechar | selecao por impacto e a suite completa nao e obrigatoria: cobertura especifica suficiente basta, e a execucao integral so vem de pedido explicito; reuso valido enquanto `observedPaths` nao mudarem; recusa dos casos incorretos e preservacao dos corretos; separe superficies, inicie revisores somente-leitura ao estabilizar (`review-surface`) e consolide em `review`; `wf-gate` antes do commit local, e sem gate satisfeito nao ha sucesso; a verificacao que vale e a que rodou depois da ultima edicao |
+| Reavaliar | se a mesma familia de falhas reaparecer, reconsidere com o estrategista, sem limite de revisoes e sem aprovar algo defeituoso; o limite e por defeito: depois de tres ciclos de reparo sem convergir, pare e reporte o impedimento concreto em vez de tentar o quarto |
 
 O estrategista nao escreve produto nem faz planejamento completo, e volta quando
 uma descoberta relevante invalidar a abordagem. Lista nativa de tarefas do host:

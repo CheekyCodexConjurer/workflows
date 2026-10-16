@@ -14,6 +14,8 @@ Continue do pendente, sem pedir novamente autorizacao que ja consta.
 Cada bloqueio precisa de ID faltante conhecido; item autorizado/concluido
 nao pode bloquear. Falha de ferramenta nao cancela obrigacao.
 
+O `next` precisa ser acionavel sozinho depois de compactacao: cite o **arquivo:linha** ou o **comando** concreto, nunca so "continuar a etapa" -- medido nos livros deste repositorio: 22 de 22 tinham `next` vago, e nenhum sobrevive a perda de contexto. Ordem de autoridade quando as fontes divergirem: **pedido explicito do usuario** > **pedido congelado do livro** > **testes** > **comportamento atual do codigo**.
+
 ## Formato e comandos
 
 Sem dependencias alem de Node existente; mesmos `.mjs` em PowerShell e bash.

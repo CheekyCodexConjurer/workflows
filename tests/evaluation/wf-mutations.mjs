@@ -28,6 +28,17 @@ const mutations = [
   // refusal is the live guard on this path and must fail loudly when weakened.
   ['hooks', 'wf-hook.mjs', "if (role === 'reviewer') fail('Revisor somente-leitura: ferramenta de execucao/escrita recusada');", "if (false) fail('Revisor somente-leitura: ferramenta de execucao/escrita recusada');"],
   ['project', 'requirements.mjs', 'return blocks.map', 'return blocks.slice(0, 1).map'],
+  // A taskDiff em lote e coberta por EQUIVALENCIA, nao por comportamento observavel: a prova e o
+  // caso `taskDiff em lote e byte a byte identica a versao arquivo-a-arquivo` de wf-watch.test.mjs,
+  // que reconstroi a referencia per-file e exige igualdade exata. Cada agulha abaixo quebra uma
+  // garantia DIFERENTE e tem de matar aquele caso (verificado uma a uma; o BATCH nao entra aqui
+  // porque ele nao muda a saida, so o numero de processos):
+  //   - rastreado tratado como nao rastreado: o diff perde os arquivos versionados;
+  //   - ordenacao em UTF-16 em vez de bytes: inverte nomes fora do BMP;
+  //   - binario nao ignorado: adiciona patch textual que o per-file descartava.
+  ['watch', 'changes.mjs', 'if (tracked.has(relative)) {', 'if (false) {', 'taskDiff'],
+  ['watch', 'changes.mjs', 'sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))', 'sort()', 'taskDiff'],
+  ['watch', 'changes.mjs', 'if (bytes.includes(0)) continue;', 'if (false) continue;', 'taskDiff'],
   ['gate', 'project-config.mjs', 'maxFileLines: max,', 'maxFileLines: null,'],
   // O digest da suite tem de DEPENDER da definicao dela: com um valor constante, mudar a propria
   // suite deixaria de invalidar a prova dela (e `suiteSha256` viraria decoracao). A suite de selecao

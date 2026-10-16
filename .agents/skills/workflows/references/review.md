@@ -149,3 +149,5 @@ APROVADA exige verificacoes necessarias concluidas e zero P0-P2 comprovados.
 Em entregas materiais, o host pode escolher modelo mais forte que o executor
 para aprovacao final (`host-option`, respeitando instrucoes do usuario). Commit
 so do aprovado (`commit.md`); sem novo audit automatico no fechamento.
+
+**O encerramento e conquistado, nao sentido:** pare quando uma varredura sobre a superficie entregue nao encontrar nada P0-P2 **novo**; achado novo reinicia a varredura da parte afetada. Nao estenda a busca para parecer minucioso nem a corte para parecer rapido -- as duas coisas sao achado.

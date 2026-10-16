@@ -125,21 +125,16 @@ revisao nem gate.
 
 ## Estrategista e revisores: ordem de modelos
 
-O estrategista **e os revisores** usam a mesma ordem de preferencia:
+O estrategista **e os revisores** usam a mesma ordem de preferencia, com o **modelo principal da conversa como padrao** (decisao de 2026-10-16) e o Anti-Gravity como fallback:
 
-1. **Gemini 4 Argon High**, pelo Anti-Gravity: provider `agy`, modelo
+1. **o modelo principal da conversa** (DeepSeek V4.1 Flash com esforco max):
+   provider/model nulos, o padrao do host -- e o **primeiro** da lista;
+2. **Gemini 4 Argon High**, pelo Anti-Gravity: provider `agy`, modelo
    `gemini-4-argon-high`;
-2. **Sonnet 5.5 High**, pelo Anti-Gravity: provider `agy`, modelo
-   `claude-sonnet-5-5-high`;
-3. **o modelo principal da conversa**: provider/model nulos (padrao do host),
-   quando os dois anteriores nao estiverem disponiveis.
+3. **Sonnet 5.5 High**, pelo Anti-Gravity: provider `agy`, modelo
+   `claude-sonnet-5-5-high`.
 
-O sufixo `-high` **faz parte do identificador** do modelo; o esforco `high`
-existe separado (`reasoningEffort`/`thinkingLevel`) e o modulo o declara ao lado
-do id. Esses identificadores vivem num **unico ponto do codigo** --
-`defaultPreference` em `scripts/wf-strategist.mjs` --, do qual a ordem, o
-fallback e o fim das tentativas sao derivados: **trocar de host e trocar aquele
-ponto**, nunca espalhar ids pelo texto ou pelos prompts.
+O sufixo `-high` **faz parte do identificador** do modelo; o esforco `high` existe separado (`reasoningEffort`/`thinkingLevel`) e o modulo o declara ao lado do id. Esses identificadores vivem num **unico ponto do codigo** -- `defaultPreference` em `scripts/wf-strategist.mjs` --, do qual a ordem, o fallback e o fim das tentativas sao derivados: **trocar de host e trocar aquele ponto**, nunca espalhar ids pelo texto ou pelos prompts. Inverter a ordem nao remove candidato nenhum: a capacidade de cair no Anti-Gravity continua e o motivo de cada fallback e sempre registrado (`chooseModel`/`nextCandidate`).
 
 ### Disponibilidade, cota e fallback
 
@@ -161,7 +156,7 @@ ponto**, nunca espalhar ids pelo texto ou pelos prompts.
   implementacao. **Uma execucao de uso unico nao comprova reutilizacao**.
 - **Nao reinicie o aplicativo nem interrompa chats** para ativar mudanca de
   modelo/plugin, e **nao crie roteador externo** para contornar limitacao do
-  host: a mecanica do DSH fica em `hooks.md`, sem repetir aqui.
+  host: a mecanica do DSH fica em `hooks.md`.
 
 ### Selecao nativa e alternativa honesta
 

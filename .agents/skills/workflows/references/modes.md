@@ -30,6 +30,7 @@ No DSH, reconstrua a lista no comeco de cada novo turno da tarefa, porque a list
   `.gitignore` ou fazer `git rm -r --cached .codegraph` exige autorizacao
   literal ou vai para um modo executor; nunca apague arquivos locais,
   commite, toque configuracao alheia ou instale dependencia por isso.
+  Sem CodeGraph (ele nao indexa `.ps1`, `.ahk` nem `.md`), leia a **menor parte que responde**: busque a funcao, o trecho ou o hunk exato em vez de abrir o arquivo inteiro para responder uma pergunta de uma linha.
 - Diagnostico em ambiente descartavel: BUG.INV (e os demais no-write) podem
   rodar testes/checagens ali, sem tocar produto, Git, dados reais ou estado
   persistente. Sem links para pastas do repo.

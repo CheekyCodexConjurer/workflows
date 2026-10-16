@@ -1,6 +1,47 @@
 # Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 2.0.3 · **Data:** 2026-10-16 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 2.1.0 · **Data:** 2026-10-16 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+
+## v2.1.0 — otimizacao profunda medida (2026-10-16)
+
+Rodada de otimizacao com quatro variantes isoladas (A original / B simplificacao / C julgamento e
+economia de contexto / D = B+C), medidas por testes deterministico, bateria comportamental de 10
+cenarios com N=3 e uma tarefa real de programacao ponta a ponta com N=3, sempre com telemetria das
+sessoes do host. Resultados completos em `.local/workflows/scratch/optimizacao/` (BASELINE,
+RESULTADOS, RESULTADOS-E2E, ENTREGA).
+
+**Mantido no contrato (variante D):**
+
+- `changes.mjs`: `taskDiff` em lote por corrida de caminhos rastreados. Medido contra o arquivo
+  ORIGINAL extraido de `git HEAD`: 43 arquivos 3330 -> 288 ms (11.6x) e 81 arquivos 5675 -> 304 ms
+  (18.7x), **bytes identicos** e paridade comportamental 6/6 (incluindo a recusa de escape "Fora da
+  tarefa"); pino novo `taskDiff em lote e byte a byte identica a versao arquivo-a-arquivo` em
+  `tests/wf-watch.test.mjs`. Revisao do proprio diff pegou uma regressao real: a primeira versao em
+  lote deixou de chamar `scopePath` para caminhos rastreados e perdia a validacao de escape; a
+  chamada foi restaurada para todo caminho do escopo antes de ir ao git.
+- `SKILL.md`: Regra 6 reescrita como frase continua (o fragmento orfao "sem teto numerico
+  arbitrario." + "sem atrasar frente paralela..." foi eliminado); pino `A20` com **RED real**
+  provado contra `git show HEAD:.agents/skills/workflows/SKILL.md`.
+- `proof.md`: a secao de metricas de fechamento passa a declarar que e **observabilidade, nao gate**
+  (nenhum gate lia essas decisoes); pino `A21`, tambem com RED real.
+- Julgamento/economia: orcamento de rodadas de investigacao e limite de 3 ciclos de reparo por
+  defeito no `SKILL.md`; `next` acionavel e ordem de autoridade das fontes no `ledger.md` (medido:
+  22 de 22 livros do repositorio tinham `next` vago); menor leitura que responde no `modes.md`
+  (CodeGraph nao indexa `.ps1`/`.ahk`/`.md`); encerramento conquistado por varredura no `review.md`;
+  frescura pos-edicao declarada no `proof.md`.
+- Ordem de modelos invertida: o **modelo principal da conversa (DeepSeek V4.1 Flash Max) e o
+  padrao** e o Anti-Gravity (Gemini 4 Argon High -> Sonnet 5.5 High) e fallback; nenhum candidato
+  removido. `E1`-`E10` de `tests/wf-strategist.test.mjs` e `delegation.md` atualizados juntos.
+
+**Container de texto:** o contrato fecha em 1311 linhas (o mesmo teto do `contract.tests.ps1`),
+com 116 no nucleo, porque as adicoes foram compensadas por enxugamento real.
+
+**Limite honesto desta rodada:** a bateria de decisao (10 cenarios, N=3) **nao discriminou** as
+variantes -- 11 de 12 metricas deram zero nas quatro, e o unico valor nao-zero (`communicationDrift`
+em S8) e causado pelo proprio cenario, que pede citar `WF_RETRY_E2`, casando o regex do scorer. A
+vantagem de C vem da tarefa real de programacao (N=3): entrada -22%, saida -34% e tempo -25%, com
+separacao completa e p=0.05 exato -- **passos e chamadas de ferramenta NAO separaram**.
+
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`, `ledger.md`, `research.md`; disciplinas `.agents/skills/evidence-first/SKILL.md` e `.agents/skills/codegraph/SKILL.md`.
 - **Escopo:** os nove modos e suas fronteiras (registro do objetivo e checklist — abertura no início, retomada no pendente, compactação, recusa de progresso inventado, conferência de pendências antes de encerrar, limitação por repetição sem progresso em vez de teto fixo de continuações, conferência das obrigações antes de aceitar a conclusão, objetivo novo começando pelos dados declarados sem herdar o anterior, falha de salvamento comunicada em vez de resposta normal, obrigação que não some por item cancelado, objetivos simultâneos e histórico —, persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada, objetivo de velocidade com paralelismo por padrão fora do BRAIN e precedência sobre restrição de delegação sem motivo concreto, revisão integrada distribuída — partes estáveis revisadas durante o desenvolvimento com vários revisores independentes em paralelo, aprovação final reutilizando as revisões válidas, sem revisão por micro-alteração nem cascatas — e consolidação automática dos disparos do hook pós-commit).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.

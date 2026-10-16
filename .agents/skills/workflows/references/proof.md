@@ -23,6 +23,7 @@ fica reservada ao **pedido explicito do usuario** ou a uma mudanca de alcance am
 Uma prova valida se **reusa** enquanto o **comando** da suite, a **definicao relevante** dela e os **arquivos que ela cobre** nao mudarem.
 Edicao em outra suite ou em arquivo **sem relacao** com a cobertura dela **nao** a invalida;
 mudar o comando, a configuracao relevante ou algum arquivo coberto invalida somente aquela prova.
+**A verificacao que conta e a que rodou depois da ultima edicao:** o que foi conferido antes da mudanca esta vencido por ela, independentemente de ter passado.
 A frescura e conferida **por suite**: `wf-watch` grava no registro o hash da definicao da suite
 executada (`suiteSha256`) ao lado do hash global (`configSha256`), e `wf-gate` compara o da suite.
 Registro anterior a esse campo nao vira aprovacao silenciosa: sem ele, vale a comparacao **global**,
@@ -78,9 +79,4 @@ corretos: **nao aprovar prova reprovada so porque o registro do livro foi mudado
 **nao recusar prova valida porque o registro normalizou caminhos, duplicatas ou
 datas de forma diferente**.
 
-**Metricas de fechamento**, nos mecanismos existentes e sem plataforma nova: o
-livro guarda execucoes com inicio/fim e `wf-ledger decide --id D --key K --value V
---evidence arquivo`. Registre ali **tempo total**, **execucoes completas e de
-mutacao**, **rodadas de revisao**, **quais rodadas acharam problema novo,
-correcao incompleta ou regressao** e **o que foi reaproveitado** -- o historico de
-provas por rodada sustenta as contagens.
+**Metricas de fechamento**, nos mecanismos existentes e sem plataforma nova: o livro ja guarda execucoes com inicio/fim, e `wf-ledger decide --id D --key K --value V --evidence arquivo` registra **tempo total**, **execucoes completas e de mutacao**, **rodadas de revisao**, **quais rodadas acharam problema novo, correcao incompleta ou regressao** e **o que foi reaproveitado**. Isto e **observabilidade para o relatorio, nao um gate**: nenhum gate le essas decisoes, entao o registro e devido quando o relatorio for pedido -- nao como cerimonia obrigatoria em toda entrega.
