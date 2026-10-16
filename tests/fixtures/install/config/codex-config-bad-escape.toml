@@ -1,9 +1,0 @@
-# personal header
-model = "gpt-personal"
-
-[notes]
-broken = "bad \q escape"
-
-doc = """
-bad \q multiline
-"""

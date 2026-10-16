@@ -82,8 +82,9 @@ when possible. Never block the workflow because CodeGraph failed.
   artifacts specifically.
 - If `.codegraph/` is already tracked by Git, stop versioning it without
   deleting the local files (`git rm -r --cached .codegraph`, restricted to that
-  path). This untrack and the `.gitignore` entry are the only Git-state steps
-  allowed in no-write modes; nothing else is staged or committed by it.
+  path). That untrack and the `.gitignore` entry change versioned configuration:
+  they need explicit authorization or an executor mode, and the local files stay
+  in place.
 - The `.gitignore` change and the untrack can enter the next authorized commit
   normally.
 

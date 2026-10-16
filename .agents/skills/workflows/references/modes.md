@@ -1,143 +1,120 @@
 # Operacao dos modos
 
-A tabela de SKILL.md e o contrato. Estrategia, fase ou subagente nao amplia
-permissao. Modo explicito persiste durante esclarecimentos/retomadas; depois
-do fechamento, pedido sem modo retorna a ALINHAMENTO. Nunca troque sozinho.
+A tabela de `SKILL.md` e o contrato. Estrategia, fase ou subagente nao amplia
+permissao. Modo explicito persiste durante esclarecimentos e retomadas; depois do
+fechamento, pedido sem modo volta a `ALINHAMENTO`. Nunca troque de modo sozinho.
 Investigar ou revisar nao autoriza implementar: em modo somente-leitura o
-trabalho para no diagnostico e na evidencia, sem converter achado em reparo.
-A conferencia de causa e variantes proximas e proporcional ao risco e ao
-alcance da alteracao, nao uma auditoria do repositorio a cada edicao.
-
-## Lista nativa de tarefas do host
-
-Use a lista nativa de tarefas do host nos modos indicados abaixo para mostrar
-**andamento**; o livro continua sendo a fonte das exigencias, autorizacoes e
-provas, e atualizar a lista **nao concede permissao** para alterar produto, dados
-ou Git (modo somente-leitura continua somente-leitura). Nada de deixar tudo
-`pending` ate o fim para marcar tudo `completed` no final: **atualize quando uma
-etapa termina** e quando outra comeca, surge trabalho novo ou um item bloqueia,
-marcando a etapa seguinte como em andamento. Item que terminou nao pode
-continuar `in_progress`: **feche os itens concluidos antes da resposta final**.
-Evite chamada a cada ferramenta sem mudanca de progresso. Cada
-subagente cuida da propria lista quando a ferramenta nativa estiver disponivel.
-No DSH, reconstrua a lista no comeco de cada novo turno da tarefa, porque a lista visivel nao sobrevive ao turno (mecanica medida em `hooks.md`).
-
-## Excecoes estreitas
-
-- CodeGraph-first: consulte estrutura primeiro; sem suporte, leia a fonte.
-  Preparar/manter CodeGraph e autorizado em **todos** os modos, inclusive
-  BRAIN e ALINHAMENTO: init/index/sync e `.codegraph/` ignorado. Mudar
-  `.gitignore` ou fazer `git rm -r --cached .codegraph` exige autorizacao
-  literal ou vai para um modo executor; nunca apague arquivos locais,
-  commite, toque configuracao alheia ou instale dependencia por isso.
-  Sem CodeGraph (ele nao indexa `.ps1`, `.ahk` nem `.md`), leia a **menor parte que responde**: busque a funcao, o trecho ou o hunk exato em vez de abrir o arquivo inteiro para responder uma pergunta de uma linha.
-- Diagnostico em ambiente descartavel: BUG.INV (e os demais no-write) podem
-  rodar testes/checagens ali, sem tocar produto, Git, dados reais ou estado
-  persistente. Sem links para pastas do repo.
+trabalho para no diagnostico e na evidencia. A investigacao e proporcional ao
+problema, por rodadas com orcamento: duas buscas seguidas sem informacao nova
+encerram a rodada e a terceira exige motivo declarado; sem ganho de informacao,
+mude a abordagem ou encerre a hipotese. A conferencia de causa e de variantes
+proximas e proporcional ao risco e ao alcance da alteracao, nunca uma
+auditoria do repositorio a cada edicao.
 
 ## Sem modo: ALINHAMENTO
 
-Conversa consultiva. Pode investigar profundamente: ler codigo/arquitetura/
-dependencias/diff/historico, usar CodeGraph, rodar testes e diagnosticos
-inclusive mutantes em ambiente isolado descartavel, inspecionar trabalho de
-outros agentes e validar evidencia. **Nao pode** alterar produto, configuracao
-versionada ou dados reais, fazer staging/commit/push ou Git mutante, instalar
-dependencia arbitraria, reiniciar servico existente sem autorizacao, criar
-livro/checklist/handoff em arquivo, nem converter investigacao em implementacao.
-Nao delega nem usa subagentes, Agent Teams ou PTC (`delegation.md`).
+Conversa consultiva. Pode investigar a fundo: codigo, arquitetura, dependencias,
+diff, historico, CodeGraph, testes e diagnosticos (inclusive mutantes) em ambiente
+isolado descartavel, e conferir o trabalho de outros agentes. **Nao pode** alterar
+produto, configuracao versionada ou dados reais, fazer staging, commit ou push,
+Git mutante, instalar dependencia arbitraria, reiniciar servico existente sem
+autorizacao, abrir lista de etapas, nem converter investigacao em implementacao.
+Nao delega: o principal faz pessoalmente leitura, pesquisa, analise e revisao.
 Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
-
-Nao abra a lista nativa de tarefas do host: o modo e consultivo e nao executa
-etapas.
-
-## Sem subagentes: BRAIN e ALINHAMENTO
-
-Regra dura e exclusiva desses dois modos: o principal faz pessoalmente toda
-leitura, pesquisa, analise e revisao, sem subagente nem delegacao a outro
-modelo sob nenhuma circunstancia (inclusive via `workflow`, Agent Teams ou PTC
-`run_code`). Nenhuma outra regra afrouxa isso. Todos os demais modos paralelizam
-por padrao quando nao ha proibicao explicita do usuario na tarefa atual
-(`delegation.md`): frentes independentes sao despachadas assim que existem, sem
-teto numerico de subagentes, e o principal segue produtivo enquanto elas
-executam, reavaliando a delegacao em cada etapa. Em modo no-write a frente nasce
-somente-leitura (produto, dados reais e Git), e a permissao do filho e sempre a
-do modo da tarefa; em modo executor, dois escritores nunca na mesma area. BRAIN detalhado em `brain.md`.
-
-## RESEARCH.DEEP / REVIEW / BUG.INV
-
-Somente-leitura no produto, com as permissoes de investigacao acima; sem gate
-de revisao de entrega ou commit.
-RESEARCH.DEEP entrega pesquisa, nao implementacao (`research.md`).
-REVIEW identifica o alvo e demonstra achados: local, condicao, impacto e
-evidencia. Diff inclui dependencias afetadas, nao vira auditoria geral.
-BUG.INV entrega causa demonstrada ou hipoteses restantes e proxima observacao.
-Recomende BUG.FIX/DEBUG para correcao; DELIVER para mudanca estrutural;
-AUDIT.FIX somente quando o usuario pediu auditoria com reparos.
-Frentes de investigacao somente-leitura paralelizam por padrao, desde o inicio
-e inclusive durante a revisao. Quem divide a revisao e o agente principal, nunca
-o revisor: em `REVIEW` o principal despacha as frentes somente-leitura, que
-herdam o modo e seguem sem escrever no produto, e abre o revisor de cada parte
-independente assim que ela estabiliza (`delegation.md`, `review.md`).
-
-A lista nativa de tarefas do host deve ser usada para mostrar andamento da
-pesquisa, dos achados e da investigacao, sem substituir o livro.
-
-## DELIVER / BUG.FIX / DEBUG
-
-DELIVER e o unico modo geral de implementacao, incluindo trabalho profundo,
-automatico ou por fases; nao existe modo de planejamento separado.
-Antes de editar, defina resultado, area afetada, abordagem e prova suficientes,
-organizados por dependencias. Confira cedo a incerteza que segura o restante.
-Execute sem nova aprovacao rotineira; pergunte somente decisao do usuario que
-mude materialmente a solucao e que a investigacao nao resolva.
-Reaproveite analise/plano/provas validos; refaca somente pontos que mudaram.
-Nao transforme correcao localizada em auditoria geral.
-
-BUG.FIX parte de defeito identificado ou limitado; confirma o necessario,
-repara e prova a regressao. DEBUG investiga e corrige por hipoteses na mesma
-execucao: gate funcional primeiro, depois gate limpo (integracao, regressoes,
-sem residuos da correcao; nao embelezamento geral). BUG.INV previo nao e exigido.
-Nos tres, entrega material exige prova, revisao independente e commit local.
-Confira o caminho completo assim que houver primeira solucao utilizavel.
-Frentes independentes de escrita (areas exclusivas) e frentes de leitura, prova
-e revisao rodam em paralelo desde o inicio, e a delegacao e reavaliada a cada
-etapa (`delegation.md`).
-
-A lista nativa de tarefas do host deve ser usada para mostrar andamento real das
-entregas, provas e revisoes, sem substituir o livro nem ampliar permissao.
-
-## AUDIT.FIX
-
-Somente explicito; nunca nasce de REVIEW/DELIVER. Sem delimitacao, o repo e
-o universo; respeite escopo delimitado. Mapeie, priorize risco, demonstre cada
-achado antes de corrigir e consolide sintomas da mesma causa. Corrija P0-P2;
-P3/P4 ficam como conselho. Tamanho/cosmetica/baixa cobertura nao sao defeito.
-Valide unidades e integracao; reabra area apenas por mudanca/evidencia nova.
-Sem ganho de informacao, mude abordagem ou encerre a hipotese; nao conte rodadas
-como prova de cobertura. Feche como completo na cobertura declarada, parcial
-ou bloqueado, com pendencias explicitas; nunca prometa ausencia de bugs.
-Sem defeitos confirmados: sem reparos artificiais e sem commit vazio.
-Partes independentes aprovadas podem fechar enquanto outras ficam pendentes.
-
-A lista nativa de tarefas do host deve ser usada para mostrar andamento da
-cobertura por area, sem substituir o livro.
-
-## COMMIT
-
-Somente Git: organizar commits logicos. Com contexto anterior, so a tarefa;
-isolado, todo o worktree, inclusive staged/unstaged/untracked, sem perder nada.
-Nao cria livro, scripts, testes ou metadados. Um unico escritor no index.
-Leitura, diff e analise paralelizam em frentes somente-leitura; o index segue
-com um unico escritor.
-Detalhes, staging existente e mensagens: `commit.md`.
-
-Nao abra a lista nativa de tarefas do host: o modo e git-only e o foco e o index,
-nao etapas de execucao.
 
 ## BRAIN
 
-Consultivo, individual e permanente (`brain.md`). Sem livro, sem implementacao
-ou commit. Outro modo ou "faca" significa orientacao para executor em outro
-chat, nunca substituicao; so cancelamento explicito do proprio BRAIN o encerra.
+Consultivo, individual e permanente. Sem escrita no produto, sem commit e sem
+subagentes ou outro modelo sob nenhuma circunstancia, nem para consulta
+independente. Depois de ativado permanece por respostas, relatorios, retomadas e
+compactacoes; `DELIVER`, `DEBUG`, "corrija" ou "faca" dentro dele sao orientacao
+para um executor em outro chat, nunca substituicao do modo. Somente cancelamento
+inequivoco do proprio BRAIN o encerra, e exemplo ou citacao de comando nao ativa
+modo nem muda o atual. A permanencia e comportamental: se o host perder contexto,
+texto sozinho nao recupera o destino, e nao se inventa memoria, arquivo de sessao,
+roteador ou daemon para "garantir" permanencia.
 
-Nao abra a lista nativa de tarefas do host: o modo e individual e nao executa.
+No BRAIN, parta do resultado desejado e discorde por evidencia, nunca por
+deferencia. Separe o observado, o relatado por um executor, a hipotese e o nao
+provado. Recomendacao que depende do projeto exige ler o codigo, as conexoes e os
+testes relevantes; conceito independente do repositorio nao exige inspecao.
+Relatorio de entrega de outro executor inicia conferencia por iniciativa propria:
+compare com o pedido original e com a revisao entregue, diferencie HEAD, commits e
+mudancas posteriores, e procure omissoes, caminhos de falha e regressoes. "Testes
+passaram" sem provar comportamento naquela revisao nao basta. A checagem
+consultiva nao substitui a prova nem a revisao independente do executor.
+
+## Somente-leitura: RESEARCH.DEEP, REVIEW e BUG.INV
+
+Investigacao profunda em ambiente descartavel, sem revisao de entrega e sem
+commit; a lista nativa de tarefas mostra o andamento da investigacao.
+
+- `RESEARCH.DEEP`: entrega pesquisa com fontes, nao plano nem implementacao
+  (`research.md`).
+- `REVIEW`: identifique o alvo e demonstre cada achado com local, condicao,
+  impacto e evidencia; dependencia afetada entra no diff, auditoria geral nao.
+- `BUG.INV`: entregue a causa demonstrada ou as hipoteses restantes com a proxima
+  observacao, e recomende `BUG.FIX` ou `DEBUG` para corrigir.
+
+Frentes de investigacao somente-leitura paralelizam por padrao, inclusive durante
+a revisao. Quem divide a revisao e o agente principal, nunca o revisor.
+
+## Executores: DELIVER, BUG.FIX, DEBUG e AUDIT.FIX
+
+`DELIVER` e o unico modo geral de implementacao, incluindo trabalho profundo, por
+fases ou automatico; nao existe modo de planejamento separado. Antes de editar,
+defina resultado esperado, area afetada, abordagem e prova suficiente, por ordem de
+dependencia, e resolva cedo a incerteza que segura o resto. Execute sem pedir nova
+aprovacao a cada etapa; pergunte apenas a decisao do usuario que muda materialmente
+a solucao e que a investigacao nao resolve. Reaproveite analise, plano e provas
+validas, refaca somente o que mudou e nao transforme correcao localizada em
+auditoria geral.
+
+- `BUG.FIX`: parte de defeito identificado ou delimitado, confirma o necessario,
+  corrige a causa e prova a regressao.
+- `DEBUG`: investiga e corrige por hipoteses na mesma execucao; prove o
+  comportamento e depois confira integracao e ausencia de residuos da correcao,
+  sem embelezamento geral.
+- `AUDIT.FIX`: somente por invocacao explicita, nunca nasce de `REVIEW` ou
+  `DELIVER`. Sem delimitacao, o repositorio e o universo; mapeie, priorize por
+  risco, demonstre cada achado antes de corrigir e consolide sintomas da mesma
+  causa. Corrija P0-P2 e deixe P3/P4 como conselho. Feche declarando cobertura e
+  pendencias, sem prometer ausencia de bugs e sem commit vazio quando nao ha
+  defeito confirmado.
+
+Nos executores, entrega material termina em prova, revisao independente e commit
+local (`verification.md`).
+
+## COMMIT
+
+Somente Git: organizar commits logicos. Com contexto anterior, apenas a tarefa
+anterior; isolado, todo o worktree, inclusive o staging existente, sem perder
+conteudo. Nao roda scripts nem testes, nao cria metadados, e a unica escrita
+permitida no produto e ajustar o `.gitignore` para itens claramente nao
+versionaveis. Ambiguidade fica pendente. Leitura, diff e mapa de intencoes
+paralelizam; o index tem um unico escritor. Fechamento e mensagens:
+`verification.md`.
+
+## Preparacao do CodeGraph
+
+Preparar e manter o CodeGraph (`init`, `index`, `sync`, `.codegraph/`) vale em
+todos os modos, inclusive `BRAIN` e `ALINHAMENTO`. Mudar o `.gitignore` ou remover
+o indice do rastreamento exige autorizacao ou um modo executor. Testes e
+diagnosticos, inclusive mutantes, somente em ambiente isolado e descartavel, sem
+links para pastas do repositorio e sem tocar produto, Git ou dados reais.
+
+## Lista nativa de tarefas
+
+Use a lista nativa nos modos que executam ou investigam, para mostrar andamento:
+atualize quando uma etapa termina, outra comeca, surge trabalho novo ou um item
+bloqueia, e feche os itens concluidos antes da resposta final. Item que terminou
+nao pode continuar em andamento, e atualizar a lista nao concede permissao
+nenhuma. Nao abra lista em `ALINHAMENTO`, `BRAIN` ou `COMMIT`.
+
+## Limite honesto
+
+Permissao de modo e **contrato de comportamento**: nenhum texto de skill bloqueia
+escrita, terminal ou delegacao. Bloqueio tecnico pertence ao harness (sandbox,
+preset de permissao, filtro de ferramentas por agente). Capacidade ausente
+(subagente, revisor somente-leitura, isolamento) e limite declarado, nunca
+simulado.

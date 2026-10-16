@@ -1,9 +1,0 @@
-[model_providers.deepseek]
-name = "DeepSeek personal"
-
-[mcp_servers.serena]
-command = "serena"
-
-[notes]
-broken = """
-never closed
