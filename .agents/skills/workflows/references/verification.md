@@ -11,9 +11,10 @@ com justificativa.
 
 Uma prova valida se **reusa** enquanto o comando, a definicao relevante e os
 arquivos cobertos nao mudarem; edicao em arquivo sem relacao com a cobertura nao a
-invalida. **A verificacao que conta e a que rodou depois da ultima edicao.**
-Registre exatamente quais testes e quais arquivos foram cobertos e nunca apresente
-teste parcial como suite completa.
+invalida. **A verificacao que conta e a que rodou depois da ultima edicao que
+afeta o que ela cobre**: mudanca no comando ou em arquivo coberto exige rodar de
+novo. Registre exatamente quais testes e quais arquivos foram cobertos e nunca
+apresente teste parcial como suite completa.
 
 RED/GREEN e mutacao valem para a parte alterada, quando fizerem sentido, nunca
 como cerimonia; **falha de infraestrutura, erro de spawn ou timeout nao valem como
@@ -21,14 +22,20 @@ prova de falha do produto**. Asserte resultado, valores, estado e efeitos: conta
 chamadas ou procurar frases nao prova comportamento. Teste necessario ausente ou
 falho continua bloqueando o fechamento.
 
-## Tabela de entrega
+## Conferencia da entrega
 
 | Exigencia | Onde (arquivo/commit) | Verificacao que prova | Estado |
 |---|---|---|---|
 | 1: cada exigencia do pedido, sem omissao | caminho ou revisao | comando/observacao e resultado | atendido / parcial / nao feito / bloqueado |
 
-O revisor compara cada linha com o pedido original, nao apenas com o diff ou com o
-relato; item sem linha ou sem prova e nao feito. Parte parcial fica marcada.
+Executor e revisor conferem cada exigencia do pedido contra a prova; o revisor
+compara cada linha com o pedido original, nao apenas com o diff ou com o relato.
+Item sem linha ou sem prova e nao feito; parte parcial fica marcada.
+
+A conferencia e interna: ela nao aparece automaticamente na resposta ao usuario,
+a apresentacao tecnica fica para pedido explicito e nada disso vira arquivo,
+livro ou registro permanente. O detalhe da comunicacao com o usuario esta em
+`communication.md`.
 
 ## Revisao independente
 
@@ -94,9 +101,9 @@ novo: sem amend, reset, rebase, pull, merge, push ou checkout destrutivo. No mod
 ambiguidade fica pendente.
 
 Mensagem curta: `tipo(escopo): resultado`, com corpo de uma a quatro linhas dizendo
-motivo, comportamento e risco ou reversao quando pertinente. Ao fechar, relate os
-commits locais e as pendencias preservadas; nunca declare a worktree limpa se restou
-trabalho alheio.
+motivo, comportamento e risco ou reversao quando pertinente. Ao fechar, diga que o
+commit local foi feito, sem identificador e salvo pedido explicito, e relate as
+pendencias preservadas; nunca declare a worktree limpa se restou trabalho alheio.
 
 A mudanca mantem coerentes as instrucoes e a documentacao afetadas: `SKILL.md`, as
 referencias e o bloco do `AGENTS.md`. Quando uma regra do pacote muda, as copias

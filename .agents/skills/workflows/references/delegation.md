@@ -55,10 +55,10 @@ mesmo com um agente ocioso, e nao segure frente nova esperando uma ocupada.
 Espera por subagente e **nativa**, nunca por polling: nada de `Start-Sleep` ou
 consultas repetidas para aguardar. Confira antes as respostas que ja chegaram e,
 enquanto houver trabalho independente, continue esse trabalho; restando apenas
-esperar, encerre o turno com status "aguardando" e retome pela notificacao de
-conclusao. Trabalho que devolve identificador de job usa a coleta nativa com espera
-quando apropriado. Isso vale para espera por agentes e nao proibe esperas
-necessarias dentro de testes.
+esperar, retome pela notificacao de conclusao. Havendo algo util a dizer ao
+usuario, a mensagem e natural, sem rotulo fixo. Trabalho que devolve
+identificador de job usa a coleta nativa com espera quando apropriado. Isso vale
+para espera por agentes e nao proibe esperas necessarias dentro de testes.
 
 ## Limite do host, declarado
 

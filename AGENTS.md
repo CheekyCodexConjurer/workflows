@@ -20,8 +20,8 @@
   local; nunca push: `.agents/skills/workflows/references/verification.md`.
 - Use a lista nativa de tarefas nos modos que executam ou investigam, nunca em
   `ALINHAMENTO`, `BRAIN` ou `COMMIT`, e feche os itens concluidos.
-- Responda curto e no idioma do usuario, com a primeira linha de status e um resumo
-  direto do que mudou e do que falta:
+- Responda curto, direto e no idioma do usuario, com o resultado primeiro, sem
+  status padronizado e sem detalhe tecnico que ele nao pediu:
   `.agents/skills/workflows/references/communication.md`.
 - Tamanho do arquivo tocado segue a politica 300/450/600 (ou o limite do projeto),
   com excecao estrutural justificada na conversa e conferida na revisao:

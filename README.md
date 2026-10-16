@@ -24,7 +24,8 @@ servidor, configuração de projeto nem comandos `wf-*` para funcionar.
     │       ├── modes.md          permissões e operação de cada modo
     │       ├── delegation.md     frentes, papéis e espera nativa
     │       ├── verification.md   prova, revisão, tamanho e commit
-    │       ├── communication.md  status, idioma, lista de tarefas e retomada
+    │       ├── communication.md  comunicação com o usuário, conferência da entrega,
+    │       │                     lista de tarefas e retomada
     │       └── research.md       RESEARCH.DEEP, fontes e limites
     ├── codegraph/SKILL.md        exploração estrutural CodeGraph-first
     └── evidence-first/SKILL.md   verificação de fatos antes de afirmar ou agir

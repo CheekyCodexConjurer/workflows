@@ -54,8 +54,9 @@ Operacao de cada modo, excecoes e o que nao fecha: `references/modes.md`.
    mesma area** (`references/delegation.md`).
 6. **Prova antes de fechar**: teste o que mudou e o que depende disso, reusando
    prova valida enquanto comando e arquivos cobertos nao mudarem; suite completa,
-   RED/GREEN e mutacao nao sao ritual. A entrega mostra exigencia -> arquivo ou
-   commit -> verificacao que comprova (`references/verification.md`).
+   RED/GREEN e mutacao nao sao ritual. A conferencia cobre cada exigencia ->
+   arquivo ou commit -> verificacao que comprova, sem exibi-la automaticamente na
+   resposta (`references/verification.md`).
 7. **Revisao independente antes do commit**: revisor nao-autor e somente-leitura
    confere o pedido completo, as exigencias e as provas, e devolve cobertura,
    P0-P2 demonstrados e veredito. Sem revisor independente nao se inventa
@@ -66,15 +67,17 @@ Operacao de cada modo, excecoes e o que nao fecha: `references/modes.md`.
    investigam, nunca em `ALINHAMENTO`, `BRAIN` ou `COMMIT`; atualize quando uma
    etapa comeca, termina ou bloqueia e feche os itens concluidos antes da resposta
    final (`references/communication.md`).
-10. **Resposta curta, no idioma do usuario**: primeira linha de status e resumo
-    direto do que mudou e do que falta (`references/communication.md`).
+10. **Resposta ao usuario**: resultado primeiro, curto, direto e natural, no
+    idioma do usuario, sem status padronizado e sem detalhe tecnico que ele nao
+    pediu (`references/communication.md`).
 
 ## Leia sob demanda (em `references/`)
 
 - `modes.md`: operacao e permissoes de cada modo, BRAIN, ALINHAMENTO e excecoes.
 - `delegation.md`: frentes, papeis, reuso de agente e espera nativa.
 - `verification.md`: prova, revisao independente, tamanho do arquivo e commit.
-- `communication.md`: status, idioma, lista de tarefas e retomada de sessao.
+- `communication.md`: comunicacao com o usuario, conferencia da entrega, lista de
+  tarefas e retomada de sessao.
 - `research.md`: RESEARCH.DEEP, fontes e limites da evidencia.
 
 Afirmacao externa, atual ou de alto impacto exige a skill `evidence-first` antes

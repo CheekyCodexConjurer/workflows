@@ -1,6 +1,6 @@
 ---
 name: codegraph
-description: Use CodeGraph-first for structural work — architecture, modules, symbols, call paths, dependencies, file discovery, and change impact — with `codegraph_explore` (or `mcp__codegraph__codegraph_explore` in DeepSeek Harness via `@deepseek-ai/dsh-mcp-client`), and prepare it automatically (pre-authorized) when the tool or the project index is missing. Falls back cleanly to built-in tools when unavailable.
+description: Use CodeGraph first for structural work (architecture, modules, symbols, call paths, dependencies, file discovery, change impact) via `codegraph_explore` (or `mcp__codegraph__codegraph_explore` in DeepSeek Harness), preparing it automatically (pre-authorized) when the tool or the project index is missing. Falls back cleanly to built-in tools when unavailable.
 license: MIT
 ---
 
