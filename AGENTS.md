@@ -4,27 +4,33 @@
 - 加载 workflows 技能以使用 `$workflows mode=<MODE>` 或原生调用
   `/workflows mode=<MODE>`。`SKILL.md` 是契约；仅在任务需要时
   阅读参考文档。
-- 无显式模式时：`BRAIN` 咨询模式，深入调查但不改变
+- 四个模式：`PLANNING`、`DELIVER`、`DEBUG` 与 `RESEARCH`。
+  旧名称和其他写法都不是别名：应当列出可用模式并请用户明确选择。
+- 无显式模式时：`PLANNING` 咨询模式，深入调查但不改变
   产品、版本化配置、真实数据和 Git，也不委派。绝不
   从祈使语气推断权限：应当推荐显式模式并等待。
 - 各模式的权限与操作：`.agents/skills/workflows/references/modes.md`。
-  `BRAIN` 是咨询、单独执行且无写入的默认模式，显式选择
-  其他模式即替代它；对话内容不改变模式。
+  `PLANNING` 是咨询、单独执行且无写入的默认模式，显式选择
+  其他模式即替代它，无需先取消；对话内容不改变模式。
 - 保留现有工作；未经显式请求，不得 reset、pull、merge、push、发布或
   破坏。
 - 结构查询优先使用 CodeGraph，并带上对话的项目路径；
   没有可用索引时，只读能回答问题的最小部分。
-- 在 `BRAIN` 之外，独立部分一旦出现就分发，并复用带上下文的
+- 在 `PLANNING` 之外，独立部分一旦出现就分发，并复用带上下文的
   代理，包括审查；两层仅在 DSH 中，此时审查者
   在会话保持只读后代时也可细分收到的部分，
   其他 harness 中分发由主代理负责。绝不
   退让：审查者始终只读且绝不是所评估内容的作者，两个写入者
   绝不在同一区域：
   `.agents/skills/workflows/references/delegation.md`。
+- 研究按需进行，不必切换模式：`PLANNING`、`DELIVER` 与 `DEBUG`
+  都可以在决策受益于外部参考时调研，`RESEARCH` 只在调研
+  本身是主要交付时使用；先看项目与 harness 已有的东西：
+  `.agents/skills/workflows/references/research.md`。
 - 证明改动了什么以及依赖它的部分，本地提交前进行独立审查；
   绝不推送：`.agents/skills/workflows/references/verification.md`。
-- 在执行或调查的模式中使用原生任务列表，绝不在
-  `BRAIN` 或 `COMMIT` 中使用，并关闭已完成条目。
+- 在执行或调查的模式（`DELIVER`、`DEBUG`、`RESEARCH`）中使用
+  原生任务列表，绝不在 `PLANNING` 中使用，并关闭已完成条目。
 - 回复简短、直接并使用用户的语言，结果先行，不加
   标准化状态，也不加用户未要求的技术细节：
   `.agents/skills/workflows/references/communication.md`。

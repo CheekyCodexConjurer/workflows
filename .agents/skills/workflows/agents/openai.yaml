@@ -1,4 +1,4 @@
 interface:
   display_name: "Workflows"
-  short_description: "工作流模式：在 BRAIN 之外提供原生子代理委派、验证与独立审查。"
-  default_prompt: "$workflows mode=DELIVER"
+  short_description: "工作流模式：默认 PLANNING 咨询，DELIVER 交付，DEBUG 在声明范围内审计修复，RESEARCH 只读调研；含证明与独立审查。"
+  default_prompt: "$workflows mode=PLANNING"

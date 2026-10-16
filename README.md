@@ -26,7 +26,7 @@ hooks、服务器、项目配置，也不需要 `wf-*` 命令。
     │       ├── verification.md   证据、审查、大小与提交
     │       ├── communication.md  与用户的沟通、交付核对、
     │       │                     任务列表与恢复
-    │       └── research.md       RESEARCH.DEEP、来源与限制
+    │       └── research.md       按需研究、来源边界与 RESEARCH
     ├── codegraph/SKILL.md        结构探索 CodeGraph-first
     └── evidence-first/SKILL.md   在断言或行动前验证事实
 ```
@@ -45,28 +45,28 @@ hooks、服务器、项目配置，也不需要 `wf-*` 命令。
 
 你通过模式选择意图；代理选择深度和策略。
 命令之后的文本是任务的上下文。无显式模式时
-`BRAIN` 生效，即咨询模式：对话、调查、核对已有内容，并且
+`PLANNING` 生效，即咨询模式：对话、调查、核对已有内容，并且
 只询问重要决策，不改变任何东西。实施需要
 显式模式。
 
 ```text
-$workflows mode=RESEARCH.DEEP     深度研究
-$workflows mode=DELIVER           端到端完整交付
-$workflows mode=REVIEW            无写入审查
-$workflows mode=COMMIT            将工作树整理为本地提交
-$workflows mode=BUG.INV           不编辑的 bug 调查
-$workflows mode=BUG.FIX           bug 修复 + 回归
-$workflows mode=DEBUG             调查 + 修复
-$workflows mode=AUDIT.FIX         广泛审计 + 修复
-$workflows mode=BRAIN             咨询对话（无模式时的默认；不实施）
+$workflows mode=PLANNING     咨询：讨论、调查、澄清、分析缺陷、评估既有工作
+$workflows mode=DELIVER      端到端交付：实现、修复、集成、维护，或仅整理 Git
+$workflows mode=DEBUG        在声明的范围内审计并修复
+$workflows mode=RESEARCH     只读调研（调研本身就是交付）
 ```
 
-`DELIVER` 是唯一的通用实施模式，并以本地提交结束，绝不
-推送。`REVIEW` 和 `BUG.INV` 为只读，`AUDIT.FIX` 仅通过显式
-调用，`COMMIT` 只改动 Git。`BRAIN` 是默认的咨询模式，
-单独执行，显式选择其他模式即替代它，无需
-单独取消；`ALINHAMENTO` 已不存在，并入 `BRAIN`。完整矩阵
+`PLANNING` 是默认的咨询模式，单独执行，显式选择其他模式即替代它，
+无需单独取消。`DELIVER` 是唯一的通用执行模式：它在同一次任务中
+吸收原先分散的缺陷修复、调试与仅 Git 的工作，并以本地提交结束，
+绝不推送；仅 Git 的任务不会因此发明产品改动、重构或测试。
+`DEBUG` 要求用户声明的范围，不假定整个仓库；明确要求时广泛审计仍然
+可行。`RESEARCH` 只读。这四个名称是唯一的标识符，旧模式没有别名，
+也没有兼容层：收到旧调用时应当列出可用模式并请你选择。完整矩阵
 在 `SKILL.md` 中。
+
+`PLANNING`、`DELIVER` 与 `DEBUG` 都可以在决策需要外部参考时调研，
+不必切换到 `RESEARCH`；触发条件与来源边界在 `research.md` 中。
 
 ## 安装
 
@@ -108,15 +108,13 @@ $workflows mode=BRAIN             咨询对话（无模式时的默认；不实�
 
 | 按键 | 命令 |
 |---|---|
-| `Numpad1` | `$workflows mode=DELIVER` |
-| `Numpad2` | `$workflows mode=REVIEW` |
-| `Numpad3` | `$workflows mode=COMMIT` |
-| `Numpad4` | `$workflows mode=BUG.INV` |
-| `Numpad5` | `$workflows mode=BUG.FIX` |
-| `Numpad6` | `$workflows mode=DEBUG` |
-| `Numpad7` | `$workflows mode=AUDIT.FIX` |
-| `Numpad8` | `$workflows mode=BRAIN` |
-| `Numpad9` | `$workflows mode=RESEARCH.DEEP` |
+| `Numpad1` | `$workflows mode=PLANNING` |
+| `Numpad2` | `$workflows mode=DELIVER` |
+| `Numpad3` | `$workflows mode=DEBUG` |
+| `Numpad4` | `$workflows mode=RESEARCH` |
+
+`Numpad5` 到 `Numpad9` 不再绑定模式：这些按键恢复各自在目标应用中的
+正常行为。
 
 ```powershell
 powershell -NoProfile -File ahk\reload-prompt-pad.ps1
@@ -139,6 +137,8 @@ powershell -NoProfile -File ahk\reload-prompt-pad.ps1
 - 模式权限是行为契约，不是 sandbox：阻止写入或终端的是
   harness（sandbox、权限预设、按代理的工具过滤）。没有原生隔离时，
   缺失的能力会被声明。
+- 只有四个模式，且没有兼容层：旧名称不会被转换成任何权限，
+  旧调用只会得到当前可用模式的说明。
 - 两层委派（一个子代理分发自身范围的各部分）是
   DeepSeek Harness 独有的策略：在 Codex App 和 Antigravity 中，
   分发仍由主代理负责，未知 harness 则遵循会话实际暴露的能力。
