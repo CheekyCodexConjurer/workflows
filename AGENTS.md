@@ -14,8 +14,10 @@
 - Consulta estrutural usa CodeGraph primeiro, com o caminho do projeto da conversa;
   sem indice aplicavel, leia a menor parte que responde.
 - Fora de `ALINHAMENTO` e `BRAIN`, paralelize trabalho independente e reutilize
-  agente com contexto; revisor sempre somente-leitura e nunca autor, e dois
-  escritores nunca na mesma area: `.agents/skills/workflows/references/delegation.md`.
+  agente com contexto; dois niveis de delegacao so no DSH e, nos demais harnesses,
+  a distribuicao e do principal. Revisor sempre somente-leitura e nunca autor, e
+  dois escritores nunca na mesma area:
+  `.agents/skills/workflows/references/delegation.md`.
 - Prova o que mudou e o que depende disso, com revisao independente antes do commit
   local; nunca push: `.agents/skills/workflows/references/verification.md`.
 - Use a lista nativa de tarefas nos modos que executam ou investigam, nunca em

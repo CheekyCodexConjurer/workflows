@@ -48,10 +48,12 @@ Operacao de cada modo, excecoes e o que nao fecha: `references/modes.md`.
    posterior vira commit novo, nunca amend ou rebase.
 5. **Paralelismo util na tarefa inteira**: fora de `BRAIN` e `ALINHAMENTO`,
    despache trabalho independente assim que ele existir, reavalie a cada etapa e
-   reutilize agente com contexto quando isso nao causar espera. Pedido explicito
-   do usuario de nao usar subagentes nunca e ignorado. Nunca cedem: **revisor
-   somente-leitura e nunca autor** do que avalia, e **dois escritores nunca na
-   mesma area** (`references/delegation.md`).
+   reutilize agente com contexto quando isso nao causar espera. No DSH a delegacao
+   alcanca dois niveis quando a sessao oferece a capacidade, exclusivo desse
+   harness; nos demais, a distribuicao e do principal. Pedido explicito do usuario
+   de nao usar subagentes nunca e ignorado.
+   Nunca cedem: **revisor somente-leitura e nunca autor** do que avalia, e **dois
+   escritores nunca na mesma area** (`references/delegation.md`).
 6. **Prova antes de fechar**: teste o que mudou e o que depende disso, reusando
    prova valida enquanto comando e arquivos cobertos nao mudarem; suite completa,
    RED/GREEN e mutacao nao sao ritual. A conferencia cobre cada exigencia ->

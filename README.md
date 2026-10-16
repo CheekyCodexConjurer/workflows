@@ -1,9 +1,9 @@
 # workflows
 
 Pacote leve de skills e orientações para conduzir tarefas em diferentes harnesses
-(DeepSeek Harness e Codex App). É só texto: skills, referências curtas e um bloco
-de regras no `AGENTS.md`. Não exige Node, PowerShell, plugin próprio, hooks,
-servidor, configuração de projeto nem comandos `wf-*` para funcionar.
+(DeepSeek Harness, Codex App e Antigravity). É só texto: skills, referências curtas
+e um bloco de regras no `AGENTS.md`. Não exige Node, PowerShell, plugin próprio,
+hooks, servidor, configuração de projeto nem comandos `wf-*` para funcionar.
 
 ## O que tem dentro
 
@@ -126,6 +126,11 @@ prompts ficam só no disco local, em `.local/`, que não é versionado.
 - Permissão de modo é contrato de comportamento, não sandbox: quem bloqueia escrita
   ou terminal é o harness (sandbox, presets de permissão, filtro de ferramentas por
   agente). Onde não houver isolamento nativo, a capacidade ausente é declarada.
+- A delegação em dois níveis (um subagente distribui partes do próprio escopo) é
+  política exclusiva do DeepSeek Harness: no Codex App e no Antigravity a
+  distribuição continua com o principal, e harness desconhecido segue o que a
+  sessão realmente expõe. Escrever a permissão no texto não habilita capacidade
+  ausente na sessão.
 - A revisão independente depende de o harness abrir um contexto somente leitura
   separado. Sem isso, a pendência é declarada, nunca simulada.
 - A distribuição instalada é uma cópia manual: nada sincroniza sozinho, e alterar o

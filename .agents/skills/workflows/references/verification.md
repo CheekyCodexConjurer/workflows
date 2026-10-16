@@ -16,6 +16,14 @@ afeta o que ela cobre**: mudanca no comando ou em arquivo coberto exige rodar de
 novo. Registre exatamente quais testes e quais arquivos foram cobertos e nunca
 apresente teste parcial como suite completa.
 
+Conferencia em lote: quando a prova percorre muitos arquivos, registros ou casos
+independentes entre si, faca a conferencia numa unica execucao que imprime so o
+resultado agregado do valor, estado ou efeito esperado (contagem, agregacao,
+invariantes, varredura de padrao), em vez de N leituras ou N verificacoes
+separadas; o material bruto fica fora do contexto. A regra muda como a prova roda,
+nao quais casos ela precisa cobrir. Em fluxo sequencial, em que cada passo depende
+do resultado anterior, a conferencia segue passo a passo.
+
 RED/GREEN e mutacao valem para a parte alterada, quando fizerem sentido, nunca
 como cerimonia; **falha de infraestrutura, erro de spawn ou timeout nao valem como
 prova de falha do produto**. Asserte resultado, valores, estado e efeitos: contar

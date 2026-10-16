@@ -7,6 +7,12 @@ contexto quando isso nao causar espera. **Instrucoes explicitas do usuario na
 tarefa atual sempre prevalecem**: nunca ignore um pedido consciente de nao usar
 subagentes, e reconfira a proibicao antes de cada novo despacho.
 
+Ao identificar duas ou mais partes independentes dentro da sua responsabilidade,
+com resultado verificavel e sem conflito de escrita, distribua essas partes assim
+que houver capacidade disponivel. Vale no planejamento e de novo quando surgir
+frente nova, sem fase de aprovacao nem chamada adicional de modelo; tarefa curta
+ou sequencial segue direto, sem preencher nivel nenhum por obrigacao.
+
 | Modos | Delegacao |
 |---|---|
 | `DELIVER`, `BUG.FIX`, `DEBUG`, `AUDIT.FIX` | frentes de escrita em areas exclusivas, mais frentes de leitura, prova e revisao, em paralelo |
@@ -15,10 +21,41 @@ subagentes, e reconfira a proibicao antes de cada novo despacho.
 | `BRAIN`, `ALINHAMENTO` | nenhuma delegacao: o principal faz tudo pessoalmente |
 
 Cada frente recebe meta, area e arquivos exclusivos, permissao do modo, fatos
-necessarios, restricoes e o resultado ou a prova esperada. O principal integra,
-confere o caminho completo e marca concluido apenas com prova. Criar frentes
-independentes nunca e excesso; serializar trabalho independente e atraso. Nao
-existe teto numerico proprio do Workflows: o limite e a capacidade real do host.
+necessarios, restricoes, o resultado ou a prova esperada e, onde houver
+redistribuicao, a orientacao de delegacao aplicavel e o limite disponivel. O
+principal integra, confere o caminho completo e marca concluido apenas com prova.
+Criar frentes independentes nunca e excesso; serializar trabalho independente e
+atraso. Nao existe teto numerico proprio do Workflows: o limite e a capacidade real
+do host.
+
+## Dois niveis no DSH
+
+Politica do pacote, nao conclusao sobre outros produtos: no DeepSeek Harness a
+delegacao alcanca **dois niveis** quando a sessao oferece essa capacidade (o
+principal no nivel 0, descendentes ate o nivel 2). Codex e Antigravity distribuem
+pelo principal, sem netos, e harness desconhecido segue o que a sessao realmente
+expoe. Nivel 3 ou superior nao e liberado.
+
+- **Escopo**: cada agente redistribui apenas partes da responsabilidade que
+  recebeu. Quem delega reserva uma area e o filho divide essa area em
+  responsabilidades menores e exclusivas, sem aprovacao rotineira do principal.
+- **Exclusividade**: vale para a equipe inteira, principal incluido, e quem delegou
+  nao edita o que entregou aos descendentes. Mudanca que ultrapasse o escopo
+  recebido ou toque interface compartilhada e combinada com o responsavel antes de
+  editar.
+- **Instrucoes do descendente**: todo descendente segue o Workflows e carrega
+  somente as referencias necessarias, sem reler o pacote inteiro nem receber
+  historico enorme.
+- **Integracao**: quem delega continua nas partes que ficaram consigo e espera pelo
+  caminho nativo; cada agente reune e confere os resultados dos seus filhos antes de
+  entregar a propria frente, e o principal segue responsavel pelo funcionamento
+  completo e pelo pedido original. Conferir o filho nao substitui a revisao
+  independente, e nao ha papel obrigatorio de gerente nem revisao extra por nivel.
+- **Capacidade e recuperacao**: profundidade e quantidade simultanea sao limites
+  diferentes, e quem manda e a sessao. Agente esperando descendente pode continuar
+  ocupando vaga; se a delegacao nova nao for admitida, use agente disponivel ou faca
+  a parte direto, sem tentativa repetida e sem esperar descendente que nao chegou a
+  existir. Falha de delegacao nao dispensa concluir nem declarar pendente a parte.
 
 ## O que nunca cede
 
@@ -41,8 +78,10 @@ existe teto numerico proprio do Workflows: o limite e a capacidade real do host.
 Antes de criar um agente, veja os que ja existem e prefira continuar um
 continuavel ja concluido quando ele tiver o contexto relevante e a permissao
 adequada: retomar custa menos do que reconstruir contexto. Continue pela mensagem
-nativa do host, explique o delta e nao repita o que ja esta valido. Reaproveitar
-nao herda aprovacao antiga: exige prova nova para a versao atual.
+nativa do host, explique o delta e nao repita o que ja esta valido. Respeite o
+alcance de mensagem e retomada que a sessao oferece: nao suponha que qualquer
+agente alcanca qualquer outro da equipe. Reaproveitar nao herda aprovacao antiga:
+exige prova nova para a versao atual.
 
 Abra um agente novo quando o trabalho for paralelo e independente, quando o escopo
 for incompativel (outra area, outra permissao, papel de revisor) ou quando a
@@ -65,5 +104,7 @@ para espera por agentes e nao proibe esperas necessarias dentro de testes.
 Use apenas a capacidade que a sessao realmente expoe, pelo caminho de delegacao do
 proprio host; host sem subagentes delegaveis nao inventa um: trabalhe direto e
 registre a limitacao. Isolamento de revisor vem do preset ou do filtro
-somente-leitura do host, nunca do texto do prompt. A profundidade de delegacao
-costuma ser finita (o filho nao abre netos), entao a divisao e do principal.
+somente-leitura do host, nunca do texto do prompt. A profundidade declarada e
+politica de uso, nao garantia: vale onde a sessao expoe a capacidade, e limite
+ausente, esgotado ou recusado nao se contorna com outro processo, terminal ou
+servico.
