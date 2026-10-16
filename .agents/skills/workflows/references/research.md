@@ -5,7 +5,7 @@ modo e o pedido, e `topic: <assunto>` e uma forma opcional de declara-lo. Esclar
 a decisao a tomar, os limites e a evidencia suficiente, e derive o contexto
 acessivel antes de perguntar.
 
-Frentes independentes de pesquisa paralelizam, exceto em `BRAIN` e `ALINHAMENTO`,
+Frentes independentes de pesquisa paralelizam, exceto em `BRAIN`,
 respeitando proibicao do usuario na tarefa atual, sem numero fixo de fontes nem de
 subagentes: despache a frente assim que ela existir e siga pesquisando enquanto ela
 roda (`delegation.md`).

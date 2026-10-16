@@ -1,6 +1,6 @@
 # Frentes e papeis
 
-Fora de `BRAIN` e `ALINHAMENTO`, use quantos subagentes forem uteis: despache
+Fora de `BRAIN`, use quantos subagentes forem uteis: despache
 trabalho independente **assim que ele existir**, paralelize ao maximo sem perder
 qualidade, reavalie a delegacao durante toda a tarefa e reutilize agente com
 contexto quando isso nao causar espera. **Instrucoes explicitas do usuario na
@@ -18,7 +18,7 @@ ou sequencial segue direto, sem preencher nivel nenhum por obrigacao.
 | `DELIVER`, `BUG.FIX`, `DEBUG`, `AUDIT.FIX` | frentes de escrita em areas exclusivas, mais frentes de leitura, prova e revisao, em paralelo |
 | `RESEARCH.DEEP`, `REVIEW`, `BUG.INV` | frentes de investigacao somente-leitura; o filho herda a permissao do modo |
 | `COMMIT` | leitura, diff e mapa de intencoes em paralelo; **um unico escritor no index** |
-| `BRAIN`, `ALINHAMENTO` | nenhuma delegacao: o principal faz tudo pessoalmente |
+| `BRAIN` | nenhuma delegacao, em nenhum harness: o principal faz tudo pessoalmente |
 
 Cada frente recebe meta, area e arquivos exclusivos, permissao do modo, fatos
 necessarios, restricoes, o resultado ou a prova esperada e, onde houver

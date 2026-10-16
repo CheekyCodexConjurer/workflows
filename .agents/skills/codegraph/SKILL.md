@@ -14,8 +14,8 @@ unprefixed tool names). Use it as the first option to obtain structural context
 and save tokens, context, broad reads, and grep/read cycles.
 
 Preparing and maintaining CodeGraph is pre-authorized auxiliary infrastructure,
-not a product edit. It is allowed even in `ALINHAMENTO` and no-write modes,
-including the consultative `BRAIN`, and never widens a mode's permission.
+not a product edit. It is allowed in no-write modes, including the consultative
+`BRAIN`, and never widens a mode's permission.
 
 ## Use it first
 
@@ -48,10 +48,10 @@ documentation text go to textual search.
 ## Preparation (pre-authorized)
 
 No additional confirmation is needed for CodeGraph preparation. This holds in
-every mode, including the consultative `BRAIN` and `ALINHAMENTO`: preparation is
-auxiliary infrastructure, not a product edit, so it never converts investigation
-into implementation. BRAIN remains strictly individual (no subagents) and still
-must not change product code, versioned configuration, or real data.
+every mode, including the consultative `BRAIN`: preparation is auxiliary
+infrastructure, not a product edit, so it never converts investigation into
+implementation. BRAIN remains strictly individual (no subagents) and still must
+not change product code, versioned configuration, or real data.
 
 - Tool or integration missing: install and configure it through the official
   mechanism only. On Windows use the official PowerShell installer

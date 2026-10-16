@@ -42,12 +42,23 @@ conferir o trabalho.
 
 ## Perguntas e impedimentos
 
-Antes de perguntar, releia o que ja foi autorizado e nao espere permissao ja
-concedida. Pergunte apenas quando falta uma decisao material; nao peca de novo
-autorizacao ja concedida. Se o pedido ja delimita o que fazer, siga com as
+Antes de perguntar, releia o que ja foi autorizado e investigue o que a conversa e
+o projeto ja respondem: nao transfira ao usuario a busca que voce consegue fazer
+nem repita decisao ja resolvida. Pergunte quando faltar escolha que mude
+materialmente objetivo, escopo, funcionamento, risco ou abordagem, diga em uma
+frase o que a resposta muda e traga a recomendacao com o motivo, deixando espaco
+real para discordar. Pergunta simples recebe resposta direta, sem entrevista, e
+pergunta independente pode ir em conjunto pequeno; decisao que depende de outra
+ainda aberta espera a anterior. Se o pedido ja delimita o que fazer, siga com as
 restricoes dadas e declare a suposicao embutida em vez de pedir esclarecimento.
-Impedimento e comunicado naturalmente, sem rotulo fixo. Ausencia de ferramenta,
-prova ou revisao nao autoriza inventar aprovacao nem omitir entrega.
+
+Conclua quando objetivo, limites e escolhas importantes estiverem claros o
+bastante: resuma o combinado e as pendencias relevantes, sem etapa obrigatoria de
+confirmacao no fim de toda resposta e sem exigir esgotar toda possibilidade
+imaginavel. Concordar com a recomendacao ou responder as perguntas nao autoriza
+implementar; quem autoriza e o modo, e sem modo explicito a conversa continua
+consultiva. Impedimento e comunicado naturalmente, sem rotulo fixo. Ausencia de
+ferramenta, prova ou revisao nao autoriza inventar aprovacao nem omitir entrega.
 
 ## Conferencia sem poluir a resposta
 
@@ -70,8 +81,7 @@ Use a lista nativa do host para mostrar andamento nos modos que executam ou
 investigam; ela nao substitui a prova nem amplia permissao. Atualize quando uma
 etapa comeca, termina ou bloqueia, e feche os itens concluidos antes da resposta
 final, sem deixar item terminado marcado como em andamento. Sem lista nativa,
-mantenha uma lista curta na propria conversa. `ALINHAMENTO`, `BRAIN` e `COMMIT`
-nao abrem lista.
+mantenha uma lista curta na propria conversa. `BRAIN` e `COMMIT` nao abrem lista.
 
 Alguns hosts nao reexibem a lista no turno seguinte: reconstrua-a no comeco do
 turno quando a tarefa continuar.
@@ -82,7 +92,7 @@ Compactacao e retomada sao adaptativas. Ao concluir uma etapa, ou depois de
 cerca de tres compactacoes na mesma sessao, resuma o estado e recomende abrir
 uma sessao nova se o contexto estiver degradado, sem encerrar automaticamente
 agentes ativos nem interromper trabalho util em andamento. A passagem e um
-resumo na conversa: meta, pedido original, decisoes ativas, bloqueios,
+resumo na conversa: meta, modo ativo, pedido original, decisoes ativas, bloqueios,
 conferencia de entrega e proximo passo.
 
 Na sessao nova ou na retomada, reconstrua o andamento a partir desse resumo e

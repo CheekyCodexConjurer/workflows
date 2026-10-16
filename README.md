@@ -39,7 +39,9 @@ pacote inteiro antes de começar.
 
 Você escolhe a intenção pelo modo; o agente escolhe a profundidade e a estratégia.
 O texto depois do comando é o contexto da tarefa. Sem modo explícito vale
-`ALINHAMENTO`, que investiga sem alterar nada.
+`BRAIN`, o modo consultivo: conversa, investiga, confere o que já existe e
+pergunta apenas a decisão importante, sem alterar nada. Implementar exige modo
+explícito.
 
 ```text
 $workflows mode=RESEARCH.DEEP     pesquisa profunda
@@ -50,12 +52,14 @@ $workflows mode=BUG.INV           investigação de bug sem edição
 $workflows mode=BUG.FIX           correção de bug + regressão
 $workflows mode=DEBUG             investigação + correção
 $workflows mode=AUDIT.FIX         auditoria ampla + correção
-$workflows mode=BRAIN             conversa consultiva permanente (não implementa)
+$workflows mode=BRAIN             conversa consultiva (padrão sem modo; não implementa)
 ```
 
 `DELIVER` é o único modo geral de implementação e termina em commit local, nunca em
 push. `REVIEW` e `BUG.INV` são somente leitura, `AUDIT.FIX` só por invocação
-explícita, `COMMIT` mexe apenas no Git e `BRAIN` é individual e permanente. A matriz
+explícita e `COMMIT` mexe apenas no Git. `BRAIN` é o modo consultivo padrão,
+individual, e uma escolha explícita de outro modo o substitui sem cancelamento
+separado; `ALINHAMENTO` não existe mais, foi incorporado ao `BRAIN`. A matriz
 completa está no `SKILL.md`.
 
 ## Instalação
