@@ -220,15 +220,16 @@ ser coberto: `A12` conta a cadencia **exatamente uma vez**, proibe a frase trunc
 exige fechar os itens concluidos antes da resposta final, proibe item que terminou de
 seguir `in_progress`, e exige a cadencia + o fechamento tambem no resumo de canal
 universal (`SKILL.md` e bloco gerenciado de `AGENTS.md`). O `RED` foi medido antes do
-`GREEN`: **as 8 assercoes de cadencia e fechamento do `A12` reprovam o texto de
-entao e passam no atual** (medido 8/8 em cada lado; o metodo e reproduzivel sem
-sonda — apontar a suite para o texto de `HEAD` via `WF_CONTRACT_ROOT` deixa o `A12`
+`GREEN`: **as 10 assercoes de cadencia e fechamento do `A12` reprovam o texto de
+entao e passam no atual** (medido 10/10 em cada lado; o metodo e reproduzivel sem
+sonda — apontar a suite para o texto de `6d1e887`, o commit anterior, via
+`WF_CONTRACT_ROOT` deixa o `A12`
 RED nos tres arquivos, e a assercao de contagem e a que reprova o `modes.md` antigo)
 e o
 `wf-text` RED real ficou registrado no livro antes do 24/24 verde. O
 `wf-mutations.mjs` ganhou **onze** mutacoes de contrato (seis na primeira rodada e
 mais cinco quando a revisao independente mostrou `hooks.md` como o unico arquivo
-tocado sem cobertura), cobrindo cada clausula. **Limite honesto:** a prova e de contrato mais a medicao
+tocado sem cobertura), cobrindo as clausulas novas. **Limite honesto:** a prova e de contrato mais a medicao
 observacional da sessao real; nao ha execucao que force um modelo a manter a cadencia
 — o host nao oferece esse ponto de intervencao, e por isso o dever e do agente.
 
