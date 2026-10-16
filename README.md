@@ -9,7 +9,7 @@ hooks, servidor, configuração de projeto nem comandos `wf-*` para funcionar.
 
 ```text
 .
-├── AGENTS.md                     bloco curto de regras, copiado para o AGENTS.md global
+├── AGENTS.md                     bloco portável (WORKFLOWS_START/END) + manutenção local
 ├── README.md
 ├── LICENSE
 ├── ahk/                          atalhos pessoais (independentes do pacote)
@@ -34,6 +34,12 @@ hooks, servidor, configuração de projeto nem comandos `wf-*` para funcionar.
 Cada regra tem uma fonte principal: o `SKILL.md` traz a tabela de modos e as
 regras essenciais; as referências detalham um assunto cada. Nada obriga a ler o
 pacote inteiro antes de começar.
+
+O `AGENTS.md` tem duas partes. A primeira é o bloco portável, delimitado por
+`<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->`: é o que se distribui, tanto
+para outros repositórios quanto para o `AGENTS.md` global dos harnesses. A segunda é
+a seção de manutenção, que fica apenas neste repositório e orienta quem edita as
+próprias skills e instruções; ela não acompanha a distribuição.
 
 ## Como usar
 
@@ -70,16 +76,20 @@ Instalar é copiar texto; não há script.
    harness: `%USERPROFILE%\.agents\skills` (Codex App) e `%USERPROFILE%\.dsh\skills`
    ou `$env:DSH_HOME\skills` (DeepSeek Harness). Não deixe uma cópia antiga de mesmo
    nome em outra raiz: skills homônimas não são mescladas e podem conflitar.
-2. **Regras** — copie o conteúdo de [`AGENTS.md`](AGENTS.md) para dentro do bloco
-   delimitado por `<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->` no
-   `AGENTS.md` global do harness (`%USERPROFILE%\.dsh\AGENTS.md` no DSH e
-   `%USERPROFILE%\.codex\AGENTS.md` no Codex), preservando o texto pessoal que
-   estiver fora dos marcadores.
+2. **Regras** — copie apenas o conteúdo que está entre
+   `<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->` no
+   [`AGENTS.md`](AGENTS.md) deste repositório, para dentro do bloco delimitado
+   pelos mesmos marcadores no `AGENTS.md` global do harness
+   (`%USERPROFILE%\.dsh\AGENTS.md` no DSH e `%USERPROFILE%\.codex\AGENTS.md` no
+   Codex), preservando o texto pessoal que estiver fora dos marcadores. A seção de
+   manutenção deste repositório não acompanha essa distribuição.
 3. **Sessão nova** — o texto só é lido ao abrir uma conversa. Depois de atualizar,
    abra uma sessão nova; conversas em andamento continuam com o que já leram.
 
-Para usar as regras apenas em um projeto, copie o `AGENTS.md` e,
-opcionalmente, `.agents/skills/` para a raiz dele.
+Para usar as regras apenas em um projeto, copie para a raiz dele o bloco portável do
+`AGENTS.md`, e não a seção de manutenção: o que se distribui é o conteúdo entre
+`<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->`. As skills continuam
+opcionais, em `.agents/skills/`.
 
 ## CodeGraph
 

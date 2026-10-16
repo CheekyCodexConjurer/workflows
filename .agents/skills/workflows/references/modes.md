@@ -106,7 +106,9 @@ commit; a lista nativa de tarefas mostra o andamento da investigacao.
   observacao, e recomende `BUG.FIX` ou `DEBUG` para corrigir.
 
 Frentes de investigacao somente-leitura paralelizam por padrao, inclusive durante
-a revisao. Quem divide a revisao e o agente principal, nunca o revisor.
+a revisao, que segue `delegation.md`: quem conduz a revisao pode subdividi-la, e no
+DSH o proprio revisor faz isso dentro do limite de profundidade, mantendo o
+descendente somente-leitura.
 
 ## Executores: DELIVER, BUG.FIX, DEBUG e AUDIT.FIX
 

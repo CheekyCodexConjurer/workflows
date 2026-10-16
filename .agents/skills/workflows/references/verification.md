@@ -52,6 +52,10 @@ somente-leitura, recebendo o pedido literal, as exigencias, a area atribuida e a
 provas existentes. Sem capacidade nativa ou com subagentes proibidos pelo usuario,
 **nao simule independencia**: declare a pendencia e nao feche como aprovado.
 
+A revisao segue `delegation.md`, inclusive ao distribuir a parte recebida: as
+frentes examinam a mesma versao, a alteracao ainda sem commit entra quando faz parte
+da entrega, e a correcao posterior volta ao revisor que ja conhece aquela parte.
+
 A revisao aproveita as provas registradas e so executa teste adicional diante de
 lacuna concreta ou achado proprio; nao repete o que uma prova valida ja mostra.
 Examine toda a parte atribuida e as ligacoes relevantes, reuna os problemas
