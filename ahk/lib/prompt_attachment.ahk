@@ -1,12 +1,12 @@
-; PromptAttachment: transforma o texto atual do clipboard em um .md local e
-; coloca SOMENTE o caminho absoluto do arquivo no clipboard como texto puro
-; (CF_UNICODETEXT), seguido de Ctrl+V; o usuario escreve o contexto a mao e o
-; atalho so insere o caminho. A janela de destino e conferida antes da
-; preparacao do clipboard e de novo imediatamente antes do paste: se o foco
-; mudar, a colagem e cancelada sem roubar foco e o arquivo permanece. O
-; clipboard original so volta com COMPROVACAO de que o conteudo atual ainda e o
-; nosso (sequencia lida no caminho de sucesso da escrita); alteracoes externas
-; sao preservadas. Os arquivos ficam em .local/prompts/; sem banco, index ou
+; PromptAttachment: turns the current clipboard text into a local .md and puts
+; ONLY the absolute file path on the clipboard as plain text
+; (CF_UNICODETEXT), followed by Ctrl+V; the user writes the context by hand and
+; the shortcut only inserts the path. The target window is checked before the
+; clipboard preparation and again immediately before the paste: if the focus
+; changes, the paste is canceled without stealing focus and the file remains.
+; The original clipboard only comes back with PROOF that the current content is
+; still ours (sequence read on the write success path); external changes are
+; preserved. The files live in .local/prompts/; no database, index or
 ; metadata.
 
 PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0) {
@@ -14,9 +14,9 @@ PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0) {
     if busy
         return { status: "busy" }
     busy := true
-    ; Critical "On" serializa apenas as threads deste script (protecao de
-    ; reentrada); nao impede outros aplicativos de alterar o clipboard: a
-    ; propriedade do conteudo e verificada por GetClipboardSequenceNumber.
+    ; Critical "On" serializes only this script's threads (reentrancy
+    ; protection); it does not stop other applications from changing the
+    ; clipboard: content ownership is verified by GetClipboardSequenceNumber.
     Critical "On"
     saved := ""
     filePath := ""
@@ -37,10 +37,10 @@ PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0) {
             PromptAttachment_NoteRestore(result, PromptAttachment_RestoreClipboard(saved, seqBeforeSet, 0))
             return result
         }
-        ; seqOwned e a UNICA prova de propriedade e so existe quando o
-        ; SetClipboardData gravou de fato (o finally da escrita nao pode marcar
-        ; conteudo alheio como nosso); seqAfterWrite registra ate onde a
-        ; operacao chegou quando a escrita falha.
+        ; seqOwned is the ONLY proof of ownership and exists only when
+        ; SetClipboardData actually wrote (the write's finally cannot mark
+        ; someone else's content as ours); seqAfterWrite records how far the
+        ; operation got when the write fails.
         seqOwned := PromptAttachment_SetClipboardText(filePath, 0, &seqAfterWrite)
         if !PromptAttachment_TargetStillActive(targetHwnd) {
             result := { status: "focus_changed", stage: "before_paste", filePath: filePath, fileName: PromptAttachment_FileName(filePath) }
@@ -68,22 +68,22 @@ PromptAttachment_Attach(promptsDir, delayMs := 300, targetHwnd := 0) {
     }
 }
 
-; Confere se a janela de destino continua ativa. Chamada duas vezes no fluxo:
-; antes da preparacao do clipboard (stage "before_prepare") e imediatamente
-; antes do Ctrl+V (stage "before_paste"), porque a preparacao pode demorar.
+; Checks whether the target window is still active. Called twice in the flow:
+; before the clipboard preparation (stage "before_prepare") and immediately
+; before Ctrl+V (stage "before_paste"), because the preparation can take time.
 PromptAttachment_TargetStillActive(targetHwnd) {
     return targetHwnd && WinActive("ahk_id " targetHwnd)
 }
 
-; Restaura o clipboard salvo apenas com prova de que o conteudo atual ainda
-; pertence a operacao:
-;   seqOwned != 0      escrita nossa concluida -> restaura se a sequencia nao
-;                      mudou desde entao;
-;   seqAfterWrite != 0 o clipboard chegou a ser esvaziado por nos e a escrita
-;                      falhou -> restaura se nada externo apareceu depois;
-;   ambos 0            nada foi tocado -> restaura se nada mudou desde o backup.
-; Qualquer outra sequencia significa que outro aplicativo assumiu o clipboard:
-; o conteudo externo e preservado e a restauracao e reportada como "skipped".
+; Restores the saved clipboard only with proof that the current content still
+; belongs to the operation:
+;   seqOwned != 0      our write completed -> restores if the sequence has not
+;                      changed since then;
+;   seqAfterWrite != 0 the clipboard was emptied by us and the write
+;                      failed -> restores if nothing external appeared after;
+;   both 0             nothing was touched -> restores if nothing changed since the backup.
+; Any other sequence means another application took over the clipboard:
+; the external content is preserved and the restore is reported as "skipped".
 PromptAttachment_RestoreClipboard(saved, seqBeforeSet, seqOwned, seqAfterWrite := 0) {
     if (saved = "")
         return "skipped"
@@ -163,10 +163,10 @@ PromptAttachment_LocalMilliseconds() {
     return NumGet(st, 14, "ushort")
 }
 
-; Grava o caminho como texto puro (CF_UNICODETEXT) e devolve a sequencia do
-; clipboard lida logo apos a escrita fechar; em falha sempre lanca e
-; seqAfterWrite recebe a sequencia observada (0 quando o clipboard nem chegou a
-; ser aberto/esvaziado). Sem CF_HDROP: o usuario cola apenas o caminho.
+; Writes the path as plain text (CF_UNICODETEXT) and returns the clipboard
+; sequence read right after the write closes; on failure it always throws and
+; seqAfterWrite receives the observed sequence (0 when the clipboard was not
+; even opened/emptied). No CF_HDROP: the user pastes only the path.
 PromptAttachment_SetClipboardText(text, ownerHwnd := 0, &seqAfterWrite := 0) {
     seqAfterWrite := 0
     if !ownerHwnd

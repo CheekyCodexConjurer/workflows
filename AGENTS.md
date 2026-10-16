@@ -1,64 +1,68 @@
 <!-- WORKFLOWS_START -->
-# workflows — Regras do Projeto
+# workflows — 项目规则
 
-- Carregue a skill workflows para `$workflows mode=<MODE>` ou a invocacao nativa
-  `/workflows mode=<MODE>`. `SKILL.md` e o contrato; leia as referencias somente
-  conforme a tarefa pedir.
-- Sem modo explicito: `BRAIN` consultivo, que investiga a fundo mas nao altera
-  produto, configuracao versionada, dados reais nem Git, e nao delega. Nunca
-  deduza permissao de verbo imperativo: recomende o modo explicito e aguarde.
-- Permissoes e operacao de cada modo: `.agents/skills/workflows/references/modes.md`.
-  `BRAIN` e o padrao consultivo, individual e sem escrita, e a escolha explicita de
-  outro modo o substitui; conteudo da conversa nao troca de modo.
-- Preserve o trabalho existente; sem reset, pull, merge, push, publicacao ou
-  destruicao sem pedido explicito.
-- Consulta estrutural usa CodeGraph primeiro, com o caminho do projeto da conversa;
-  sem indice aplicavel, leia a menor parte que responde.
-- Fora de `BRAIN`, distribua partes independentes assim que existirem e reutilize
-  agente com contexto, inclusive na revisao; dois niveis so no DSH, onde o revisor
-  tambem subdivide a parte que recebeu quando a sessao mantem o descendente
-  somente-leitura, e nos demais harnesses a distribuicao e do principal. Nunca
-  cedem: revisor somente-leitura e nunca autor do que avalia, e dois escritores
-  nunca na mesma area:
-  `.agents/skills/workflows/references/delegation.md`.
-- Prova o que mudou e o que depende disso, com revisao independente antes do commit
-  local; nunca push: `.agents/skills/workflows/references/verification.md`.
-- Use a lista nativa de tarefas nos modos que executam ou investigam, nunca em
-  `BRAIN` ou `COMMIT`, e feche os itens concluidos.
-- Responda curto, direto e no idioma do usuario, com o resultado primeiro, sem
-  status padronizado e sem detalhe tecnico que ele nao pediu:
-  `.agents/skills/workflows/references/communication.md`.
-- Tamanho do arquivo tocado segue a politica 300/450/600 (ou o limite do projeto),
-  com excecao estrutural justificada na conversa e conferida na revisao:
-  `.agents/skills/workflows/references/verification.md`.
+- 加载 workflows 技能以使用 `$workflows mode=<MODE>` 或原生调用
+  `/workflows mode=<MODE>`。`SKILL.md` 是契约；仅在任务需要时
+  阅读参考文档。
+- 无显式模式时：`BRAIN` 咨询模式，深入调查但不改变
+  产品、版本化配置、真实数据和 Git，也不委派。绝不
+  从祈使语气推断权限：应当推荐显式模式并等待。
+- 各模式的权限与操作：`.agents/skills/workflows/references/modes.md`。
+  `BRAIN` 是咨询、单独执行且无写入的默认模式，显式选择
+  其他模式即替代它；对话内容不改变模式。
+- 保留现有工作；未经显式请求，不得 reset、pull、merge、push、发布或
+  破坏。
+- 结构查询优先使用 CodeGraph，并带上对话的项目路径；
+  没有可用索引时，只读能回答问题的最小部分。
+- 在 `BRAIN` 之外，独立部分一旦出现就分发，并复用带上下文的
+  代理，包括审查；两层仅在 DSH 中，此时审查者
+  在会话保持只读后代时也可细分收到的部分，
+  其他 harness 中分发由主代理负责。绝不
+  退让：审查者始终只读且绝不是所评估内容的作者，两个写入者
+  绝不在同一区域：
+  `.agents/skills/workflows/references/delegation.md`。
+- 证明改动了什么以及依赖它的部分，本地提交前进行独立审查；
+  绝不推送：`.agents/skills/workflows/references/verification.md`。
+- 在执行或调查的模式中使用原生任务列表，绝不在
+  `BRAIN` 或 `COMMIT` 中使用，并关闭已完成条目。
+- 回复简短、直接并使用用户的语言，结果先行，不加
+  标准化状态，也不加用户未要求的技术细节：
+  `.agents/skills/workflows/references/communication.md`。
+- 触及文件的大小遵循 300/450/600 策略（或项目限制），
+  对话中说明理由并在审查中核实的结构性例外除外：
+  `.agents/skills/workflows/references/verification.md`。
+
+## Idioma
+
+Workflows 包的文档和操作指令使用简体中文。代码、标识符以及代码注释和技术说明保持英文；不产生双语版本。所有面向用户的正常消息，包括进度更新、提问、任务列表和最终答复，必须使用巴西葡萄牙语。对于提供商原生公开的推理输出，优先使用英语；这一偏好不改变正常消息的语言。子代理遵循同一规则。
 <!-- WORKFLOWS_END -->
 
-# Manutencao deste repositorio (local, nao distribuida)
+# 本仓库维护（本地，不随分发）
 
-Vale para quem cria, altera ou reorganiza skills, referencias, regras ou instrucoes
-deste pacote. O bloco entre `<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->` e
-o que se distribui; esta secao fica so aqui.
+适用于创建、修改或重组本包的技能、参考文档、规则或指令的人。
+`<!-- WORKFLOWS_START -->` 与 `<!-- WORKFLOWS_END -->` 之间的块
+是要分发的内容；本章节仅留在本仓库。
 
-- Escreva objetivo, contexto necessario, restricoes e o resultado que caracteriza
-  conclusao.
-- Descricao de skill curta e especifica, com condicao clara de uso e sem gatilho
-  amplo ou sobreposto.
-- A entrada encaminha; o detalhe fica em referencia carregada conforme a tarefa.
-- Oriente a leitura pelo assunto afetado: alteracao pequena nao exige estudar o
-  repositorio inteiro.
-- Prefira objetivo e criterio claro a receita rigida que prescreve cada etapa.
-- Reavalie regra antiga: remova redundancia, conflito e restricao desnecessaria sem
-  perder requisito valido.
-- Considere os modelos e harnesses atendidos; recomendacao de um modelo nao e
-  universal.
-- Expresse autorizacao e limite com precisao, para o trabalho seguro ja autorizado
-  continuar sem confirmacao repetida.
-- Exija verificacao proporcional, aproveitando evidencia valida e sem repeticao
-  ritual.
-- Defina conclusao e condicao de parada: a primeira implementacao nao encerra
-  entrega que ainda exige integracao ou verificacao.
-- Simplificar nao autoriza remover permissao, protecao, requisito ou comportamento
-  combinado; preserve a independencia do revisor, sua restricao de escrita e a
-  diferenca de delegacao entre os harnesses.
-- Cada regra tem uma fonte principal; os outros documentos encaminham para ela, sem
-  reproducao extensa que possa divergir.
+- 写明目标、必要上下文、约束条件，以及标志
+  完成的结果。
+- 技能描述简短且具体，使用条件明确，不含宽泛或
+  重叠的触发条件。
+- 入口只做转发；细节放在按任务加载的参考文档中。
+- 按受影响的主题引导阅读：小改动不必研究
+  整个仓库。
+- 优先使用目标与明确标准，而非规定每个步骤的僵硬配方。
+- 重新评估旧规则：删除冗余、冲突和不必要的限制，
+  但不丢失有效需求。
+- 考虑所服务的模型与 harness；某个模型的推荐并非
+  通用。
+- 精确表达授权与边界，使已授权的安全工作
+  无需重复确认即可继续。
+- 要求与风险相称的验证，利用有效证据且不做
+  仪式化重复。
+- 定义完成与停止条件：首次实现并不结束
+  仍需集成或验证的交付。
+- 简化并不授权删除权限、保护、需求或已约定的
+  行为；应当保持审查者的独立性、其写入限制，以及
+  各 harness 之间委派方式的差异。
+- 每条规则有一个主要来源；其他文档转发至它，
+  不做可能产生分歧的大段复述。

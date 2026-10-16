@@ -3,13 +3,13 @@
 #Include lib\prompt_attachment.ahk
 
 ; Workflows PromptPad
-; Injeta o comando do modo no prompt ativo.
-; Ctrl+CapsLock+V salva o texto do clipboard como .md em .local/prompts/ e cola
-; SOMENTE o caminho absoluto do arquivo como texto puro na janela de destino; se
-; o foco mudar antes do Ctrl+V a colagem e cancelada (sem roubar foco) e o status
-; reporta apenas o que aconteceu.
-; A lista de modos reflete .agents/skills/workflows/SKILL.md (fonte de verdade).
-; Limites: sem backend, sem daemon, sem contagem fixa de agentes, sem hooks.
+; Injects the mode command into the active prompt.
+; Ctrl+CapsLock+V saves the clipboard text as a .md in .local/prompts/ and pastes
+; ONLY the absolute file path as plain text into the target window; if the focus
+; changes before Ctrl+V the paste is canceled (without stealing focus) and the
+; status reports only what happened.
+; The mode list reflects .agents/skills/workflows/SKILL.md (source of truth).
+; Limits: no backend, no daemon, no fixed agent count, no hooks.
 
 SendMode "Input"
 SetWorkingDir A_ScriptDir
@@ -43,7 +43,7 @@ ScrollLock:: {
 
 #HotIf GetKeyState("ScrollLock", "T")
 
-; --- Modos oficiais (Numpad) ---
+; --- Official modes (Numpad) ---
 Numpad1::PastePrompt("$workflows mode=DELIVER")
 Numpad2::PastePrompt("$workflows mode=REVIEW")
 Numpad3::PastePrompt("$workflows mode=COMMIT")
@@ -56,8 +56,8 @@ Numpad9::PastePrompt("$workflows mode=RESEARCH.DEEP")
 
 #HotIf
 
-; O prefixo do combo suprime o toggle nativo durante o atalho; fora do combo o
-; CapsLock continua alternando normalmente no key-up.
+; The combo prefix suppresses the native toggle during the shortcut; outside the
+; combo CapsLock keeps toggling normally on key-up.
 *CapsLock::CapsLockNoop()
 CapsLock up::ToggleCapsLock()
 

@@ -1,19 +1,19 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Recarrega a instancia ativa do Prompt Pad deste repositorio.
+  Reloads the active Prompt Pad instance of this repository.
 .DESCRIPTION
-  Confere que os modos do script AHK refletem a tabela de modos do SKILL.md,
-  descobre o executavel do AutoHotkey v2, seleciona as instancias cujo argumento
-  de script, apos o parsing fiel da linha de comando, aponta exatamente para o
-  caminho autorizado (comparacao exata, sem diferenciar maiusculas) ou para um
-  caminho legado constante, encerra somente essas instancias, reaponta o atalho
-  de Startup apenas quando ele ja aponta para um desses caminhos, inicia o script
-  atualizado e confirma a nova instancia pelo caminho exato. Com -ListOnly, faz a
-  descoberta do executavel, a selecao de instancias e a checagem de sincronia,
-  imprime as instancias selecionadas em linhas legiveis por maquina
-  (INSTANCE;PID=..;KIND=..;SCRIPT=..) e sai antes de encerrar, iniciar ou tocar no
-  Startup. Nao toca em outros processos do AutoHotkey.
+  Checks that the AHK script's modes reflect the SKILL.md mode table,
+  discovers the AutoHotkey v2 executable, selects the instances whose script
+  argument, after faithful command-line parsing, points exactly to the
+  authorized path (exact comparison, case-insensitive) or to a constant
+  legacy path, terminates only those instances, re-points the Startup
+  shortcut only when it already points to one of those paths, starts the
+  updated script and confirms the new instance by the exact path. With
+  -ListOnly, it does the executable discovery, the instance selection and the
+  sync check, prints the selected instances in machine-readable lines
+  (INSTANCE;PID=..;KIND=..;SCRIPT=..) and exits before terminating, starting or
+  touching Startup. It does not touch other AutoHotkey processes.
 #>
 [CmdletBinding()]
 param(

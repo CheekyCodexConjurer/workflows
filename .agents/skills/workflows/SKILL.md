@@ -1,94 +1,51 @@
 ---
 name: workflows
-description: Contrato dos modos workflows, ativado por $workflows mode=MODE ou /workflows mode=MODE. Sem modo explicito vale BRAIN, consultivo e individual; permissoes por modo, paralelismo util, prova, revisao independente e commit local.
+description: workflows 模式的契约，由 $workflows mode=MODE 或 /workflows mode=MODE 激活。无显式模式时适用 BRAIN，咨询式且单独执行；按模式的权限、有效并行、证明、独立审查与本地提交。
 license: MIT
 ---
 
 # Workflows
 
-O operador escolhe a intencao pelo modo; o agente escolhe a profundidade e a
-estrategia. Sem modo explicito vale **BRAIN**, o modo consultivo.
+操作者通过模式选择意图；代理选择深度与策略。无显式模式时适用 **BRAIN**，即咨询模式。
 
-`$workflows mode=<MODE>` e `/workflows mode=<MODE>` sao equivalentes; o texto
-seguinte e o contexto da tarefa, e modo desconhecido nao e alias. Verbo
-imperativo nao autoriza executar nem troca de modo: recomende o modo explicito e
-aguarde.
+`$workflows mode=<MODE>` 与 `/workflows mode=<MODE>` 等价；其后的文本是任务的上下文，未知模式不是别名。祈使式动词不授权执行，也不切换模式：应当建议显式模式并等待。
 
-## Modos
+## 模式
 
-| Modo | Permissao | O que permite fechar |
+| 模式 | 权限 | 允许完成的事项 |
 |---|---|---|
-| RESEARCH.DEEP | no-write | pesquisa reunida com fontes, no formato pedido |
-| DELIVER | write | implementar, testar, revisar e commitar; nunca push |
-| REVIEW | no-write | achados demonstrados; nunca reparar automatico |
-| COMMIT | git-only | organizar commits locais logicos; nunca push |
-| BUG.INV | no-write | causa/hipoteses com evidencia e proxima observacao |
-| BUG.FIX | write | regressao comprovada, revisao e commits locais |
-| DEBUG | write | prova funcional, limpeza, revisao e commits locais |
-| AUDIT.FIX | write | cobertura declarada; P0-P2 tratados; revisao e commits locais |
-| BRAIN | no-write | conversa consultiva individual; nao executa nem implementa |
+| RESEARCH.DEEP | no-write | 按所要求的格式交付汇集了来源的研究 |
+| DELIVER | write | 实现、测试、审查并提交；绝不推送 |
+| REVIEW | no-write | 已证明的发现的问题；绝不自动修复 |
+| COMMIT | git-only | 组织逻辑的本地提交；绝不推送 |
+| BUG.INV | no-write | 带证据的原因/推测以及下一次观察 |
+| BUG.FIX | write | 已证明的回归、审查与本地提交 |
+| DEBUG | write | 功能证明、清理、审查与本地提交 |
+| AUDIT.FIX | write | 已声明的覆盖范围；P0-P2 已处理；审查与本地提交 |
+| BRAIN | no-write | 单独的咨询式对话；不执行也不实现 |
 
-Operacao de cada modo, excecoes e o que nao fecha: `references/modes.md`.
+各模式的操作、例外以及不能完成的事项：`references/modes.md`。
 
-## Regras
+## 规则
 
-1. **O modo persiste** ate fechamento, cancelamento ou substituicao explicita, e
-   ninguem troca de modo sozinho. Sem modo explicito a conversa comeca em
-   **BRAIN**, consultivo, individual e sem escrita; esclarecimento sem modo mantem
-   o modo da tarefa em andamento e, encerrada a tarefa executora, pedido sem modo
-   volta a `BRAIN`. Citar, discutir ou pedir prompt de outro modo e conteudo da
-   conversa, nao troca de modo; a escolha explicita do usuario substitui `BRAIN`
-   sem cancelar o modo antes (`references/modes.md`).
-2. **A permissao vem do modo, nunca do texto**: estrategia, fase, subagente ou
-   pedido escrito em um prompt nao ampliam permissao. Modo no-write investiga,
-   testa e diagnostica a fundo, inclusive em ambiente descartavel, mas nao altera
-   produto, configuracao versionada, dados reais nem Git, e nao converte achado em
-   reparo.
-3. **Consulta estrutural usa CodeGraph primeiro**: simbolos, caminhos de chamada,
-   impacto e arquitetura, passando o caminho do projeto da conversa; preparar e
-   atualizar o indice vale em todos os modos. Sem indice aplicavel, leia a menor
-   parte que responde.
-4. **Preserve o trabalho existente e o escopo**: sem reset, pull, merge, push,
-   publicacao ou destruicao sem pedido explicito, e sem expor segredos; correcao
-   posterior vira commit novo, nunca amend ou rebase.
-5. **Paralelismo util na tarefa inteira**: fora de `BRAIN`, distribua partes
-   independentes assim que elas existirem - planejamento, investigacao, execucao,
-   prova e **revisao inclusive** - reavalie a cada etapa e reutilize agente com
-   contexto quando isso nao causar espera. No DSH a delegacao alcanca dois niveis
-   quando a sessao oferece a capacidade, e ali o revisor tambem subdivide a parte que
-   recebeu mantendo o descendente somente-leitura; nos demais harnesses a distribuicao
-   e do principal. Pedido explicito do usuario de nao usar subagentes nunca e
-   ignorado.
-   Nunca cedem: **revisor somente-leitura e nunca autor** do que avalia, dele ou de
-   seus descendentes, e **dois escritores nunca na mesma area**
-   (`references/delegation.md`).
-6. **Prova antes de fechar**: teste o que mudou e o que depende disso, reusando
-   prova valida enquanto comando e arquivos cobertos nao mudarem; suite completa,
-   RED/GREEN e mutacao nao sao ritual. A conferencia cobre cada exigencia ->
-   arquivo ou commit -> verificacao que comprova, sem exibi-la automaticamente na
-   resposta (`references/verification.md`).
-7. **Revisao independente antes do commit**: revisor nao-autor e somente-leitura
-   confere o pedido completo, as exigencias e as provas, e devolve cobertura,
-   P0-P2 demonstrados e veredito. Sem revisor independente nao se inventa
-   aprovacao: declare a pendencia.
-8. **Commit local, nunca push**: um unico escritor no index e apenas o conteudo
-   aprovado da tarefa (`references/verification.md`).
-9. **Lista nativa de tarefas** mostra andamento nos modos que executam ou
-   investigam, nunca em `BRAIN` ou `COMMIT`; atualize quando uma etapa comeca,
-   termina ou bloqueia e feche os itens concluidos antes da resposta final
-   (`references/communication.md`).
-10. **Resposta ao usuario**: resultado primeiro, curto, direto e natural, no
-    idioma do usuario, sem status padronizado e sem detalhe tecnico que ele nao
-    pediu (`references/communication.md`).
+1. **模式持续有效**，直到收尾、取消或显式替换，且任何人不得自行切换模式。无显式模式时对话以 **BRAIN** 开始，即咨询式、单独执行且不写入；无模式的澄清保持进行中任务的模式，而在执行类任务收尾后，无模式的请求回到 `BRAIN`。引用、讨论或索要另一模式的提示词属于对话内容，不构成模式切换；用户的显式选择替换 `BRAIN`，无需先取消该模式（`references/modes.md`）。
+2. **权限来自模式，绝不来自文本**：策略、阶段、子代理或写在提示词中的请求都不扩大权限。no-write 模式可以深入调查、测试和诊断，包括在一次性环境中，但不得修改产品、版本化配置、真实数据或 Git，也不得把发现的问题转变为修复。
+3. **结构查询优先使用 CodeGraph**：符号、调用路径、影响与架构，并传入对话项目的路径；准备和更新索引在所有模式中均可用。没有适用的索引时，只阅读能够回答的最小部分。
+4. **保持既有工作与范围**：无显式请求不得 reset、pull、merge、push、发布或破坏，也不得泄露机密；后续修复成为新的提交，绝不使用 amend 或 rebase。
+5. **在任务全程有效并行**：除 `BRAIN` 外，独立部分一出现就分发——规划、调查、执行、证明以及**审查也包含在内**——在每个阶段重新评估，并复用带上下文的代理，只要这不会造成等待。在 DSH 中，当会话提供该能力时委派可达两个层级，且在那里审查者也可以细分其收到的部分，同时保持下级代理为只读；在其余 harness 中分发由主代理负责。用户明确要求不使用子代理的请求绝不被忽略。
+   绝不让渡：**审查者只读且绝不为所评估内容的作者**，无论是自己的还是其下级代理的，并且**两个写入者绝不在同一区域**（`references/delegation.md`）。
+6. **收尾前证明**：测试所改动的部分以及依赖它的部分，在命令和涉及的文件未变时复用有效证据；完整测试套件、RED/GREEN 与变异测试不是仪式。核对覆盖每项要求 -> 文件或提交 -> 予以证明的验证，但不要自动在回复中展示它（`references/verification.md`）。
+7. **提交前独立审查**：非作者且只读的审查者核对完整请求、各项要求与证据，并返回覆盖范围、已证明的 P0-P2 与判定。没有独立审查者时不得凭空认定批准：应当声明该遗留事项。
+8. **本地提交，绝不推送**：暂存区只有一个写入者，且只包含本任务已批准的内容（`references/verification.md`）。
+9. **原生任务列表**展示执行类或调查类模式的进展，绝不在 `BRAIN` 或 `COMMIT` 中使用；在某个阶段开始、结束或被阻塞时更新，并在最终回复前关闭已完成项（`references/communication.md`）。
+10. **对用户的回复**：结果先行，简短、直接且自然，使用用户的语言，不带标准化状态，也不带用户未要求的技术细节（`references/communication.md`）。
 
-## Leia sob demanda (em `references/`)
+## 按需阅读（位于 `references/`）
 
-- `modes.md`: operacao e permissoes de cada modo, BRAIN unificado e excecoes.
-- `delegation.md`: frentes, papeis, reuso de agente e espera nativa.
-- `verification.md`: prova, revisao independente, tamanho do arquivo e commit.
-- `communication.md`: comunicacao com o usuario, conferencia da entrega, lista de
-  tarefas e retomada de sessao.
-- `research.md`: RESEARCH.DEEP, fontes e limites da evidencia.
+- `modes.md`：各模式的操作与权限、统一的 BRAIN 与例外。
+- `delegation.md`：工作线、角色、代理复用与原生等待。
+- `verification.md`：证明、独立审查、文件大小与提交。
+- `communication.md`：与用户的沟通、交付核对、任务列表与会话恢复。
+- `research.md`：RESEARCH.DEEP、来源与证据的边界。
 
-Afirmacao externa, atual ou de alto impacto exige a skill `evidence-first` antes
-de afirmar ou agir.
+外部、实时或高影响的断言，在断言或行动之前需要 `evidence-first` 技能。

@@ -1,112 +1,112 @@
 # workflows
 
-Pacote leve de skills e orientações para conduzir tarefas em diferentes harnesses
-(DeepSeek Harness, Codex App e Antigravity). É só texto: skills, referências curtas
-e um bloco de regras no `AGENTS.md`. Não exige Node, PowerShell, plugin próprio,
-hooks, servidor, configuração de projeto nem comandos `wf-*` para funcionar.
+用于在不同 harness（DeepSeek Harness、Codex App 和 Antigravity）中推进任务的轻量级
+技能与指南包。它只是文本：技能、简短参考文档
+以及 `AGENTS.md` 中的规则块。运行时不需要 Node、PowerShell、自有插件、
+hooks、服务器、项目配置，也不需要 `wf-*` 命令。
 
-## O que tem dentro
+## 里面有什么
 
 ```text
 .
-├── AGENTS.md                     bloco portável (WORKFLOWS_START/END) + manutenção local
+├── AGENTS.md                     可移植块（WORKFLOWS_START/END）+ 本地维护
 ├── README.md
 ├── LICENSE
-├── ahk/                          atalhos pessoais (independentes do pacote)
-│   ├── workflows_prompt_pad.ahk  numpad injeta o comando do modo
-│   ├── lib/prompt_attachment.ahk .md local + caminho absoluto no clipboard
-│   └── reload-prompt-pad.ps1     recarrega a instância deste script
+├── ahk/                          个人快捷键（独立于包）
+│   ├── workflows_prompt_pad.ahk  小键盘注入模式命令
+│   ├── lib/prompt_attachment.ahk 本地 .md + 剪贴板中的绝对路径
+│   └── reload-prompt-pad.ps1     重新加载本脚本的实例
 └── .agents/skills/
     ├── workflows/
-    │   ├── SKILL.md              entrada: modos e regras do contrato
-    │   ├── agents/openai.yaml    metadados de UI do Codex App (opcional)
-    │   └── references/           leitura sob demanda
-    │       ├── modes.md          permissões e operação de cada modo
-    │       ├── delegation.md     frentes, papéis e espera nativa
-    │       ├── verification.md   prova, revisão, tamanho e commit
-    │       ├── communication.md  comunicação com o usuário, conferência da entrega,
-    │       │                     lista de tarefas e retomada
-    │       └── research.md       RESEARCH.DEEP, fontes e limites
-    ├── codegraph/SKILL.md        exploração estrutural CodeGraph-first
-    └── evidence-first/SKILL.md   verificação de fatos antes de afirmar ou agir
+    │   ├── SKILL.md              入口：模式与契约规则
+    │   ├── agents/openai.yaml    Codex App 的 UI 元数据（可选）
+    │   └── references/           按需阅读
+    │       ├── modes.md          各模式的权限与操作
+    │       ├── delegation.md     工作线、角色与原生等待
+    │       ├── verification.md   证据、审查、大小与提交
+    │       ├── communication.md  与用户的沟通、交付核对、
+    │       │                     任务列表与恢复
+    │       └── research.md       RESEARCH.DEEP、来源与限制
+    ├── codegraph/SKILL.md        结构探索 CodeGraph-first
+    └── evidence-first/SKILL.md   在断言或行动前验证事实
 ```
 
-Cada regra tem uma fonte principal: o `SKILL.md` traz a tabela de modos e as
-regras essenciais; as referências detalham um assunto cada. Nada obriga a ler o
-pacote inteiro antes de começar.
+每条规则有一个主要来源：`SKILL.md` 提供模式表格和
+基本规则；各参考文档各自详述一个主题。没有任何东西
+要求你在开始前读完整个包。
 
-O `AGENTS.md` tem duas partes. A primeira é o bloco portável, delimitado por
-`<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->`: é o que se distribui, tanto
-para outros repositórios quanto para o `AGENTS.md` global dos harnesses. A segunda é
-a seção de manutenção, que fica apenas neste repositório e orienta quem edita as
-próprias skills e instruções; ela não acompanha a distribuição.
+`AGENTS.md` 有两部分。第一部分是可移植块，由
+`<!-- WORKFLOWS_START -->` 和 `<!-- WORKFLOWS_END -->` 界定：它是分发的内容，
+既可分发到其他仓库，也可分发到各 harness 的全局 `AGENTS.md`。第二部分是
+维护章节，仅保留在本仓库，用于指导编辑自身
+技能和指令的人；它不随分发。
 
-## Como usar
+## 如何使用
 
-Você escolhe a intenção pelo modo; o agente escolhe a profundidade e a estratégia.
-O texto depois do comando é o contexto da tarefa. Sem modo explícito vale
-`BRAIN`, o modo consultivo: conversa, investiga, confere o que já existe e
-pergunta apenas a decisão importante, sem alterar nada. Implementar exige modo
-explícito.
+你通过模式选择意图；代理选择深度和策略。
+命令之后的文本是任务的上下文。无显式模式时
+`BRAIN` 生效，即咨询模式：对话、调查、核对已有内容，并且
+只询问重要决策，不改变任何东西。实施需要
+显式模式。
 
 ```text
-$workflows mode=RESEARCH.DEEP     pesquisa profunda
-$workflows mode=DELIVER           entrega completa ponta a ponta
-$workflows mode=REVIEW            revisão sem escrita
-$workflows mode=COMMIT            organiza a worktree em commits locais
-$workflows mode=BUG.INV           investigação de bug sem edição
-$workflows mode=BUG.FIX           correção de bug + regressão
-$workflows mode=DEBUG             investigação + correção
-$workflows mode=AUDIT.FIX         auditoria ampla + correção
-$workflows mode=BRAIN             conversa consultiva (padrão sem modo; não implementa)
+$workflows mode=RESEARCH.DEEP     深度研究
+$workflows mode=DELIVER           端到端完整交付
+$workflows mode=REVIEW            无写入审查
+$workflows mode=COMMIT            将工作树整理为本地提交
+$workflows mode=BUG.INV           不编辑的 bug 调查
+$workflows mode=BUG.FIX           bug 修复 + 回归
+$workflows mode=DEBUG             调查 + 修复
+$workflows mode=AUDIT.FIX         广泛审计 + 修复
+$workflows mode=BRAIN             咨询对话（无模式时的默认；不实施）
 ```
 
-`DELIVER` é o único modo geral de implementação e termina em commit local, nunca em
-push. `REVIEW` e `BUG.INV` são somente leitura, `AUDIT.FIX` só por invocação
-explícita e `COMMIT` mexe apenas no Git. `BRAIN` é o modo consultivo padrão,
-individual, e uma escolha explícita de outro modo o substitui sem cancelamento
-separado; `ALINHAMENTO` não existe mais, foi incorporado ao `BRAIN`. A matriz
-completa está no `SKILL.md`.
+`DELIVER` 是唯一的通用实施模式，并以本地提交结束，绝不
+推送。`REVIEW` 和 `BUG.INV` 为只读，`AUDIT.FIX` 仅通过显式
+调用，`COMMIT` 只改动 Git。`BRAIN` 是默认的咨询模式，
+单独执行，显式选择其他模式即替代它，无需
+单独取消；`ALINHAMENTO` 已不存在，并入 `BRAIN`。完整矩阵
+在 `SKILL.md` 中。
 
-## Instalação
+## 安装
 
-Instalar é copiar texto; não há script.
+安装就是复制文本；没有脚本。
 
-1. **Skills** — copie as três pastas de `.agents/skills/` para a raiz de skills do
-   harness: `%USERPROFILE%\.agents\skills` (Codex App) e `%USERPROFILE%\.dsh\skills`
-   ou `$env:DSH_HOME\skills` (DeepSeek Harness). Não deixe uma cópia antiga de mesmo
-   nome em outra raiz: skills homônimas não são mescladas e podem conflitar.
-2. **Regras** — copie apenas o conteúdo que está entre
-   `<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->` no
-   [`AGENTS.md`](AGENTS.md) deste repositório, para dentro do bloco delimitado
-   pelos mesmos marcadores no `AGENTS.md` global do harness
-   (`%USERPROFILE%\.dsh\AGENTS.md` no DSH e `%USERPROFILE%\.codex\AGENTS.md` no
-   Codex), preservando o texto pessoal que estiver fora dos marcadores. A seção de
-   manutenção deste repositório não acompanha essa distribuição.
-3. **Sessão nova** — o texto só é lido ao abrir uma conversa. Depois de atualizar,
-   abra uma sessão nova; conversas em andamento continuam com o que já leram.
+1. **技能** — 将 `.agents/skills/` 中的三个文件夹复制到 harness 的
+   技能根目录：`%USERPROFILE%\.agents\skills`（Codex App）和
+   `%USERPROFILE%\.dsh\skills` 或 `$env:DSH_HOME\skills`（DeepSeek Harness）。
+   不要在另一个根目录留下同名的旧副本：同名技能不会被合并，可能冲突。
+2. **规则** — 只复制本仓库
+   [`AGENTS.md`](AGENTS.md) 中位于
+   `<!-- WORKFLOWS_START -->` 和 `<!-- WORKFLOWS_END -->` 之间的内容，
+   放入 harness 全局 `AGENTS.md` 中由相同标记界定的块内
+   （DSH 中为 `%USERPROFILE%\.dsh\AGENTS.md`，Codex 中为
+   `%USERPROFILE%\.codex\AGENTS.md`），保留标记之外的个人文本。本仓库的
+   维护章节不随该分发。
+3. **新会话** — 文本只在打开对话时读取。更新之后，打开新会话；
+   进行中的对话继续使用它们已读取的内容。
 
-Para usar as regras apenas em um projeto, copie para a raiz dele o bloco portável do
-`AGENTS.md`, e não a seção de manutenção: o que se distribui é o conteúdo entre
-`<!-- WORKFLOWS_START -->` e `<!-- WORKFLOWS_END -->`. As skills continuam
-opcionais, em `.agents/skills/`.
+若只想在某个项目中使用规则，请把 `AGENTS.md` 的可移植块复制到该项目根目录，
+而不是维护章节：分发的内容是
+`<!-- WORKFLOWS_START -->` 和 `<!-- WORKFLOWS_END -->` 之间的部分。技能仍然
+是可选的，位于 `.agents/skills/`。
 
 ## CodeGraph
 
-Ferramenta externa e opcional à instalação deste pacote: a skill `codegraph`
-orienta a exploração estrutural (símbolos, caminhos de chamada, impacto) e a
-preparação do índice (`init`, `index`, `sync`), autorizada em todos os modos.
-Nenhuma funcionalidade do CodeGraph é reimplementada aqui. Para expô-lo como MCP,
-use o mecanismo oficial do harness.
+本包安装之外的外部可选工具：`codegraph` 技能
+指导结构探索（符号、调用路径、影响）以及
+索引准备（`init`、`index`、`sync`），在所有模式中均获授权。
+这里不重新实现 CodeGraph 的任何功能。若要将它作为 MCP 暴露，
+请使用 harness 的官方机制。
 
 ## Prompt Pad (AutoHotkey)
 
-Preservado e independente do pacote de skills. Script:
-`ahk/workflows_prompt_pad.ahk` (AutoHotkey v2). Com o pad ativado (`ScrollLock`
-ligado), o teclado numérico injeta o comando do modo no prompt ativo; o script
-inicia desligado.
+保留且独立于技能包。脚本：
+`ahk/workflows_prompt_pad.ahk`（AutoHotkey v2）。pad 激活时（`ScrollLock`
+开启），数字键盘向当前活动输入框注入模式命令；脚本
+启动时处于关闭状态。
 
-| Tecla | Comando |
+| 按键 | 命令 |
 |---|---|
 | `Numpad1` | `$workflows mode=DELIVER` |
 | `Numpad2` | `$workflows mode=REVIEW` |
@@ -122,37 +122,35 @@ inicia desligado.
 powershell -NoProfile -File ahk\reload-prompt-pad.ps1
 ```
 
-A rotina confere que os modos do AHK refletem a tabela do `SKILL.md` (avisa e
-segue se o arquivo não existir), seleciona apenas as instâncias cujo argumento de
-script aponta exatamente para este repositório, reaponta o atalho de Startup que já
-aponta para ele e confirma a instância nova pelo caminho exato. `-ListOnly` mostra
-a seleção sem encerrar nada.
+该例程核对 AHK 的模式是否与 `SKILL.md` 的表格一致（文件不存在时
+会提示并继续），只选择脚本参数精确指向本仓库的实例，
+重新指向已指向它的 Startup 快捷方式，并通过精确路径确认新
+实例。`-ListOnly` 只显示选择结果，不结束任何进程。
 
-### Atalho de anexo de prompt
+### 提示词附件快捷键
 
-`Ctrl + CapsLock + V` salva o texto atual do clipboard em `.local/prompts/<timestamp>.md`
-e cola apenas o caminho absoluto desse arquivo, como texto puro: sem FileDrop, sem
-anexo e sem enviar nada. Quem interpreta o caminho é o aplicativo de destino. Os
-prompts ficam só no disco local, em `.local/`, que não é versionado.
+`Ctrl + CapsLock + V` 将剪贴板当前文本保存到 `.local/prompts/<timestamp>.md`，
+并只粘贴该文件的绝对路径，作为纯文本：没有 FileDrop，
+没有附件，也不发送任何内容。解释该路径的是目标应用。提示词
+只留在本地磁盘的 `.local/` 中，该目录不受版本控制。
 
-## Limitações
+## 限制
 
-- Permissão de modo é contrato de comportamento, não sandbox: quem bloqueia escrita
-  ou terminal é o harness (sandbox, presets de permissão, filtro de ferramentas por
-  agente). Onde não houver isolamento nativo, a capacidade ausente é declarada.
-- A delegação em dois níveis (um subagente distribui partes do próprio escopo) é
-  política exclusiva do DeepSeek Harness: no Codex App e no Antigravity a
-  distribuição continua com o principal, e harness desconhecido segue o que a
-  sessão realmente expõe. Escrever a permissão no texto não habilita capacidade
-  ausente na sessão.
-- A revisão independente depende de o harness abrir um contexto somente leitura
-  separado. Sem isso, a pendência é declarada, nunca simulada.
-- A distribuição instalada é uma cópia manual: nada sincroniza sozinho, e alterar o
-  repositório não altera as cópias já instaladas.
-- O CodeGraph não indexa `.ps1`, `.ahk` nem `.md`; nesses casos a leitura direta
-  continua sendo o caminho.
+- 模式权限是行为契约，不是 sandbox：阻止写入或终端的是
+  harness（sandbox、权限预设、按代理的工具过滤）。没有原生隔离时，
+  缺失的能力会被声明。
+- 两层委派（一个子代理分发自身范围的各部分）是
+  DeepSeek Harness 独有的策略：在 Codex App 和 Antigravity 中，
+  分发仍由主代理负责，未知 harness 则遵循会话实际暴露的能力。
+  在文本中写入权限，并不会启用会话中缺失的能力。
+- 独立审查取决于 harness 是否打开一个单独的只读上下文。
+  没有这一点时，遗留事项会被声明，绝不模拟。
+- 安装后的分发是手动副本：没有任何东西会自动同步，修改
+  仓库也不会改变已安装的副本。
+- CodeGraph 不索引 `.ps1`、`.ahk` 和 `.md`；在这些情况下，直接阅读
+  仍是正确路径。
 
-## Licença
+## 许可证
 
-MIT — Copyright (c) 2026 Matheus. Conteúdo adaptado do repositório
-`codex-workflows-prompt-pad` (mesma licença).
+MIT — Copyright (c) 2026 Matheus. 内容改编自仓库
+`codex-workflows-prompt-pad`（同一许可证）。

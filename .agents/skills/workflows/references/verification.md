@@ -1,122 +1,56 @@
-# Prova, revisao, tamanho e commit
+# 证据、审查、大小与提交
 
-## Prova proporcional
+## 按比例的验证
 
-Antes de mudar, nomeie o comportamento esperado, a falha e a verificacao
-suficiente. Selecione os testes por risco, dependencias e caminhos afetados:
-durante a correcao rode o que cobre o comportamento alterado; no fechamento, uma
-cobertura especifica suficiente satisfaz a prova. A suite completa nao e exigida
-por rotina: fica para pedido explicito do usuario ou para mudanca de alcance amplo
-com justificativa.
+在改动之前，先指明预期行为、故障以及充分的验证。按风险、依赖关系与受影响的路径选择测试：修复期间运行覆盖被改动行为的内容；在收尾时，充分的针对性覆盖即满足证据要求。完整测试套件不是例行要求：它留给用户的明确请求，或留给有正当理由的大范围改动。
 
-Uma prova valida se **reusa** enquanto o comando, a definicao relevante e os
-arquivos cobertos nao mudarem; edicao em arquivo sem relacao com a cobertura nao a
-invalida. **A verificacao que conta e a que rodou depois da ultima edicao que
-afeta o que ela cobre**: mudanca no comando ou em arquivo coberto exige rodar de
-novo. Registre exatamente quais testes e quais arquivos foram cobertos e nunca
-apresente teste parcial como suite completa.
+只要命令、相关定义和所覆盖的文件没有变化，有效的证据就**可以复用**；与覆盖无关的文件发生编辑不会使其失效。**有效的验证是在最后一次影响其所覆盖内容的编辑之后运行的验证**：命令或所覆盖文件发生变化时，必须重新运行。准确记录覆盖了哪些测试和哪些文件，绝不要把部分测试当作完整测试套件来呈现。
 
-Conferencia em lote: quando a prova percorre muitos arquivos, registros ou casos
-independentes entre si, faca a conferencia numa unica execucao que imprime so o
-resultado agregado do valor, estado ou efeito esperado (contagem, agregacao,
-invariantes, varredura de padrao), em vez de N leituras ou N verificacoes
-separadas; o material bruto fica fora do contexto. A regra muda como a prova roda,
-nao quais casos ela precisa cobrir. Em fluxo sequencial, em que cada passo depende
-do resultado anterior, a conferencia segue passo a passo.
+批量核查：当证据需要遍历许多彼此独立的文件、记录或案例时，应在一次执行中完成核查，只输出期望的值、状态或效果的汇总结果（计数、聚合、不变量、模式扫描），而不是 N 次单独读取或 N 次单独验证；原始材料留在上下文之外。该规则改变的是证据的运行方式，而不是它必须覆盖哪些案例。在每一步都依赖前一步结果的顺序流程中，核查逐步进行。
 
-RED/GREEN e mutacao valem para a parte alterada, quando fizerem sentido, nunca
-como cerimonia; **falha de infraestrutura, erro de spawn ou timeout nao valem como
-prova de falha do produto**. Asserte resultado, valores, estado e efeitos: contar
-chamadas ou procurar frases nao prova comportamento. Teste necessario ausente ou
-falho continua bloqueando o fechamento.
+RED/GREEN 与变异测试适用于被改动的部分，且仅在有意义时使用，绝不作为仪式；**基础设施故障、spawn 错误或超时不能作为产品故障的证据**。断言结果、值、状态与效果：统计调用次数或查找语句并不能证明行为。必要测试缺失或失败仍然阻塞收尾。
 
-## Conferencia da entrega
+## 交付核查
 
-| Exigencia | Onde (arquivo/commit) | Verificacao que prova | Estado |
+| 要求 | 位置（文件/提交） | 可证明的验证 | 状态 |
 |---|---|---|---|
-| 1: cada exigencia do pedido, sem omissao | caminho ou revisao | comando/observacao e resultado | atendido / parcial / nao feito / bloqueado |
+| 1：请求中的每项要求，无遗漏 | 路径或修订 | 命令/观察与结果 | 已满足 / 部分完成 / 未完成 / 阻塞 |
 
-Executor e revisor conferem cada exigencia do pedido contra a prova; o revisor
-compara cada linha com o pedido original, nao apenas com o diff ou com o relato.
-Item sem linha ou sem prova e nao feito; parte parcial fica marcada.
+执行者与审查者按证据核查请求中的每项要求；审查者将每一行与原始请求比对，而不只是与 diff 或报告比对。没有对应行或没有证据的条目即为未完成；部分完成的部分要标注出来。
 
-A conferencia e interna: ela nao aparece automaticamente na resposta ao usuario,
-a apresentacao tecnica fica para pedido explicito e nada disso vira arquivo,
-livro ou registro permanente. O detalhe da comunicacao com o usuario esta em
-`communication.md`.
+核查是内部行为：它不会自动出现在给用户的回复中，技术性呈现留给明确请求，这些内容也不会变成文件、台账或永久记录。与用户沟通的细节见 `communication.md`。
 
-## Revisao independente
+## 独立审查
 
-O autor nunca e o unico revisor. Use contexto novo de nao-autor, sempre
-somente-leitura, recebendo o pedido literal, as exigencias, a area atribuida e as
-provas existentes. Sem capacidade nativa ou com subagentes proibidos pelo usuario,
-**nao simule independencia**: declare a pendencia e nao feche como aprovado.
+作者绝不能是唯一的审查者。使用非作者的新上下文，始终只读，接收字面请求、各项要求、所分配的区域与现有证据。没有原生能力或用户禁止使用子代理时，**不要模拟独立性**：声明该遗留事项，并且不要以已批准的方式收尾。
 
-A revisao segue `delegation.md`, inclusive ao distribuir a parte recebida: as
-frentes examinam a mesma versao, a alteracao ainda sem commit entra quando faz parte
-da entrega, e a correcao posterior volta ao revisor que ja conhece aquela parte.
+审查遵循 `delegation.md`，包括在分发所收到的部分时：各工作线检查同一版本，尚未提交的改动属于交付的一部分时应纳入其中，而其后的修复交回已了解该部分的审查者。
 
-A revisao aproveita as provas registradas e so executa teste adicional diante de
-lacuna concreta ou achado proprio; nao repete o que uma prova valida ja mostra.
-Examine toda a parte atribuida e as ligacoes relevantes, reuna os problemas
-comprovados antes de concluir e so entao emita o veredito; um problema critico pode
-ser avisado na hora.
+审查利用已记录的证据，只有在存在具体缺口或自身发现的问题时才执行额外测试；不重复有效证据已经表明的内容。检查所分配的全部内容与相关连接，在得出结论前汇总已证实的问题，然后才给出判定；关键问题可以立即告知。
 
-Cada achado traz local e situacao, resultado esperado e observado, impacto com
-evidencia, causa identificada e a menor correcao recomendada; causa ou solucao que
-ainda seja hipotese fica explicita como hipotese. Gravidade: P0 perda, corrupcao,
-seguranca critica ou indisponibilidade total; P1 requisito combinado ausente ou
-regressao grave sem alternativa viavel; P2 defeito logico ou de contrato
-comprovado; P3/P4 cosmetica, refatoracao opcional, nome ou estilo, sempre como
-conselho separado. Nao aumente a gravidade de um conselho para travar a entrega nem
-rebaixe defeito real para aprovar.
+每个发现的问题都要给出位置与情形、期望结果与实际观察结果、带证据的影响、已识别的原因以及建议的最小修复；仍属推测的原因或方案要明确标为推测。严重程度：P0 为数据丢失、损坏、严重安全问题或完全不可用；P1 为约定的需求缺失，或没有可行替代方案的严重回归；P2 为已证实的逻辑或契约缺陷；P3/P4 为外观、可选重构、命名或风格，始终作为单独的建议。不要为了提高某个建议的严重程度而阻塞交付，也不要为了批准而压低真实缺陷的严重程度。
 
-Saida objetiva: cobertura das exigencias, evidencias e testes examinados, P0-P2
-demonstrados, **veredito** (`APROVADA`, `PARCIAL` ou `REPROVADA`) e identificacao
-real do revisor. `APROVADA` exige as verificacoes necessarias concluidas e zero
-P0-P2 comprovados. Mudanca posterior invalida apenas a parte afetada. O
-encerramento e conquistado: pare quando uma varredura sobre a superficie entregue
-nao encontrar nada P0-P2 novo.
+客观输出：各项要求的覆盖情况、已检查的证据与测试、已证实的 P0-P2、**判定**（`APROVADA`、`PARCIAL` 或 `REPROVADA`）以及审查者的真实身份。`APROVADA` 要求必要的验证均已完成，且没有已证实的 P0-P2。其后的改动只会使受影响的部分失效。收尾是争取来的：当对所交付表面的扫描不再发现新的 P0-P2 时即可停止。
 
-## Tamanho e estrutura do arquivo tocado
+## 所触及文件的大小与结构
 
-Coesao, responsabilidade, acoplamento e legibilidade decidem; linhas apenas
-sinalizam, e a regra vale para o arquivo **tocado** pela tarefa, nunca para o
-repositorio inteiro. Limite explicito do projeto sempre vence as faixas.
+由内聚性、职责、耦合与可读性决定；行数只是信号，且该规则适用于任务**触及**的文件，绝不适用于整个仓库。项目明确的限制始终优先于这些区间。
 
-| Linhas | Exigencia |
+| 行数 | 要求 |
 |---|---|
-| ate 300 | faixa ideal |
-| 301-450 | permitido com uma responsabilidade clara |
-| 451-600 | avaliar a organizacao e justificar a concentracao quando necessario |
-| acima de 600 | modularizar por responsabilidade ou apresentar excecao estrutural concreta, conferida na revisao |
+| 至多 300 | 理想区间 |
+| 301-450 | 在职责清晰的前提下允许 |
+| 451-600 | 评估组织方式，并在必要时说明其集中的理由 |
+| 超过 600 | 按职责模块化，或给出具体的结构性例外，并在审查中核查 |
 
-Dados, arquivos gerados, terceiros, fixtures, schemas coesos e migracoes
-indivisiveis recebem excecao justificada; um arquivo de logica de negocio nao ganha
-excecao apenas por acessar banco de dados. Nunca divida um arquivo artificialmente
-para caber no contador: reduzir o numero sem melhorar a organizacao e achado. As
-justificativas ficam na conversa e na revisao.
+数据、生成的文件、第三方内容、fixtures、内聚的 schemas 以及不可拆分的迁移获得有正当理由的例外；业务逻辑文件不能仅因为访问数据库就获得例外。绝不要为了让计数达标而人为拆分文件：在不改善组织方式的情况下减少行数本身就是发现的问题。理由留在对话与审查中。
 
-## Commit local
+## 本地提交
 
-Somente conteudo da tarefa, validado e com revisao independente aprovada antes do
-primeiro commit. **Nunca push.** Confirme baseline (branch, staged, unstaged,
-untracked, merge ou rebase em andamento), autoria das mudancas e caminhos antes de
-editar, e preserve trabalho existente ou ambiguo. Antes de commitar, confira que o
-index e o conteudo ainda sao os aprovados.
+仅提交任务内容，且在首次提交之前经过验证并获得独立审查的批准。**绝不推送。** 编辑之前确认基线（branch、staged、unstaged、untracked、进行中的 merge 或 rebase）、改动的作者身份与路径，并保留已存在或含义不明确的工作。提交之前，确认暂存区与内容仍是已批准的状态。
 
-Organize por intencao, com codigo e teste da mesma unidade juntos; evite commits que
-so funcionam em par e fragmentacao por arquivo. Um unico escritor no index. Segredos
-ou mudanca nao aprovada bloqueiam sem destruir o staging. Correcao depois vira commit
-novo: sem amend, reset, rebase, pull, merge, push ou checkout destrutivo. No modo
-`COMMIT`, o worktree inteiro e autorizado quando nao ha tarefa anterior, e
-ambiguidade fica pendente.
+按意图组织，同一单元的代码与测试放在一起；避免只有在成对时才能工作的提交，也避免按文件碎片化。暂存区中只有一个写入者。机密信息或未获批准的改动会阻塞流程，但不破坏暂存区。其后的修复会成为新提交：不得使用 amend、reset、rebase、pull、merge、push 或破坏性的 checkout。在 `COMMIT` 模式下，当没有先前的任务时，整个工作树都是被授权的，而含义不明确的内容保持为遗留事项。
 
-Mensagem curta: `tipo(escopo): resultado`, com corpo de uma a quatro linhas dizendo
-motivo, comportamento e risco ou reversao quando pertinente. Ao fechar, diga que o
-commit local foi feito, sem identificador e salvo pedido explicito, e relate as
-pendencias preservadas; nunca declare a worktree limpa se restou trabalho alheio.
+简短的消息：`tipo(escopo): resultado`，正文为一到四行，说明原因、行为以及相关时的风险或回滚。收尾时说明本地提交已完成，除明确请求外不给出标识符，并报告保留下来的遗留事项；如果仍有他人的工作，绝不声称工作树是干净的。
 
-A mudanca mantem coerentes as instrucoes e a documentacao afetadas: `SKILL.md`, as
-referencias e o bloco do `AGENTS.md`. Quando uma regra do pacote muda, as copias
-instaladas sao atualizadas pela copia simples descrita no `README.md`.
+改动要保持受影响的说明与文档一致：`SKILL.md`、各参考文档以及 `AGENTS.md` 中的区块。当包中的某条规则发生变化时，已安装的副本通过 `README.md` 中所述的简单复制方式更新。

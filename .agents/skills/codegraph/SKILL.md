@@ -1,102 +1,56 @@
 ---
 name: codegraph
-description: Use CodeGraph first for structural work (architecture, modules, symbols, call paths, dependencies, file discovery, change impact) via `codegraph_explore` (or `mcp__codegraph__codegraph_explore` in DeepSeek Harness), preparing it automatically (pre-authorized) when the tool or the project index is missing. Falls back cleanly to built-in tools when unavailable.
+description: 结构性工作优先使用 CodeGraph（架构、模块、符号、调用路径、依赖、文件发现、改动影响），通过 `codegraph_explore`（在 DeepSeek Harness 中为 `mcp__codegraph__codegraph_explore`）完成，并在工具或项目索引缺失时自动准备它（预先授权）。不可用时干净地回退到内置工具。
 license: MIT
 ---
 
 # CodeGraph
 
-CodeGraph-first structural map for code work: a local `.codegraph/` SQLite graph
-served by an external MCP server (in DeepSeek Harness via the official
-`@deepseek-ai/dsh-mcp-client` with `serverName: codegraph`, exposing
-`mcp__codegraph__codegraph_explore`; or `codegraph_explore` in hosts that keep
-unprefixed tool names). Use it as the first option to obtain structural context
-and save tokens, context, broad reads, and grep/read cycles.
+面向代码工作、以 CodeGraph 为先的结构图：本地的 `.codegraph/` SQLite 图，由外部 MCP 服务器提供（在 DeepSeek Harness 中通过官方 `@deepseek-ai/dsh-mcp-client` 并使用 `serverName: codegraph`，暴露 `mcp__codegraph__codegraph_explore`；在保留无前缀工具名的主机中则为 `codegraph_explore`）。把它作为获取结构上下文的首选，以节省 token、上下文、大范围读取以及 grep/读取循环。
 
-Preparing and maintaining CodeGraph is pre-authorized auxiliary infrastructure,
-not a product edit. It is allowed in no-write modes, including the consultative
-`BRAIN`, and never widens a mode's permission.
+准备和维护 CodeGraph 是预先授权的辅助基础设施，不是产品改动。它在 no-write 模式中允许进行，包括咨询式的 `BRAIN`，并且绝不扩大任何模式的权限。
 
-## Use it first
+## 优先使用
 
-When CodeGraph is healthy and applicable, consult it before broad structural
-exploration, prefer `codegraph_explore` / `mcp__codegraph__codegraph_explore` as
-the general first option, and use the returned context instead of immediately
-repeating the same discovery with `rg`, globs, or manual reads out of habit.
+当 CodeGraph 健康且适用时，在大范围结构探索之前先查询它，优先把 `codegraph_explore` / `mcp__codegraph__codegraph_explore` 作为通用首选，并使用返回的上下文，而不是出于习惯立刻用 `rg`、glob 或手动读取重复同样的发现过程。
 
-Use it for: architecture, modules, symbols, callers and callees, call paths,
-component flows, dependencies, locating an implementation, change impact, blast
-radius, related-file discovery, context before editing, and context for
-subagents.
+用于：架构、模块、符号、调用方与被调用方、调用路径、组件流程、依赖、定位实现、改动影响、影响范围、发现相关文件、编辑前的上下文，以及为子代理提供上下文。
 
-Direct reading stays valid when the graph did not return enough detail, the
-decision depends on the exact implementation, the file is not indexed, the
-index is suspect, there is a contradiction, the change is high-risk, or tests,
-diff, and source are the needed authority. CodeGraph is a structural map, not a
-substitute for tests, diff, or source when those are really needed.
+当图未返回足够细节、决策取决于确切实现、文件未被索引、索引可疑、存在矛盾、改动为高风险，或者测试、diff 与源码才是所需的权威依据时，直接读取仍然有效。CodeGraph 是结构图，在确实需要测试、diff 或源码时并不替代它们。
 
-## Literal searches
+## 字面检索
 
 ```text
 Structure, relations, flow, impact -> CodeGraph
 Exact literal text and strings -> rg / textual search
 ```
 
-Error messages, configuration keys, literals, exact names, JSON keys, and
-documentation text go to textual search.
+错误消息、配置键、字面量、精确名称、JSON 键和文档文本使用文本检索。
 
-## Preparation (pre-authorized)
+## 准备（预先授权）
 
-No additional confirmation is needed for CodeGraph preparation. This holds in
-every mode, including the consultative `BRAIN`: preparation is auxiliary
-infrastructure, not a product edit, so it never converts investigation into
-implementation. BRAIN remains strictly individual (no subagents) and still must
-not change product code, versioned configuration, or real data.
+CodeGraph 的准备不需要额外确认。这在所有模式中都成立，包括咨询式的 `BRAIN`：准备是辅助基础设施，不是产品改动，因此它绝不把调查变成实施。BRAIN 仍然严格个人进行（不使用子代理），并且仍然不得更改产品代码、版本化配置或真实数据。
 
-- Tool or integration missing: install and configure it through the official
-  mechanism only. On Windows use the official PowerShell installer
-  (`irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex`)
-  or `npm i -g @colbymchenry/codegraph`; then wire only the intended
-  applications with the official `codegraph install --target <ids>` — explicit
-  targets, never `auto`/`all`, which modify every detected application. This
-  authorization covers CodeGraph only: not other tools, dependencies, or
-  packages. Do not invent installers or paths.
-- Project without an index: initialize it automatically with `codegraph init`
-  (one step: creates `.codegraph/` and builds the full graph) when the
-  repository contains relevant code. Skip when it clearly does not make sense:
-  a directory without code, a pure dataset, binaries only, a temporary folder,
-  or a directory that is not a real project root. Use judgment for the right
-  root and never initialize the same project twice. One agent prepares an
-  index; the others reuse that preparation, and `init`/`index` never run
-  concurrently for the same project.
-- `.codegraph/` must stay out of the worktree: ensure it is ignored (see below).
+- 缺少工具或集成时：只通过官方机制安装和配置它。在 Windows 上使用官方 PowerShell 安装器（`irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex`）或 `npm i -g @colbymchenry/codegraph`；然后只用官方 `codegraph install --target <ids>` 接入预期的应用程序，目标必须显式指定，绝不用 `auto`/`all`，因为它们会修改每一个被检测到的应用程序。此授权仅覆盖 CodeGraph：不包括其他工具、依赖或包。不得自行发明安装器或路径。
+- 项目没有索引时：当仓库包含相关代码时，用 `codegraph init` 自动初始化（一步完成：创建 `.codegraph/` 并构建完整的图）。在明显不合理时跳过：没有代码的目录、纯数据集、只有二进制文件、临时文件夹，或者不是真正项目根目录的目录。判断正确的根目录，并且绝不重复初始化同一个项目。由一个代理准备索引，其他代理复用该准备结果，`init`/`index` 绝不对同一个项目并发运行。
+- `.codegraph/` 必须排除在工作树之外：确保它被忽略（见下文）。
 
-If preparation fails, report it briefly and continue the task with normal tools
-when possible. Never block the workflow because CodeGraph failed.
+如果准备失败，简短报告，并在可能时用常规工具继续任务。绝不因为 CodeGraph 失败而阻塞工作流。
 
 ## `.gitignore`
 
-- Ensure `.codegraph/` is ignored; if an equivalent rule already exists, do not
-  duplicate it.
-- Never add broad patterns such as `*.sqlite` or `*.db`; ignore the CodeGraph
-  artifacts specifically.
-- If `.codegraph/` is already tracked by Git, stop versioning it without
-  deleting the local files (`git rm -r --cached .codegraph`, restricted to that
-  path). That untrack and the `.gitignore` entry change versioned configuration:
-  they need explicit authorization or an executor mode, and the local files stay
-  in place.
-- The `.gitignore` change and the untrack can enter the next authorized commit
-  normally.
+- 确保 `.codegraph/` 被忽略；如果已有等效规则，不要重复添加。
+- 绝不添加 `*.sqlite` 或 `*.db` 这类宽泛模式；只针对 CodeGraph 的产物做忽略。
+- 如果 `.codegraph/` 已被 Git 跟踪，在不删除本地文件的前提下停止对它的版本管理（`git rm -r --cached .codegraph`，仅限该路径）。该取消跟踪和 `.gitignore` 条目会改变版本化配置：它们需要显式授权或执行者模式，且本地文件保留在原处。
+- `.gitignore` 的改动和取消跟踪可以正常进入下一次获得授权的提交。
 
-## Init and index
+## 初始化与索引
 
-- The first initialization builds the full graph in one step (`codegraph init`).
-- Full reindex (`codegraph index`, `--force` when needed) is not routine. Use it
-  only for the first initialization, a structural index configuration change, a
-  corrupted index, an upstream requirement, or real maintenance.
-- After the index exists, prefer the normal incremental/auto-sync mechanism.
+- 首次初始化一步构建完整的图（`codegraph init`）。
+- 完整重建索引（`codegraph index`，必要时加 `--force`）不是常规操作。仅在首次初始化、索引的结构性配置变更、索引损坏、上游要求或真正的维护时使用。
+- 索引存在后，优先使用常规的增量/自动同步机制。
 
-## Maintenance
+## 维护
 
 ```text
 Healthy index -> use it normally.
@@ -105,86 +59,46 @@ Needed -> codegraph sync.
 Structural problem -> reindex only when really necessary.
 ```
 
-- Do not run `status -> sync -> status` before every action as a ritual.
-- Use maintenance on evidence or real need: clearly old results, a branch change
-  not reflected, missing important files, a watcher or sync error, a
-  graph/source inconsistency, or an explicit user request.
-- Current CodeGraph auto-syncs: a native file watcher updates the index after
-  every change (debounced) and the MCP server reconciles at connect time. Trust
-  that while the index is healthy; do not sync after each edit.
-- That describes the project the server serves locally. For another project
-  reached through `projectPath`, do not assume the same watcher state: check
-  `codegraph status` or the response banner, and read files directly while
-  freshness is uncertain.
-- When a response carries a staleness banner, `Read` the files it names; the
-  rest is fresh. A banner saying auto-sync is disabled means live watching
-  stopped: read files directly until it is resolved.
+- 不要把 `status -> sync -> status` 当作每次操作前的例行仪式。
+- 只在有证据或真实需求时做维护：结果明显过期、分支变更未被反映、重要文件缺失、监视器或同步出错、图与源码不一致，或者用户明确要求。
+- 当前的 CodeGraph 会自动同步：原生文件监视器在每次改动后（防抖）更新索引，MCP 服务器在连接时进行调和。索引健康时信任该机制；不要在每次编辑后同步。
+- 以上描述的是服务器在本地提供服务的项目。对于通过 `projectPath` 访问的另一个项目，不要假设监视器状态相同：检查 `codegraph status` 或响应横幅，并在新鲜度不确定时直接读取文件。
+- 当响应带有过期横幅时，用 `Read` 读取它指出的文件；其余内容是新鲜的。指示自动同步已禁用的横幅意味着实时监视已停止：在问题解决前直接读取文件。
 
-## Context economy
+## 上下文经济
 
-Use CodeGraph to get the smallest sufficient structural context. Keep queries
-focused; do not request a giant map of the whole project when the task depends
-on one module. Using CodeGraph is not the same as filling the context window
-with graph output. Never promise percentage savings, and never treat using the
-graph as proof of correctness. Do not rely on cross-call deduplication that
-depends on shared memory when the consumers are fresh subagents or compacted
-contexts: share the curated context explicitly.
+用 CodeGraph 获取最小且足够的结构上下文。保持查询聚焦；当任务只依赖一个模块时，不要请求整个项目的庞大图谱。使用 CodeGraph 不等于用图输出填满上下文窗口。绝不承诺节省百分比，也绝不把使用图当作正确性的证明。当消费方是全新的子代理或已压缩的上下文时，不要依赖需要共享记忆的跨调用去重：要显式共享经过整理的上下文。
 
-## Configuration
+## 配置
 
-`codegraph.json` at the project root is optional and zero-config by default.
-Respect it; never change it out of preference. Change configuration only when
-the task requires it, and reindex when upstream says the change requires it.
+项目根目录的 `codegraph.json` 是可选的，默认零配置。尊重它；绝不因个人偏好更改它。只在任务需要时更改配置，并在上游说明该更改需要时重建索引。
 
-## Upgrade
+## 升级
 
-Installing when absent is preparation; upgrading a healthy installation is not.
-Never upgrade globally just because a newer version exists. Use
-`codegraph upgrade --check` when relevant, and run a real upgrade only when the
-task is maintenance/upgrade, there is a concrete incompatibility, the installed
-version lacks a needed capability, or the user asks.
+在缺失时安装属于准备；升级一个健康的安装不属于准备。绝不因为存在更新版本就做全局升级。相关时使用 `codegraph upgrade --check`，仅在任务属于维护/升级、存在具体不兼容、已安装版本缺少所需能力，或者用户要求时，才执行真正的升级。
 
-## Processes
+## 进程
 
-Never restart processes, MCP servers, or services because a query failed. No
-generic `taskkill`, wildcard kills, global restarts, or ending other user
-processes. Prefer failing cleanly and continuing without CodeGraph.
+绝不因为一次查询失败就重启进程、MCP 服务器或服务。不得使用通用的 `taskkill`、通配符结束进程、全局重启，或者结束其他用户的进程。优先干净地失败并在没有 CodeGraph 的情况下继续。
 
-## Modes
+## 模式
 
-Auxiliary skill for the existing modes; there is no CodeGraph workflow mode.
+现有模式的辅助技能；不存在 CodeGraph 工作流模式。
 
-- `RESEARCH.DEEP`: internal-code research when relevant.
-- `DELIVER`: use early — before preparing the approach and during
-  implementation — for architecture, dependencies, boundaries, and blast
-  radius, then to locate the right change points, split work, and coordinate
-  subagents.
-- `BUG.INV`: follow call paths, relate components, and reduce hypotheses.
-- `BUG.FIX` / `DEBUG`: understand cause and impact before fixing.
-- `REVIEW`: blast radius, affected dependencies, and structural impact.
-- `COMMIT`: Git and diff stay the authority; use it only for a real structural
-  question about how changes relate.
-- `AUDIT.FIX`: when it helps map audit areas, understand repair impact, and
-  revisit affected dependencies.
-- `BRAIN`: prepare, consult, and maintain the index like any other mode (install,
-  `init`, `index`, `sync`); never a subagent, and never a product/config/data
-  change disguised as investigation. If preparation would change versioned
-  configuration such as `.gitignore`, ask for authorization or hand it to an
-  executor.
+- `RESEARCH.DEEP`：相关时做内部代码研究。
+- `DELIVER`：尽早使用，在准备方案之前以及实施期间，用于架构、依赖、边界和影响范围，随后用于定位正确的改动点、拆分工作和协调子代理。
+- `BUG.INV`：跟踪调用路径、关联组件并减少假设。
+- `BUG.FIX` / `DEBUG`：在修复前理解原因与影响。
+- `REVIEW`：影响范围、受影响的依赖和结构性影响。
+- `COMMIT`：Git 和 diff 仍是权威依据；只用于关于改动之间关系的真实结构问题。
+- `AUDIT.FIX`：在有助于梳理审计区域、理解修复影响和复查受影响依赖时使用。
+- `BRAIN`：像其他模式一样准备、查询和维护索引（install、`init`、`index`、`sync`）；绝不使用子代理，也绝不做伪装成调查的产品、配置或数据改动。如果准备会更改 `.gitignore` 这类版本化配置，请求授权或交给执行者处理。
 
-## Subagents
+## 子代理
 
-Inside `BRAIN` there are no subagents at all — the strictly individual mode
-consults an existing index solely through the main model — and the guidance
-below applies to the other modes. Answer a structural question directly with
-CodeGraph instead of delegating a file-reading exploration. Share curated CodeGraph context (files, symbols,
-relations, modules, call paths, blast radius) with subagents instead of making
-each one rediscover the project; when a subagent must explore, require
-CodeGraph-first. Subagents remain free to query CodeGraph when they investigate
-a different front, deepen their own area, or when the shared context is
-incomplete. No special protocol.
+在 `BRAIN` 内部完全没有子代理，这个严格个人进行的模式只通过主模型查询现有索引，下面的指引适用于其他模式。用 CodeGraph 直接回答结构性问题，而不是委派一次文件读取式的探索。把整理好的 CodeGraph 上下文（文件、符号、关系、模块、调用路径、影响范围）共享给子代理，而不是让每个子代理重新发现项目；当子代理必须探索时，要求它 CodeGraph 优先。当子代理调查不同的方向、深入自己的领域，或者共享上下文不完整时，它们仍可自由查询 CodeGraph。没有特殊协议。
 
-## Principle
+## 原则
 
 ```text
 Structure, relations, impact -> CodeGraph first.

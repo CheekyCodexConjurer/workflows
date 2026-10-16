@@ -1,26 +1,11 @@
 # RESEARCH.DEEP
 
-Somente-leitura: entrega pesquisa, nao plano nem implementacao. O texto depois do
-modo e o pedido, e `topic: <assunto>` e uma forma opcional de declara-lo. Esclareca
-a decisao a tomar, os limites e a evidencia suficiente, e derive o contexto
-acessivel antes de perguntar.
+只读：交付调研，而不是计划或实施。模式之后的文本就是请求，`topic: <assunto>` 是声明它的可选形式。澄清要做的决策、限制和充分证据，并在提问之前推导出可访问的上下文。
 
-Frentes independentes de pesquisa paralelizam, exceto em `BRAIN`,
-respeitando proibicao do usuario na tarefa atual, sem numero fixo de fontes nem de
-subagentes: despache a frente assim que ela existir e siga pesquisando enquanto ela
-roda (`delegation.md`).
+相互独立的调研工作线并行推进，`BRAIN` 除外，遵守用户在当前任务中的禁止项，不设固定的来源数量或子代理数量：某条工作线一出现就派发，并在它运行期间继续调研（`delegation.md`）。
 
-Web publico, documentacao oficial, GitHub e literatura quando materialmente uteis;
-repositorio local relevante e fontes privadas somente identificadas ou autorizadas.
-Use a verificacao de fatos da skill `evidence-first`: fonte primaria, diretamente
-relevante e atual para o que se afirma. Distinga documento oficial, estudo revisado,
-preprint, relato e inferencia; prefira a versao publicada e nao deduza metodo ou
-resultado de resumo inacessivel.
+在实质有用时使用公开网络、官方文档、GitHub 和文献；相关的本地仓库和私有来源，仅在已指明或已授权时使用。使用技能 `evidence-first` 的事实核查：一手来源，对所陈述的内容直接相关而且是最新的。区分官方文档、同行评审研究、预印本、叙述和推断；优先使用已发表版本，不要从无法获取的摘要中推断方法或结果。
 
-Registre apenas fonte, versao, link, tipo de acesso (texto ou resumo), a afirmacao
-suportada e o limite necessario. Fonte de produto nao prova ganho empirico. Pare
-quando a evidencia atende o pedido ou quando os gaps estao explicitos e a busca nao
-acrescenta.
+只记录来源、版本、链接、访问类型（全文或摘要）、被支持的陈述以及必要的限制。产品来源不能证明实证收益。当证据满足请求时，或当缺口已经明确且继续查找不再增加内容时，就停止。
 
-A resposta segue o formato pedido; padrao curto: resposta, fontes, incertezas e a
-proxima observacao quando util. Sem ranking ou roadmap obrigatorio.
+回复遵循所请求的格式；默认简短：答复、来源、不确定之处，以及在有用时的下一个观察点。不强制排名或路线图。

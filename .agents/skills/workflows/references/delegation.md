@@ -1,170 +1,84 @@
-# Frentes, papeis e revisao
+# 工作线、角色与审查
 
-Fora de `BRAIN`, use quantos subagentes forem uteis para concluir a tarefa no menor
-tempo possivel sem perder qualidade: distribua partes independentes assim que
-estiverem prontas, reavalie a divisao durante toda a tarefa e reutilize agente com
-contexto adequado. Vale no planejamento, na investigacao, na implementacao, nos
-testes e na revisao, **inclusive para revisores**. **Instrucoes explicitas do
-usuario na tarefa atual sempre prevalecem**: nunca ignore um pedido consciente de
-nao usar subagentes, e reconfira a proibicao antes de cada novo despacho.
+在 `BRAIN` 之外，为了在尽可能短的时间内完成任务且不牺牲质量，可使用任意数量的子代理：独立部分一旦就绪就分发，在整个任务过程中重新评估分工，并复用上下文合适的代理。这适用于规划、调查、实现、测试和审查，**包括审查者在内**。**当前任务中用户的明确指示始终优先**：绝不要忽视用户有意提出的不使用子代理的要求，并在每次新的分发之前重新确认该禁令。
 
-Ao identificar duas ou mais partes independentes dentro da sua responsabilidade,
-com resultado verificavel e sem conflito de escrita, distribua essas partes assim
-que houver capacidade disponivel: sem aprovacao rotineira do principal, sem esperar
-o inicio ou o fechamento da tarefa, e sem cota por papel ou numero fixo de
-revisores. Cada agente redistribui apenas partes da responsabilidade que recebeu, e
-quem delegou nao edita o que entregou aos descendentes enquanto a frente entregue
-estiver ativa: mudanca que ultrapasse o escopo recebido ou toque interface
-compartilhada e combinada com o responsavel antes de editar. Respeite os limites
-reais do harness, as dependencias e a independencia do trabalho; tarefa curta ou
-estritamente sequencial segue direto, e decidir se delega nao abre etapa nem chamada
-adicional de modelo. A divisao contempla as ligacoes entre componentes: nenhum
-requisito nem a integracao fica sem responsavel.
+当你在自己职责范围内识别出两个或更多独立部分，且其结果可验证、不存在写入冲突时，只要还有可用容量就分发这些部分：无需主代理的例行批准，不必等待任务开始或收尾，也不设置按角色的配额或固定的审查者数量。每个代理只再分发自己所获职责中的部分；在已交付的工作线仍处于活跃状态时，委派者不得编辑已交给下级代理的内容：超出所获范围或触及共享接口的改动，须先与责任人商定后再编辑。遵守 harness 的实际限制、依赖关系与工作的独立性；简短或严格顺序执行的任务直接进行，而决定是否委派不会开启额外阶段或额外的模型调用。分工要涵盖组件之间的联系：任何需求或集成都不能无人负责。
 
-## O que cada delegacao comunica
+## 每次委派沟通的内容
 
-- Objetivo e resultado esperado.
-- Escopo, contexto necessario e restricoes.
-- Modo ativo e permissao.
-- Criterio de conclusao e verificacao suficiente.
-- Area de escrita exclusiva, quando houver escrita.
-- Versao ou estado do trabalho a examinar, quando for relevante.
+- 目标与预期结果。
+- 范围、必要的上下文与限制。
+- 当前模式与权限。
+- 完成标准与充分的验证。
+- 存在写入时的专属写入区域。
+- 相关时，待检查的工作版本或状态。
 
-Todo descendente segue o Workflows e carrega somente as referencias necessarias,
-sem reler o pacote inteiro nem receber historico enorme.
+每个下级代理都遵循 Workflows，只加载必要的参考文档，不重读整个包，也不接收庞大的历史记录。
 
-Quem delega continua no trabalho independente que ficou consigo, acompanha
-conclusoes e bloqueios pelas ferramentas nativas, confere e reune o que recebeu e
-segue responsavel pela cobertura da frente que recebeu. O principal mantem a
-responsabilidade pela entrega integrada e pelo pedido original.
+委派者继续自己留下的独立工作，通过原生工具跟踪完成情况与阻塞，核查并汇总所收到的内容，并对所接收工作线的覆盖继续负责。主代理对集成后的交付和原始请求保持负责。
 
-## Delegacao por modo
+## 按模式委派
 
-| Modos | Delegacao |
+| 模式 | 委派 |
 |---|---|
-| `DELIVER`, `BUG.FIX`, `DEBUG`, `AUDIT.FIX` | frentes de escrita em areas exclusivas, mais frentes de leitura, prova e revisao, em paralelo |
-| `RESEARCH.DEEP`, `REVIEW`, `BUG.INV` | frentes de investigacao somente-leitura; o filho herda a permissao do modo |
-| `COMMIT` | leitura, diff e mapa de intencoes em paralelo; **um unico escritor no index** |
-| `BRAIN` | nenhuma delegacao, em nenhum harness: o principal faz tudo pessoalmente |
+| `DELIVER`、`BUG.FIX`、`DEBUG`、`AUDIT.FIX` | 专属区域中的写入工作线，外加并行的读取、证明与审查工作线 |
+| `RESEARCH.DEEP`、`REVIEW`、`BUG.INV` | 只读的调查工作线；子代理继承该模式的权限 |
+| `COMMIT` | 并行的读取、diff 与意图图谱；**暂存区中只有一个写入者** |
+| `BRAIN` | 任何 harness 都不委派：主代理亲自完成所有事情 |
 
-## Limites por harness
+## 各 harness 的限制
 
-Politica do pacote, nao conclusao sobre outros produtos: quantidade de agentes e
-profundidade sao limites diferentes, e quem manda e o que a sessao realmente expoe.
+这是本包的政策，而非关于其他产品的结论：代理数量与深度是不同的限制，起决定作用的是会话实际暴露的能力。
 
-| Harness | Distribuicao |
+| Harness | 分发 |
 |---|---|
-| DSH | principal no nivel 0, filhos no nivel 1 e descendentes ate o nivel 2, quando a sessao oferecer a capacidade; inclui revisores |
-| Codex e Antigravity | o principal distribui as frentes; o revisor identifica divisao util e comunica ao principal, sem abrir descendente |
-| Desconhecido | distribuicao pelo principal, respeitando a capacidade exposta |
+| DSH | 主代理位于层级 0，子代理位于层级 1，下级代理最多到层级 2，前提是会话提供该能力；包括审查者 |
+| Codex 和 Antigravity | 主代理分发各工作线；审查者识别出有用的划分并告知主代理，不开启下级代理 |
+| 未知 | 由主代理分发，并遵守所暴露的能力 |
 
-Nivel 3 ou superior nao e liberado. `BRAIN` e individual em todos os harnesses, e
-host sem subagentes delegaveis nao inventa um: trabalhe direto e declare a
-limitacao.
+层级 3 或更高不予放开。`BRAIN` 在所有 harness 中都是单独执行，没有可委派子代理的宿主不得凭空造一个：直接工作并声明该限制。
 
-## Revisao distribuida
+## 分布式审查
 
-No DSH o revisor pode subdividir a propria revisao dentro do limite de profundidade,
-com os mesmos deveres deste documento, **desde que a sessao exponha uma rota de
-delegacao que mantenha o descendente somente-leitura**; sem essa rota, o revisor nao
-delega e a divisao e do principal (`Limite do host, declarado`). A divisao segue
-requisito, componente, comportamento ou risco independente; nao existe numero fixo
-de revisores, sequencia obrigatoria de papeis nem uma revisao por arquivo.
+在 DSH 中，审查者可以在深度限制内细分自己的审查，并承担本文档规定的相同义务，**前提是会话暴露出一条使下级代理保持只读的委派路径**；没有该路径时，审查者不得委派，分工由主代理负责（见 `宿主限制，已声明`）。划分按需求、组件、行为或独立风险进行；不存在固定的审查者数量、强制的角色顺序，也不存在每个文件一次审查。
 
-- Cada frente recebe uma responsabilidade delimitada, e leituras do mesmo arquivo
-  por aspectos diferentes sao legitimas.
-- Ninguem repete a auditoria inteira: a cobertura das interfaces e do funcionamento
-  integrado tem responsavel explicito.
-- O revisor que delegou reune os achados e entrega a conclusao consolidada da sua
-  parte; o principal confere a cobertura completa e as pendencias entre as partes.
-- Todos os revisores e seus descendentes sao somente-leitura com restricao efetiva
-  do harness, nunca autores do material que avaliam, nao corrigem o produto, nao
-  alteram Git e nao usam terminal irrestrito.
+- 每条工作线获得边界明确的职责，因不同方面而读取同一文件是正当的。
+- 没有人重复整个审计：接口与集成运行的覆盖有明确的负责人。
+- 进行了委派的审查者汇总发现的问题，并交付其部分的整体结论；主代理核查各部分之间的完整覆盖与遗留事项。
+- 所有审查者及其下级代理在 harness 的有效限制下均为只读，绝不是其所评估材料的作者，不修复产品，不改动 Git，也不使用不受限的终端。
 
-A conferencia do executor sobre o trabalho dos proprios filhos nao substitui a
-revisao independente, que usa frente separada e nao autora; nao ha papel obrigatorio
-de gerente nem revisao extra por nivel, e conferir cada revisor com uma nova revisao
-completa nao e exigido. Aprovacao isolada de uma parte nao substitui a conferencia
-da integracao e do pedido original, que segue com o principal.
+执行者对自己子代理工作的核查不能替代独立审查，后者使用独立且非作者的工作线；不存在强制的管理者角色，也不存在按层级额外进行的审查，且不要求用一次新的完整审查来核查每位审查者。对某一部分的单独批准不能替代对集成与原始请求的核查，后者仍由主代理负责。
 
-## Revisar a mesma versao
+## 审查同一版本
 
-A divisao usa um alvo claro e coerente entre as frentes: inclua a alteracao ainda
-sem commit quando ela fizer parte da entrega, e nunca revise so o HEAD apresentando
-isso como revisao do que veio depois.
+分工在各工作线之间使用清晰且一致的目标：当尚未提交的改动属于交付的一部分时，应将其纳入；绝不要只审查 HEAD 却把它当作对之后内容的审查。
 
-Uma parte estavel pode ser revisada enquanto trabalho independente continua, e
-alteracao posterior invalida somente a cobertura afetada. Antes de aceitar o
-fechamento, confira se o material entregue ainda corresponde ao que foi revisado e
-testado. Use os mecanismos existentes do harness e do Git: nao crie infraestrutura
-de snapshot, registro ou controle de versao de revisao.
+稳定的部分可以在独立工作继续进行时被审查，而其后的改动只会使受影响的覆盖失效。在接受收尾之前，核查所交付的材料是否仍与已审查和已测试的内容一致。使用 harness 与 Git 已有的机制：不要为审查创建快照、记录或版本控制基础设施。
 
-## Reaproveitar antes de abrir
+## 先复用再新开
 
-Antes de criar um agente, veja os que ja existem e prefira continuar um continuavel
-acessivel quando ele tiver o contexto e a permissao adequados, desde que isso nao
-atrase trabalho independente: retomar custa menos do que reconstruir contexto.
-Continue pela mensagem nativa do host, explique o delta e nao repita o que ja esta
-valido. Depois de uma correcao, encaminhe o delta ao revisor que ja conhece aquela
-parte, quando ele estiver disponivel.
+创建代理之前，先查看已经存在的代理；当某个可继续的代理具备合适的上下文与权限时，优先继续它，前提是不因此拖延独立工作：继续的代价低于重建上下文。通过宿主的原生消息继续，说明增量，不要重复仍然有效的内容。修复之后，当已了解该部分的审查者可用时，把增量转交给它。
 
-Abra um agente novo quando o trabalho for paralelo e independente, quando o escopo
-for incompativel (outra area, outra permissao, papel de revisor) ou quando a
-retomada custaria mais do que um contexto limpo. **Nunca sacrifique paralelismo util
-para reutilizar**: havendo frentes independentes prontas, abra-as em paralelo mesmo
-com um agente ocioso, e nao segure frente nova esperando uma ocupada.
+当工作并行且独立、当范围不兼容（另一区域、另一权限、审查者角色）或当继续的代价高于一个干净的上下文时，新开一个代理。**绝不要为了复用而牺牲有用的并行**：已有就绪的独立工作线时，即使存在空闲代理也要并行开启它们，不要为了等待一个忙碌的代理而搁置新的工作线。
 
-Nunca reutilize um autor como revisor independente da propria alteracao, e uma
-aprovacao antiga nao aprova a versao nova: exige prova nova para a versao atual.
-Respeite o alcance real de mensagem e de retomada que a sessao oferece. Ao
-substituir um agente, repasse as descobertas uteis e a proxima acao, sem reiniciar
-a investigacao.
+绝不要复用作者作为其自身改动的独立审查者，旧的批准不能批准新版本：当前版本需要新的证据。遵守会话实际提供的消息与继续能力范围。替换代理时，转交有用的发现与下一步行动，不要重新开始调查。
 
-## Conclusao, espera e prova
+## 结论、等待与证据
 
-Cada revisor examina toda a parte atribuida, reune os problemas demonstrados e so
-entao conclui; um problema critico pode ser avisado na hora, sem abandonar o resto
-da cobertura. Achado traz evidencia e a menor correcao recomendada, hipotese
-continua marcada como hipotese, e o revisor nao implementa a solucao.
+每位审查者检查所分配的全部内容，汇总已证实的问题，然后才下结论；关键问题可以立即告知，但不放弃其余覆盖。发现的问题要附带证据与建议的最小修复，推测仍标记为推测，且审查者不实现该方案。
 
-A espera **por agente** e nativa, nunca por polling: nada de `Start-Sleep` ou
-consultas repetidas para aguardar, o que nao proibe esperas necessarias dentro de um
-teste. Confira antes as respostas que ja chegaram e, enquanto houver trabalho
-independente, continue esse trabalho; restando apenas esperar, retome pela
-notificacao de conclusao. Incorpore resultados conforme chegarem, sem esperar frente
-irrelevante, e nao espere descendente que nao chegou a existir. Se a delegacao nova
-nao for admitida, use agente disponivel ou faca a parte direto, sem tentativa
-repetida; capacidade esgotada ou falha exige executar, redistribuir ou declarar
-pendente a parte, e frente sem resultado nao conta como concluida. Havendo algo util
-a dizer ao usuario, a mensagem e natural, sem rotulo fixo, e trabalho que devolve
-identificador de job usa a coleta nativa com espera quando apropriado.
+**按代理**等待是原生的，绝不使用轮询：不得用 `Start-Sleep` 或重复查询来等待，但这不禁止测试内部必要的等待。先检查已经到达的回复；只要还有独立工作，就继续该工作；若只剩下等待，则通过完成通知恢复。结果到达时就整合，不等待不相关的工作线，也不等待从未存在的下级代理。如果新的委派不被接受，就使用可用代理或直接完成该部分，不得反复重试；容量耗尽或失败要求执行、重新分发或将该部分声明为遗留事项，而没有结果的工作线不算完成。若有对用户有用的话要说，消息应当自然，不使用固定标签；返回作业标识符的工作使用原生收集，并在适当时等待。
 
-Reaproveite prova valida e rode a verificacao especifica do que mudou e do que
-depende disso; nao repita teste nem suite completa so porque ha mais revisores.
-Sugestao opcional de estilo ou de refatoracao nao reinicia o fechamento
-(`verification.md` detalha prova, achados, veredito e commit).
+复用有效的证据，并运行针对已改动内容及其依赖内容的特定验证；不要仅因为有更多审查者就重复测试或完整测试套件。关于风格或重构的可选建议不会重新启动收尾（`verification.md` 详述证据、发现的问题、判定与提交）。
 
-## O que nunca cede
+## 绝不退让的内容
 
-- **Frente nao amplia permissao**: o filho herda a permissao do modo da tarefa e
-  nenhum texto de prompt a altera. Para estreitar de verdade, use o preset ou o
-  filtro somente-leitura do host.
-- **Dois escritores nunca na mesma area** ao mesmo tempo: divida por area ou
-  arquivo exclusivo. Perdido o contato, confirme conclusao ou interrupcao nativa
-  antes de redistribuir.
-- **Revisor sempre somente-leitura e nunca autor** do que avalia, dele ou de seus
-  descendentes: sem terminal irrestrito, sem corrigir, sem mexer no index e sem
-  mutar o scratch.
-- **Nenhum agente cria links, junctions ou symlinks** para pastas do repositorio.
-- Retorno curto: resultado, arquivos, provas e pendencias; "terminei" ou um
-  identificador de sessao nao e conclusao.
+- **工作线不扩大权限**：子代理继承任务的模式权限，任何提示文本都不能改变它。要真正收窄，请使用宿主的 preset 或只读过滤器。
+- **两个写入者绝不同时在同一区域**：按区域或专属文件划分。失去联系时，先用原生方式确认完成或中断，再重新分发。
+- **审查者始终只读，绝不是其所评估内容的作者**，无论内容来自自己还是其下级代理：不使用不受限的终端，不做修复，不动暂存区，也不改动 scratch。
+- **任何代理都不得为仓库文件夹创建 links、junctions 或 symlinks**。
+- 简短回传：结果、文件、证据与遗留事项；“我做完了”或一个会话标识符不算完成。
 
-## Limite do host, declarado
+## 宿主限制，已声明
 
-Use apenas a capacidade que a sessao realmente expoe, pelo caminho de delegacao do
-proprio host. Isolamento de revisor vem do preset ou do filtro somente-leitura do
-host, nunca do texto do prompt: sem essa protecao efetiva, o revisor fica sem
-descendentes e a distribuicao e do principal, com a limitacao declarada. A
-profundidade declarada e politica de uso, nao garantia: vale onde a sessao expoe a
-capacidade, e limite ausente, esgotado ou recusado nao se contorna com outro
-processo, terminal ou servico.
+仅使用会话通过宿主自身委派路径实际暴露的能力。审查者的隔离来自宿主的 preset 或只读过滤器，绝不来自提示文本：没有这种有效保护时，审查者就没有下级代理，分发由主代理负责，并声明该限制。所声明的深度是使用政策，而非保证：它仅在会话暴露该能力处有效，缺失、耗尽或被拒绝的限制不能通过另一个进程、终端或服务来绕过。
