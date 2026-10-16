@@ -34,7 +34,9 @@
   datadas: `references/ledger.md` e `references/long-run.md`.
 - Lista nativa de tarefas do host mostra andamento real nos modos que executam
   ou investigam, nunca em `ALINHAMENTO`, `BRAIN` ou `COMMIT`, sem substituir o
-  livro nem ampliar permissao: `references/modes.md` e `references/hooks.md`.
+  livro nem ampliar permissao; atualize a cada etapa concluida e feche os itens
+  concluidos antes da resposta final, sem deixar item em andamento que ja
+  terminou: `references/modes.md` e `references/hooks.md`.
 - Selecione testes por risco, dependencias e caminhos afetados
   (`requiredTests`/`observedPaths`), comprovando regressao/resultado sem
   cerimonia inutil; revise superficies estaveis em paralelo (`review-surface`) e

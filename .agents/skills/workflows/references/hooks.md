@@ -77,18 +77,26 @@ No DSH, combine as tres camadas nativas com o plugin Cordis minimo do repositori
    `status` (`pending` | `in_progress` | `completed`). Nesta instalacao
    `allowParallelInProgress: true`, entao mais de um item pode ficar
    `in_progress` quando o trabalho corre em paralelo (com `false` o host recusa
-   mais de um). Nao existe ferramenta de leitura: a lista chega ao modelo apenas
-   como resultado da propria chamada e pelos argumentos dela no historico, sem
-   injecao nem lembrete automatico no prompt.
+   mais de um). Nao ha ferramenta de leitura nesta instalacao: a lista chega ao
+   modelo pelos argumentos da propria chamada e pelo historico.
    **A lista visivel nao sobrevive ao turno**: a projecao `todos` volta a `null`
    em `turn/start` (o `turn/end` mantem a checklist concluida visivel para quem
-   inspeciona a sessao) e o ultimo snapshot fica no log da sessao, sem reenvio ao
-   turno seguinte. Por isso o uso e **por turno**: reconstruir a lista no comeco
-   de cada turno da tarefa e atualiza-la quando uma etapa termina, outra comeca,
-   surge trabalho novo ou um item bloqueia (`communication.md`) — sem chamada a
-   cada ferramenta quando o progresso nao mudou. A lista mostra andamento; o livro
-   continua sendo a fonte das exigencias, autorizacoes e provas, e atualizar a
-   lista **nao amplia permissao nenhuma** (`ledger.md`, `modes.md`).
+   inspeciona a sessao) e o ultimo snapshot fica no log da sessao. Por isso o uso
+   e **por turno**: reconstruir a lista no comeco de cada turno da tarefa e
+   atualiza-la quando uma etapa termina, outra comeca, surge trabalho novo ou um
+   item bloqueia (`communication.md`) — sem chamada a cada ferramenta quando o
+   progresso nao mudou. A lista mostra andamento; o livro continua sendo a fonte
+   das exigencias, autorizacoes e provas, e atualizar a lista **nao amplia
+   permissao nenhuma** (`ledger.md`, `modes.md`).
+   **Medido no bundle**: o estado existe no host (projecao com `wire`/
+   `stateVersion`, servida em `session/projection` e usada pelo dock da UI), mas
+   **nada o re-injeta no turno seguinte** — `init: () => null`, `turn/start`
+   devolve `null`, nenhum leitor do host consome `todos` e nao ha ferramenta de
+   leitura nesta instalacao (so `todo_write`). O `todo_write` **e** rastreado pelo
+   lembrete de repeticao: a base monta so `thresholds` e `argumentsPreviewChars`, e
+   o `exclude: [todo_write]` do README do plugin e **exemplo** (default `[]`). O
+   invariant e **silencioso quanto a itens em andamento** (valida so a forma), entao
+   um item concluido pode seguir `in_progress` o turno inteiro: manter a cadencia e fechar o que terminou antes da resposta final e dever do agente (`modes.md`).
 
 ## Rota isolada/headless (limites medidos, nao presumidos)
 

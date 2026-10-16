@@ -495,6 +495,27 @@ test('A12: lista nativa de tarefas do host nos sete modos incluidos e recusada n
     [/hooks\.md/, 'a mecanica do DSH fica referenciada em hooks.md'],
   ]) assert.match(general, pattern, `regra geral da lista nativa: ${why}`);
 
+  // Cadencia e fechamento: a regra dizia ONDE usar a lista, mas nao QUANDO atualizar nem que era
+  // preciso fechar. Medido em sessao real: a lista era declarada e nunca mais tocada, porque o dever
+  // de cadencia so existia nas referencias profundas e nao no resumo que sempre alcanca o agente.
+  // As ancoras abaixo reprovavam o texto de entao -- a cadencia aparecia DUAS vezes (a segunda
+  // repetindo o inicio da primeira, com a frase anterior truncada em "evitando") e nada exigia
+  // fechar os itens concluidos antes da resposta final. Padrao solto (/etapa termina/) passava verde
+  // sobre o texto quebrado; por isso aqui a cadencia e contada e a frase truncada e proibida.
+  const generalFlat = general.replace(/\s+/g, ' ');
+  assert.equal((generalFlat.match(/atualize quando uma etapa termina/gi) || []).length, 1,
+    'a cadencia da lista nativa deve ser dita exatamente uma vez, sem duplicacao');
+  assert.doesNotMatch(generalFlat, /evitando\s+Atualize quando/i,
+    'frase truncada na cadencia da lista nativa: "evitando" orfao seguido da repeticao da mesma instrucao');
+  assert.match(generalFlat, /feche os itens concluidos antes da resposta final/i,
+    'a regra da lista nativa precisa exigir fechar os itens concluidos antes da resposta final');
+  assert.match(generalFlat, /terminou nao pode continuar `?in_progress`?/i,
+    'a regra da lista nativa precisa proibir item que terminou de continuar em andamento');
+  // Clausula nova sem cobertura ate aqui: trocar por "sem marcar a etapa seguinte" mantinha o A12
+  // verde (medido com mutacao real). O gatilho de cadencia so vale se a etapa seguinte for marcada.
+  assert.match(generalFlat, /marcando a etapa seguinte como em andamento/i,
+    'a regra da lista nativa precisa mandar marcar a etapa seguinte como em andamento');
+
   // Espelho em SKILL.md e AGENTS.md: o resumo e o canal que alcanca o subagente; apagar a regra dos
   // dois deixaria a suite verde sem nenhuma instrucao de lista nativa fora de modes.md.
   const skill = text('.agents/skills/workflows/SKILL.md');
@@ -502,6 +523,14 @@ test('A12: lista nativa de tarefas do host nos sete modos incluidos e recusada n
   assert.match(skill, /nunca em ALINHAMENTO, BRAIN ou COMMIT/i, 'SKILL.md precisa preservar os tres modos excluidos');
   assert.match(skill, /livro segue fonte/i, 'SKILL.md precisa preservar o livro como fonte');
   assert.match(skill, /`modes\.md`/, 'SKILL.md precisa apontar a fonte detalhada da regra');
+  // O resumo precisa carregar a CADENCIA e o FECHAMENTO, nao so "onde usar": o subagente nao recebe o
+  // corpo do SKILL.md por padrao, entao o resumo e o unico canal que alcanca os filhos.
+  assert.match(skill.replace(/\s+/g, ' '), /atualize a cada etapa concluida[\s\S]{0,120}?feche os itens concluidos antes da resposta final/i,
+    'SKILL.md precisa resumir a cadencia (atualizar a cada etapa) e o fechamento (fechar antes da resposta final)');
+  // Cobria modes.md e AGENTS.md, mas nao o SKILL.md: medido com mutacao real, apagar a proibicao aqui
+  // deixava o A12 verde, e o resumo do SKILL.md e o canal que o filho recebe quando a skill e injetada.
+  assert.match(skill.replace(/\s+/g, ' '), /sem deixar item em andamento que ja terminou/i,
+    'SKILL.md precisa proibir item em andamento que ja terminou');
 
   const agents = text('AGENTS.md');
   assert.match(agents, /lista nativa de tarefas do host/i, 'AGENTS.md precisa resumir a regra da lista nativa');
@@ -509,6 +538,30 @@ test('A12: lista nativa de tarefas do host nos sete modos incluidos e recusada n
   assert.match(agents, /andamento real/i, 'AGENTS.md precisa preservar o andamento real');
   assert.match(agents, /sem substituir o[\s\S]{0,20}livro/i, 'AGENTS.md precisa preservar o livro como fonte');
   assert.match(agents, /references\/modes\.md/, 'AGENTS.md precisa apontar a fonte detalhada da regra');
+  assert.match(agents.replace(/\s+/g, ' '), /atualize a cada etapa concluida/i,
+    'o bloco gerenciado do AGENTS.md precisa mandar atualizar a lista a cada etapa concluida');
+  assert.match(agents.replace(/\s+/g, ' '), /feche os itens concluidos antes da resposta final/i,
+    'o bloco gerenciado do AGENTS.md precisa mandar fechar os itens concluidos antes da resposta final');
+  // Sem esta ancora a clausula existe no resumo mas nada a protege: medido com mutacao real -- trocar
+  // "sem deixar item em andamento que ja" por "podendo deixar..." NAO reprovava o A12.
+  assert.match(agents.replace(/\s+/g, ' '), /sem deixar item em andamento que ja terminou/i,
+    'o bloco gerenciado do AGENTS.md precisa proibir item em andamento que ja terminou');
+
+  // O fato medido do host vive em hooks.md e era o UNICO arquivo tocado sem cobertura: medido com
+  // mutacao real, inverter "nada o re-injeta" ou afirmar que o `exclude` esta ATIVO mantinha o A12
+  // verde -- e "exclude ativo" foi exatamente o erro que a revisao independente reprovou. As ancoras
+  // abaixo existem para que o texto so possa dizer o que o bundle mostra.
+  const hooksTexto = text('.agents/skills/workflows/references/hooks.md').replace(/\s+/g, ' ');
+  assert.match(hooksTexto, /nada o re-injeta no turno seguinte/i,
+    'hooks.md precisa registrar que nada re-injeta a lista no turno seguinte');
+  assert.match(hooksTexto, /`todo_write` \*\*e\*\* rastreado pelo lembrete de repeticao/i,
+    'hooks.md precisa registrar que o todo_write E rastreado pelo lembrete de repeticao');
+  assert.match(hooksTexto, /README do plugin e \*\*exemplo\*\*/i,
+    'hooks.md precisa qualificar o exclude do README como exemplo, nao como configuracao ativa');
+  assert.doesNotMatch(hooksTexto, /excluido do lembrete|anti-lembrete/i,
+    'hooks.md nao pode afirmar que o todo_write esta excluido do lembrete de repeticao');
+  assert.match(hooksTexto, /invariant e \*\*silencioso quanto a itens em andamento\*\*/i,
+    'hooks.md precisa registrar que o invariant e silencioso quanto a itens em andamento');
 });
 
 // ---------------------------------------------------------------- layer A+: ciclo do contrato

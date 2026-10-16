@@ -14,13 +14,13 @@ Use a lista nativa de tarefas do host nos modos indicados abaixo para mostrar
 **andamento**; o livro continua sendo a fonte das exigencias, autorizacoes e
 provas, e atualizar a lista **nao concede permissao** para alterar produto, dados
 ou Git (modo somente-leitura continua somente-leitura). Nada de deixar tudo
-`pending` ate o fim para marcar tudo `completed` no final: atualize quando uma
-etapa termina, outra comeca, surge trabalho novo ou um item bloqueia, evitando
-Atualize quando uma etapa termina, outra comeca, surge trabalho novo ou um item
-bloqueia; evite chamada a cada ferramenta sem mudanca de progresso. Cada
+`pending` ate o fim para marcar tudo `completed` no final: **atualize quando uma
+etapa termina** e quando outra comeca, surge trabalho novo ou um item bloqueia,
+marcando a etapa seguinte como em andamento. Item que terminou nao pode
+continuar `in_progress`: **feche os itens concluidos antes da resposta final**.
+Evite chamada a cada ferramenta sem mudanca de progresso. Cada
 subagente cuida da propria lista quando a ferramenta nativa estiver disponivel.
-No DSH, reconstrua a lista no comeco de cada novo turno da tarefa, porque a lista
-visivel nao sobrevive ao turno (mecanica medida em `hooks.md`).
+No DSH, reconstrua a lista no comeco de cada novo turno da tarefa, porque a lista visivel nao sobrevive ao turno (mecanica medida em `hooks.md`).
 
 ## Excecoes estreitas
 

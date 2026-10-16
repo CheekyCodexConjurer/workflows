@@ -96,7 +96,8 @@ Verbo imperativo nao autoriza executar: recomende o modo explicito e aguarde.
 O estrategista nao escreve produto nem faz planejamento completo, e volta quando
 uma descoberta relevante invalidar a abordagem. Lista nativa de tarefas do host:
 use-a nos modos que executam ou investigam, nunca em ALINHAMENTO, BRAIN ou COMMIT;
-o livro segue fonte de provas (`modes.md`).
+atualize a cada etapa concluida e feche os itens concluidos antes da resposta
+final, sem deixar item em andamento que ja terminou; o livro segue fonte de provas (`modes.md`).
 
 ## Leia sob demanda (em references/)
 

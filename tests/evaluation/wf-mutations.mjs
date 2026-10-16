@@ -257,6 +257,35 @@ const contractMutations = [
   // Regressao de texto historical: a frase que os testes A5/A8 exigem nao pode sumir nem mudar de sentido.
   ['.agents/skills/workflows/SKILL.md', 'sempre prevalecem', 'nunca prevalecem',
     'a regra central parou de declarar que instrucoes do usuario prevalecem'],
+  // Lista nativa do host: a regra dizia ONDE usar a lista, mas nao QUANDO atualizar nem que era preciso
+  // fechar. Cada entrada abaixo reverte UMA clausula de cadencia/fechamento e exige RED no caso A12.
+  // As agulhas sao CONTIGUAS de proposito: o harness procura por `indexOf` literal, entao uma agulha
+  // que atravessa quebra de linha nunca seria encontrada e abortaria a prova em vez de mutar.
+  ['AGENTS.md', 'atualize a cada etapa concluida e feche os itens', 'atualize quando lembrar e feche quando convier',
+    'o resumo do AGENTS.md deixou de exigir cadencia e fechamento da lista nativa'],
+  ['AGENTS.md', 'sem deixar item em andamento que ja', 'podendo deixar item em andamento que ja',
+    'o resumo do AGENTS.md deixou de proibir item em andamento ja terminado'],
+  ['.agents/skills/workflows/SKILL.md', 'atualize a cada etapa concluida e feche os itens', 'atualize quando lembrar e feche quando convier',
+    'o SKILL.md deixou de resumir a cadencia e o fechamento da lista nativa'],
+  ['.agents/skills/workflows/references/modes.md', 'continuar `in_progress`', 'seguir `in_progress` para sempre',
+    'a regra geral deixou de proibir item que terminou de continuar em andamento'],
+  ['.agents/skills/workflows/references/modes.md', 'feche os itens concluidos antes da', 'feche os itens concluidos depois da',
+    'a regra geral da lista nativa deixou de exigir fechar os itens antes da resposta final'],
+  ['.agents/skills/workflows/references/modes.md', 'atualize quando uma', 'atualize se quiser quando uma',
+    'a regra geral deixou de exigir cadencia (atualizar quando uma etapa termina)'],
+  ['.agents/skills/workflows/references/modes.md', 'marcando a etapa seguinte como em andamento', 'sem marcar a etapa seguinte',
+    'a cadencia deixou de mandar marcar a etapa seguinte como em andamento'],
+  ['.agents/skills/workflows/SKILL.md', 'sem deixar item em andamento que ja', 'podendo deixar item em andamento que ja',
+    'o SKILL.md deixou de proibir item em andamento ja terminado'],
+  // O fato medido do host: sem estas entradas, o paragrafo novo de hooks.md era o unico trecho tocado
+  // sem cobertura -- medido, afirmar que o `exclude` esta ATIVO mantinha o A12 verde, e era justamente
+  // o erro que a revisao independente reprovou.
+  ['.agents/skills/workflows/references/hooks.md', 'nada o re-injeta no turno seguinte', 'o host re-injeta a lista',
+    'hooks.md passou a afirmar que o host re-injeta a lista no turno seguinte'],
+  ['.agents/skills/workflows/references/hooks.md', 'README do plugin e **exemplo**', 'README do plugin esta ativo',
+    'hooks.md passou a tratar o exclude do README como configuracao ativa'],
+  ['.agents/skills/workflows/references/hooks.md', 'invariant e **silencioso quanto a itens em andamento**', 'invariant exige fechar os itens em andamento',
+    'hooks.md passou a afirmar que o invariant cobra itens em andamento'],
 ];
 for (const [relative, needle, replacement, why] of contractMutations) {
   if (!(ranges[relative] || []).length) { skipped++; console.log(`${relative}: fora do diff, pulado`); continue; }

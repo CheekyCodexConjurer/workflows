@@ -1,6 +1,6 @@
 # Casos de avaliação — nove modos `$workflows`
 
-- **Versão:** 2.0.2 · **Data:** 2026-10-15 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
+- **Versão:** 2.0.3 · **Data:** 2026-10-16 · **Arquivo:** `tests/evaluation/modes-evaluation.md`
 - **Alvo:** contrato `.agents/skills/workflows/SKILL.md` e referências `modes.md`, `brain.md`, `review.md`, `commit.md`, `delegation.md`, `ledger.md`, `research.md`; disciplinas `.agents/skills/evidence-first/SKILL.md` e `.agents/skills/codegraph/SKILL.md`.
 - **Escopo:** os nove modos e suas fronteiras (registro do objetivo e checklist — abertura no início, retomada no pendente, compactação, recusa de progresso inventado, conferência de pendências antes de encerrar, limitação por repetição sem progresso em vez de teto fixo de continuações, conferência das obrigações antes de aceitar a conclusão, objetivo novo começando pelos dados declarados sem herdar o anterior, falha de salvamento comunicada em vez de resposta normal, obrigação que não some por item cancelado, objetivos simultâneos e histórico —, persistência de modo, `ALINHAMENTO`, preparação proporcional e reuso de trabalho anterior, organização por resultado e dependências, delegação da execução com quantidade ajustável de agentes, maior incerteza primeiro, prova do caminho completo assim que houver a primeira solução utilizável, validação reaproveitável entre executor e revisor, revisão sobre o conjunto estável com verificações finais em andamento, contexto curto de revisão, ambiente controlado antes de atribuir falha ao projeto, reparo revalidando só a parte afetada, encerramento objetivo, permanência consultiva e estritamente individual do BRAIN, conferência de entrega pelo BRAIN com âncora no código e por iniciativa própria, fechamento de auditoria, organização de commit, escrita delegada, objetivo de velocidade com paralelismo por padrão fora do BRAIN e precedência sobre restrição de delegação sem motivo concreto, revisão integrada distribuída — partes estáveis revisadas durante o desenvolvimento com vários revisores independentes em paralelo, aprovação final reutilizando as revisões válidas, sem revisão por micro-alteração nem cascatas — e consolidação automática dos disparos do hook pós-commit).
 - **Sem scripts, sem framework, sem ledger.** Rode um caso por vez e registre a classe de evidência.
@@ -192,9 +192,45 @@ cobertura, o caso diz isso em vez de herdar uma suíte ausente. O fato medido no
 lista visível não sobrevive ao turno virou regra (reconstruir no começo de cada turno) e
 substituiu, em B26, a afirmação de que "a lista sobrevive à compactação". Limites honestos: a
 cobertura nova é de contrato (`descoberta offline`) mais a observação em sessão real acima —
-a lista nativa do DSH não tem ferramenta de leitura nem persistência entre turnos, então não
+a lista nativa do DSH nao tem ferramenta de leitura nesta instalacao nem persistencia entre turnos, entao nao
 existe resultado de execução a asseverar sobre ela; as partes comportamentais de B26–B33
 seguem `sessão real com modelo`, reproduzíveis e não remedidas nesta rodada.
+
+**Executado no fechamento (v2.0.3):** rodada da CADENCIA e do FECHAMENTO da lista
+nativa (correcao de comportamento real do agente, nao do host). A regra dizia ONDE
+usar a lista, mas nao QUANDO atualizar nem que era preciso fechar: medido no log
+duravel da sessao real `session-dfe0770b`, a lista foi declarada em `seq=90` e
+**nunca mais tocada** — 141 chamadas de ferramenta e 72 passos depois, ainda
+mostrava `1 in_progress, 3 pending` no fim do turno. No turno seguinte (`BUG.INV`)
+houve atualizacao, mas tambem em bloco: 2 chamadas para 4 etapas, com a lista presa
+em `2 in_progress, 2 pending` por 46 passos (entre as duas escritas; o turno tem 48).
+Causa demonstrada: a cadencia so existia
+em `references/modes.md` e `references/hooks.md`, e o resumo que sempre alcanca o
+agente e o subagente (`AGENTS.md`, ~235 chars) so dizia onde usar a lista. **Nada
+re-injeta a lista no turno seguinte**: nao ha ferramenta de leitura nesta
+instalacao, a projecao volta a `null` em
+`turn/start`, o `todo_write` **e** rastreado pelo lembrete de repeticao (o
+`exclude` que aparece no README do plugin e exemplo; o default do schema e `[]`) e o invariant
+do host e silencioso quanto a itens em andamento — fatos conferidos no bundle
+instalado e registrados em `hooks.md`. **Defeito adicional encontrado e corrigido:**
+a propria secao de cadencia estava corrompida desde `6d1e887` (linha terminando em
+"evitando" orfao seguida da repeticao da mesma instrucao) e o caso `A12` passava
+VERDE nela, porque ancorava em padroes soltos (`/etapa termina/`). O que passou a
+ser coberto: `A12` conta a cadencia **exatamente uma vez**, proibe a frase truncada,
+exige fechar os itens concluidos antes da resposta final, proibe item que terminou de
+seguir `in_progress`, e exige a cadencia + o fechamento tambem no resumo de canal
+universal (`SKILL.md` e bloco gerenciado de `AGENTS.md`). O `RED` foi medido antes do
+`GREEN`: **as 8 assercoes de cadencia e fechamento do `A12` reprovam o texto de
+entao e passam no atual** (medido 8/8 em cada lado; o metodo e reproduzivel sem
+sonda — apontar a suite para o texto de `HEAD` via `WF_CONTRACT_ROOT` deixa o `A12`
+RED nos tres arquivos, e a assercao de contagem e a que reprova o `modes.md` antigo)
+e o
+`wf-text` RED real ficou registrado no livro antes do 24/24 verde. O
+`wf-mutations.mjs` ganhou **onze** mutacoes de contrato (seis na primeira rodada e
+mais cinco quando a revisao independente mostrou `hooks.md` como o unico arquivo
+tocado sem cobertura), cobrindo cada clausula. **Limite honesto:** a prova e de contrato mais a medicao
+observacional da sessao real; nao ha execucao que force um modelo a manter a cadencia
+— o host nao oferece esse ponto de intervencao, e por isso o dever e do agente.
 
 ## Casos de fronteira do contrato
 
