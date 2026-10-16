@@ -769,6 +769,12 @@ test('A19: proof.md fixa a prova por impacto, o reuso proporcional e a cobertura
       'testes ausentes ou falhos continuam bloqueando'],
     [/valem para a \*\*parte alterada\*\*, nao cerimonialmente para o repositorio inteiro/i,
       'RED/GREEN, mutacao e superficies ao vivo valem para a parte alterada'],
+    // A definicao de "depois da ultima edicao" E a regra de reuso: a edicao que invalida e a que
+    // afeta a cobertura, nunca qualquer edicao do repositorio. Sem esta clausula, a frase que decide
+    // QUANDO uma prova vence podia ser apagada com a suite verde (antes deste caso, grep por
+    // "rodou depois"/"ultima edicao"/"vencido" nao encontrava nenhum pino).
+    [/\*\*A verificacao que conta e a que rodou depois da ultima edicao:\*\* o que foi conferido antes da mudanca esta vencido por ela, independentemente de ter passado\./i,
+      'a prova vencida pela ultima edicao que a afeta deixa de vencer'],
   ];
   for (const [pattern, why] of clausulas) assert.match(body, pattern, `proof.md: ${why}`);
 
@@ -785,6 +791,12 @@ test('A19: proof.md fixa a prova por impacto, o reuso proporcional e a cobertura
       'a cobertura declarada deixou de ser honesta'],
     [/\*\*ausentes ou falhos\*\* continuam bloqueando o fechamento/i,
       'testes ausentes ou falhos deixam de bloquear', 'o bloqueio por teste ausente/falho sumiu'],
+    // Controle negativo da definicao de "depois da ultima edicao": se a frase passar a dizer que
+    // QUALQUER edicao vence a prova, o pino tem de cair -- e o que separa a regra correta da leitura
+    // errada (edicao sem relacao com a cobertura nao invalida nada).
+    [/\*\*A verificacao que conta e a que rodou depois da ultima edicao:\*\* o que foi conferido antes da mudanca esta vencido por ela, independentemente de ter passado\./i,
+      '**A verificacao que conta e a que rodou depois de qualquer edicao:** o que foi conferido antes de qualquer mudanca esta vencido por ela.',
+      'a frase deixou de exigir que a edicao AFETE a cobertura'],
   ];
   for (const [pattern, replacement, why] of inversoes) {
     const invertido = body.replace(pattern, replacement);

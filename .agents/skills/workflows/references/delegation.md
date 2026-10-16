@@ -67,7 +67,9 @@ preset/filtro read-only do host, nao o texto do prompt.
 - **Quem divide a revisao e o agente principal**, nunca o revisor: o principal
   separa as partes, declara-as (`wf-ledger parts`) e abre um revisor
   somente-leitura por parte assim que ela estabiliza, despachando o proximo
-  quando uma vaga abrir. A divisao de uma revisao nunca e feita de dentro dela
+  quando uma vaga abrir. A frente revisora recebe o envelope de
+  `wf-ledger review-plan` (pedido, exigencias, tabela, parte e provas validas). A
+  divisao de uma revisao nunca e feita de dentro dela
   (`review.md`), e o filho revisor **nao abre subagentes**. **Sem excecao**:
   nenhum revisor divide, subdivide ou reparte a propria parte — nem auxiliar, nem
   por frente —, qualquer que seja o tamanho dela.
@@ -214,12 +216,12 @@ proprio host, e configurar mais e decisao do operador (Plugins -> Subagent),
 nunca do agente. A divisao da revisao respeita esse mesmo teto, sem teto numerico
 proprio do Workflows e sem nenhum revisor abrindo outro.
 
-No DSH, configure `toolFilter` / preset `read-only` nos revisores; se um host
-nao oferecer perfil read-only nativo para filhos, restrinja pelas ferramentas de
-leitura do host e nunca exponha shell irrestrito como read-only. A frente nasce
-com a permissao do modo: em modo no-write o filho nao escreve no produto, e no
-DSH ele herda o modo do pai (`scripts/dsh-plugin.mjs`), mantendo a mesma
-proibicao de escrita e de Git mutante, e nenhum texto de agente eleva esse modo.
+No DSH, despache o revisor pela instancia somente-leitura que o `install-dsh.ps1`
+instala (`subagent_readonly`, mascara `toolFilter`): so ela remove escrita e
+delegacao do filho. A `subagent` comum NAO tem mascara — revisor aberto por ela
+nasce com as ferramentas do pai, e texto de prompt nao conserta. A frente nasce
+com a permissao do modo (no DSH herda o do pai, `scripts/dsh-plugin.mjs`), entao
+em modo no-write nao escreve no produto e nenhum texto de agente eleva esse modo.
 A delegacao do filho segue a regra do proprio modo, nao uma cascata livre: frente
 de leitura em modo no-write, escritor com escopo em modo executor e nenhuma em
 `BRAIN`/`ALINHAMENTO` (`hooks.md`). Dividir uma revisao nao e delegacao do filho:

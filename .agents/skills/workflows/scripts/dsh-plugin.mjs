@@ -13,7 +13,12 @@ export const validModes = new Set([...writeModes, ...noWriteModes, 'COMMIT']);
 export const subagentTools = new Set([
   'subagent', 'subagent_fork', 'workflow', 'send_message', 'interrupt_agent', 'list_agents',
   'spawn_teammate', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
-  'ralph', 'subagent_codex', 'subagent_claude_code'
+  'ralph', 'subagent_codex', 'subagent_claude_code',
+  // A instancia read-only do revisor (`subagent_readonly`, emitida pelo install-dsh.ps1) e a MESMA
+  // ferramenta com outro `toolName`: sem constar aqui, ela escapava das recusas de delegacao —
+  // passava em BRAIN/ALINHAMENTO, passava na varredura do PTC e deixava um revisor designado delegar.
+  // Medido por revisor independente. Uma instancia nova do host nao pode abrir um buraco na lista.
+  'subagent_readonly'
 ]);
 const shellTools = new Set(['pwsh', 'powershell', 'bash', 'sh', 'cmd', 'persistent-pwsh', 'persistent-bash', 'terminal', 'run_command']);
 const writeTools = new Set(['write', 'edit', 'apply_patch', 'notebook_edit', 'str_replace_editor']);
@@ -22,6 +27,18 @@ const modePattern = /(?:^|\s)(?:\$workflows|\/workflows)\s+mode=([A-Za-z.]+)\b/i
 // A invocacao do contrato e o TOKEN `$workflows` / `/workflows`. Uma substring de caminho
 // (`E:/Repositories/workflows/...`) ou de URL nao e pedido de modo e nao injeta o contrato.
 const skillInvocationPattern = /(?:\$workflows\b|(?:^|\s)\/workflows(?=\s|$))/i;
+// Assinatura textual do bloco que `renderSkillBlock` monta. O contrato pode ja estar NA FRENTE do
+// modelo sem carregar a fonte `skill-invocation`: o principal pode ter colado o bloco inline no
+// prompt da delegacao. As duas formas contam como contrato presente, entao a deduplicacao checa as
+// duas e nenhum passo recebe uma segunda copia.
+const skillContentSignature = '<skill_content name="workflows">';
+// Marcador de SUPRESSAO de variante isolada (`wf-isolation: ...`). Ele so pode SUPRIMIR a injecao
+// automatica do contrato, NUNCA conceder permissao, designar papel ou liberar ferramenta — e a
+// assimetria que garante a seguranca: texto de agente que carregue o marcador nao escala privilegio
+// nenhum; o pior caso e a frente ficar sem o TEXTO do contrato, enquanto a permissao real continua
+// vindo de `isHumanInstruction` e `evaluateToolExecution`, intocados. Uma avaliacao de variantes com
+// este marcador mede o comportamento SEM o contrato empurrado, que e o objetivo do marcador.
+const isolationMarkerPattern = /\bwf-isolation\b\s*:/i;
 
 // QUEM pode carregar uma diretiva de permissao (modo ou papel). O host atribui a submissao do
 // operador com `source.kind: 'user'` MAIS um `rpcId` cunhado pelo cliente: `session.prompt` e
@@ -423,6 +440,36 @@ function renderSkillBlock(skill) {
   ].join('\n');
 }
 
+// O contrato ja esta presente NESTE passo? As duas formas contam: a mensagem de skill do host
+// (fonte `skill-invocation`) e o bloco colado inline pelo principal (assinatura textual). As duas
+// sao contrato ENTREGUE; injetar de novo duplicaria o texto no mesmo passo.
+function contractAlreadyPresent(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  return list.some(msg =>
+    (msg?.source?.kind === 'skill-invocation' && msg?.source?.name === 'workflows')
+    || messageText(msg).some(text => text.includes(skillContentSignature)));
+}
+
+// Injecao AUTOMATICA do contrato para as frentes: um filho de sessao cujo MODO HERDADO e um modo
+// explicito do contrato (diferente do default ALINHAMENTO) recebe o contrato sem depender de o
+// principal repetir a invocacao no prompt da delegacao. Isto e CONTEXTO, nunca permissao: o filho ja
+// herda o modo e `evaluateToolExecution` ja decide por ele — a injecao so entrega as regras que ele
+// vai seguir. As tres condicoes que a desligam, nesta ordem:
+//   1. sessao de TOPO (`parentSession` ausente): o contrato continua vindo so do token explicito;
+//   2. modo nao explicito (o default): sem modo herdado nao ha o que injetar automaticamente;
+//   3. marcador de SUPRESSAO `wf-isolation:`: uma avaliacao isolada de variante fica SEM a injecao.
+// O marcador so pode SUPRIMIR — nunca concede permissao, designa papel ou libera ferramenta — entao
+// texto de agente que o carregue nao escala privilegio; o pior caso e a frente ficar sem o TEXTO do
+// contrato, enquanto a permissao real segue vindo de `isHumanInstruction` e `evaluateToolExecution`,
+// intocados. E a mesma assimetria que sustenta `isHumanInstruction` como fronteira de autoridade.
+export function needsInheritedContract({ parentSession, mode, defaultMode = 'ALINHAMENTO', contextText = '', messages = [] } = {}) {
+  if (!parentSession) return false;
+  if (!validModes.has(mode) || mode === defaultMode) return false;
+  if (isolationMarkerPattern.test(String(contextText || ''))) return false;
+  if (contractAlreadyPresent(messages)) return false;
+  return true;
+}
+
 function createSkillMessage(skillName, text) {
   const content = Object.freeze([Object.freeze({ type: 'text', text })]);
   const source = Object.freeze({ kind: 'skill-invocation', name: skillName, form: 'instructions' });
@@ -548,19 +595,37 @@ export function apply(ctx, pluginConfig = {}) {
 
       const currentMessages = Array.isArray(decision.messages) ? decision.messages : [];
       const injected = [];
-      // A injecao do contrato e contexto, nao permissao: vale para qualquer texto do passo, porque
+      // A injecao do contrato e CONTEXTO, nao permissao: vale para qualquer texto do passo, porque
       // uma frente delegada com a invocacao no prompt deve receber as regras que vai seguir. A
       // invocacao e o token, nunca uma substring de caminho ou URL.
       const skillTriggered = nextMode?.skillTriggered === true || skillInvocationPattern.test(contextText);
-      if (skillTriggered) {
+      // Frente de uma tarefa ativa: o filho cujo modo herdado e um modo explicito do contrato recebe
+      // o contrato MESMO sem o token no contexto, sem depender de o principal lembrar de repetir a
+      // invocacao na delegacao. Isto so entrega o TEXTO das regras que o filho ja segue — o modo ja
+      // foi herdado por `getSessionState` e a permissao continua inteiramente com
+      // `evaluateToolExecution`.
+      // O marcador `wf-isolation:` de uma avaliacao isolada de variante SUPRIME a injecao (o token
+      // explicito inclusive): ele so pode REMOVER texto, NUNCA conceder permissao, designar papel ou
+      // liberar ferramenta, entao texto de agente que o carregue nao escala privilegio — o pior caso
+      // e a frente ficar sem o TEXTO do contrato, enquanto a autorizacao real continua vindo de
+      // `isHumanInstruction` e `evaluateToolExecution`, intocados.
+      const isolated = isolationMarkerPattern.test(contextText);
+      const wantsContract = !isolated && (skillTriggered || needsInheritedContract({
+        parentSession: payload?.agent?.session?.header?.parentSession,
+        mode: session.mode,
+        defaultMode: pluginConfig.defaultMode || 'ALINHAMENTO',
+        contextText,
+        messages: [...(Array.isArray(payload?.messages) ? payload.messages : []), ...currentMessages]
+      }));
+      if (wantsContract) {
         const skills = getService(ctx, 'skills');
         if (typeof skills?.get === 'function') {
           const cwd = payload?.agent?.session?.header?.cwd || pluginConfig.repo || process.cwd();
           const skill = await skills.get('workflows', { cwd, signal: payload?.signal, scope: payload?.agent });
           if (skill?.content) {
-            const alreadyInjected = currentMessages.some(m =>
-              m?.source?.kind === 'skill-invocation' && m?.source?.name === 'workflows'
-            );
+            // NUNCA duas vezes no mesmo passo: a fonte `skill-invocation` e a assinatura textual do
+            // bloco (contrato colado inline pelo principal) contam as duas como contrato presente.
+            const alreadyInjected = contractAlreadyPresent([...currentMessages, ...(Array.isArray(payload?.messages) ? payload.messages : [])]);
             if (!alreadyInjected) injected.push(createSkillMessage('workflows', renderSkillBlock(skill)));
           }
         }
@@ -597,4 +662,4 @@ export function apply(ctx, pluginConfig = {}) {
 
   return { name, inject, getSessionState, evaluateToolExecution, detectModeChange };
 }
-export default { name, inject, apply, evaluateToolExecution, detectModeChange, verifyGuardReady };
+export default { name, inject, apply, evaluateToolExecution, detectModeChange, verifyGuardReady, needsInheritedContract };

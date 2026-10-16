@@ -215,6 +215,25 @@ function Update-AgentsFile {
     Backup-Path -Path $Path; Save-Text -Path $Path -Text $new; Add-Change "AGENTS.md atualizado: $Path"
 }
 
+function Get-ReviewerDenyList {
+    # `tools.restrict()` THROWS when the filter names a tool this deployment does not register
+    # ("tools.restrict() names unknown global tool ..."), so a guessed name would break EVERY
+    # delegation of the reviewer front instead of restricting it. The list carries only names the
+    # shipped bundle is verified to register. Measured on the installed runtime, among the
+    # write/exec candidates exactly `write`, `edit` and `pwsh` exist; `apply_patch`,
+    # `notebook_edit`, `str_replace_editor`, `bash`, `cmd` and `terminal` are absent and are
+    # deliberately omitted. `run_code` is never named: `restrict()` reserves it and rejects any
+    # filter mentioning it.
+    #
+    # The DELEGATION tools are also denied, and that is load-bearing, not decoration: measured on
+    # the installed runtime, a masked front still saw `subagent`/`subagent_fork`/`workflow`, and a
+    # grandchild created through them came back with `write` and `pwsh` RESTORED (the mask is scoped
+    # to the child that received it and does not propagate a level). Without denying delegation, the
+    # reviewer front could produce a writer one hop below it, which is exactly what "somente-leitura"
+    # must forbid. Denying them keeps `read`, `glob`, `grep`, the CodeGraph MCP tool and `web_fetch`.
+    return @('write', 'edit', 'pwsh', 'subagent', 'subagent_fork', 'workflow', 'subagent_readonly')
+}
+
 function Get-ExpectedCordisBlock {
     param([switch]$PinLedger)
     $pluginPath = ((Join-Path (Get-NormalizedFullPath -Path $DshRoot) 'skills\workflows\scripts\dsh-plugin.mjs') -replace '\\', '/')
@@ -222,11 +241,32 @@ function Get-ExpectedCordisBlock {
     # the session repo, but a dedicated profile can be bound to one objective explicitly. The pin
     # goes ONLY into the dedicated profile: the desktop profile serves every session, so one
     # task's book there would silently drop scope enforcement in every other repo.
+    #
+    # The reviewer front gets a SECOND instance of the bundled subagent tool whose `toolFilter.deny`
+    # makes it read-only for real:
+    #  - `toolFilter` is a config field of the tool INSTANCE, not a call argument: the model can
+    #    neither set nor drop it. Verified in the shipped runtime — `applyChildComposition` calls
+    #    `childCtx.tools.restrict(composition.toolFilter)` for every child of that instance, and
+    #    `request.toolFilter` reaches `composition` on both the one-shot and the continuable paths.
+    #  - the mask is scoped: `restrict()` REFUSES a context-global call, so it cannot leak to other
+    #    agents (it applies to the children of THAT instance only).
+    #  - `read`, `glob`, `grep`, `mcp__codegraph__*` and `web_fetch` stay available — a reviewer must
+    #    still read code, search and consult. There is NO `git` or `metric` tool to preserve: this
+    #    deployment registers none, and `git` only runs through `pwsh`, which the mask denies. A
+    #    reviewer therefore never runs git; it reads the repository and reports.
+    #  - the list must cover DELEGATION too, and only name tools that exist: `restrict()` throws on an
+    #    unknown name, so adding a name from another deployment would break every delegation instead
+    #    of restricting it.
+    $deny = Get-ReviewerDenyList
     $lines = @($dshBegin, '- insert:', '    - id: mcp-codegraph', '      name: "@deepseek-ai/dsh-mcp-client"',
         '      config:', '        transport: stdio', '        serverName: codegraph', '        command: codegraph',
         '        args:', '          - serve', '          - --mcp', '- insert:', '    - id: workflows-guard',
         ('      name: "{0}"' -f $pluginPath), '      config:', '        enforced: true')
     if ($PinLedger -and $LedgerFile) { $lines += ('        ledgerFile: "{0}"' -f ($LedgerFile -replace '\\', '/')) }
+    $lines += @('- insert:', '    - id: workflows-reviewer', '      name: "@deepseek-ai/dsh-tool-subagent"',
+        '      config:', '        provider: spawn', '        toolName: subagent_readonly',
+        '        backgroundMode: one-shot', '        toolFilter:', '          deny:')
+    foreach ($tool in $deny) { $lines += ('            - {0}' -f $tool) }
     $lines += $dshEnd
     return ($lines -join "`n")
 }

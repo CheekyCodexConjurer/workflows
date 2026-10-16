@@ -136,6 +136,32 @@ Assert-TextContains $wfPatchText 'id: workflows-guard' 'fresh install: workflows
 $expectedPluginPath = ((Join-Path $envFresh.Dsh 'skills\workflows\scripts\dsh-plugin.mjs') -replace '\\', '/')
 Assert-TextContains $wfPatchText $expectedPluginPath 'fresh install: caminho do dsh-plugin.mjs normalizado com forward slashes'
 
+# 1b. A frente revisora somente-leitura: a SEGUNDA instancia da ferramenta subagent, com mascara.
+# `restrict()` LANCA em nome que a instalacao nao registra, entao a lista so pode conter nomes que o
+# bundle registra; e ela PRECISA negar tambem a delegacao, porque um filho mascarado que ainda ve
+# `subagent` produz um neto sem mascara que RECUPERA escrita (medido no runtime instalado).
+Assert-TextContains $wfPatchText 'id: workflows-reviewer' 'fresh install: instancia do revisor emitida'
+Assert-TextContains $wfPatchText '@deepseek-ai/dsh-tool-subagent' 'fresh install: revisor usa a ferramenta embutida de subagente'
+Assert-TextContains $wfPatchText 'toolName: subagent_readonly' 'fresh install: revisor registra toolName proprio'
+Assert-TextContains $wfPatchText 'toolFilter:' 'fresh install: revisor declara mascara de ferramentas'
+$denyBlock = [regex]::Match($wfPatchText, '(?ms)toolFilter:\s*\r?\n\s*deny:\s*(?<items>(?:\r?\n\s*- \w+)+)')
+Assert-True $denyBlock.Success 'fresh install: bloco deny da mascara presente e nao vazio'
+$denyNames = @([regex]::Matches($denyBlock.Groups['items'].Value, '-\s*(\w+)') | ForEach-Object { $_.Groups[1].Value })
+# Escrita/execucao: sem isso "somente-leitura" nao vale.
+foreach ($tool in @('write', 'edit', 'pwsh')) {
+    Assert-True ($denyNames -contains $tool) "fresh install: mascara nega escrita/execucao ($tool)"
+}
+# Delegacao: sem isso a frente produz um descendente com escrita (vazamento medido).
+foreach ($tool in @('subagent', 'subagent_fork', 'workflow', 'subagent_readonly')) {
+    Assert-True ($denyNames -contains $tool) "fresh install: mascara nega delegacao ($tool)"
+}
+# Nomes proibidos: `run_code` e RESERVADO por restrict(), e os demais nao existem neste bundle —
+# nomear qualquer um deles faria restrict() lancar e quebraria TODA delegacao do revisor.
+foreach ($tool in @('run_code', 'apply_patch', 'notebook_edit', 'str_replace_editor', 'bash', 'cmd', 'terminal')) {
+    Assert-True (-not ($denyNames -contains $tool)) "fresh install: mascara NAO nomeia ferramenta invalida ($tool)"
+}
+Assert-True ($denyNames.Count -gt 0) 'fresh install: lista de nomes negados legivel'
+
 # 2. Existing desktop profile + credentials isolation + SHA-256 backup
 Write-Host '== 2. perfil desktop existente, backup SHA-256 e isolamento de credenciais =='
 $envExisting = New-DshTestEnv -Name 'dsh-existing'

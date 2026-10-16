@@ -17,6 +17,14 @@
   circunstancia.
 - Preserve mudancas existentes; sem reset/pull/merge/push/publicacao/destruicao
   sem pedido.
+- **Consulta estrutural usa CodeGraph primeiro.** Havendo `.codegraph/`, localize
+  simbolos e caminhos de chamada com `codegraph_explore` (ou
+  `codegraph explore "..."` no terminal) antes de grep ou leitura ampla, passando
+  o **projectPath da conversa** para nao fixar o servidor em um unico
+  repositorio; sem indice, prepare-o (`init`/`index`/`sync`, autorizado em todo
+  modo). Leia o arquivo direto quando a extensao nao for indexada (`.ps1`,
+  `.ahk`, `.md`), quando a busca for literal ou quando o contexto devolvido nao
+  bastar.
 - **Fora de `BRAIN` e `ALINHAMENTO`, use quantos subagentes forem uteis**:
   despache trabalho independente assim que ele surgir e paralelize ao maximo
   para concluir no menor tempo possivel, sem comprometer a qualidade; reavalie a

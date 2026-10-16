@@ -1,21 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fail, now, readJson, digest, plainPath } from './state.mjs';
+import { fail, now, readJson, digest, plainPath, table } from './state.mjs';
 import { matches } from './project-config.mjs';
 
 // Revisao por parte: o agente principal divide a revisao entre revisores irmaos, cada um
 // responsavel por uma parte independente, e consolida as ligacoes no fim. Este modulo e a fonte
 // unica das regras; `wf-ledger` registra e `wf-gate` cobra o fechamento com as mesmas funcoes.
-//
-// Invariantes cobrados no fechamento:
-//   - toda exigencia pertence a exatamente uma parte (a uniao cobre o livro inteiro);
-//   - todo arquivo do escopo e todo arquivo alterado pertencem a pelo menos uma parte;
-//   - cada parte tem a propria revisao APROVADA, com prova fresca e revisor nao-autor;
-//   - a revisao final consolida as partes, tem revisor distinto de todo revisor de parte e
-//     comeca depois que a ultima parte terminou.
-// Arquivos podem ser compartilhados entre partes (ligacao entre partes): o que nunca se repete e a
-// exigencia, para que uma revisao ampla nao substitua a revisao de outra parte. Uma alteracao
-// pequena e indivisivel tem uma unica parte e, portanto, um unico revisor.
+// Invariantes do fechamento: cada exigencia pertence a exatamente uma parte (a uniao cobre o livro);
+// escopo e arquivos alterados pertencem a alguma parte; cada parte tem revisao APROVADA, fresca e
+// nao-autor; a final consolida as partes, com revisor distinto de todo revisor de parte e inicio
+// depois do fim da ultima. O que nunca se repete e a exigencia; arquivos podem ser compartilhados.
 
 export const partStatuses = ['declared', 'stable'];
 
@@ -41,7 +35,7 @@ function knownIds(book) {
   return [...new Set([...knownRequirementIds(book), ...book.deliveries.map(d => String(d.requirementNumber))])];
 }
 
-// O ID da parte e a exigencia; a prova pode citar o ID, o numero da exigencia ou o texto literal.
+// O ID da parte e a exigencia; a prova pode citar o ID, o numero ou o texto literal.
 export function asPartId(declared, book) {
   if (declared) return String(declared);
   return undefined;
@@ -86,9 +80,8 @@ export function partReview(book, id) {
 }
 
 // Uma revisao de parte esta FRESCA quando os arquivos que ela congelou continuam identicos E ela
-// cobriu exatamente as exigencias que a parte responde hoje. Sem a segunda metade, acrescentar uma
-// exigencia a uma parte ja revisada (ou trocar exigencias entre partes) manteria a parte "reviewed"
-// e o fechamento aceitaria uma revisao ampla no lugar da revisao que nunca houve.
+// cobriu exatamente as exigencias que a parte responde hoje: sem a segunda metade, acrescentar uma
+// exigencia a uma parte revista a manteria "reviewed" e a final ampla fecharia sozinha.
 export function reviewFresh(entry, part, current) {
   if (!entry || entry.verdict !== 'APROVADA') return false;
   if (!part.files.every(f => entry.snapshot?.[f] === current[f])) return false;
@@ -96,7 +89,7 @@ export function reviewFresh(entry, part, current) {
   return part.requirements.every(id => checked.has(id));
 }
 
-// Saude de UMA parte: problema estrutural, se ja estabilizou, se a prova continua fresca e o estado.
+// Saude de UMA parte: problema estrutural, se estabilizou, se a prova continua fresca e o estado.
 export function partHealth(book, part, { current, activeParts }) {
   const issues = [];
   const deliveries = part.requirements.map(id => book.deliveries.find(d => d.id === id)).filter(Boolean);
@@ -118,8 +111,31 @@ export function partHealth(book, part, { current, activeParts }) {
   return { part, deliveryIds: deliveries.map(d => d.id), staleFiles, productionPending, stable, state, issues, fresh: reviewFresh(entry, part, current) };
 }
 
-// Estrutura declarada: IDs unicos, exigencias sem dono duplicado, arquivos dentro do escopo,
-// escopo inteiro coberto e todo arquivo alterado coberto por alguma parte.
+// Provas VALIDAS que o revisor da parte pode aproveitar em vez de repetir: revisoes de parte ainda
+// frescas e execucoes verdes citadas pelas entregas da parte, com os arquivos dela intactos. Le so o
+// que o livro ja guarda (`surfaceReviews`, `runs`).
+export function reusableProofs(book, part, current) {
+  const out = [];
+  for (const other of declaredParts(book)) {
+    const entry = partReview(book, other.id);
+    if (!entry || !reviewFresh(entry, other, current)) continue;
+    out.push({ source: 'review', partId: other.id, reviewer: entry.reviewer, verdict: entry.verdict,
+      finishedAt: entry.finishedAt, evidence: entry.evidence, evidenceSha256: entry.evidenceSha256,
+      checkedRequirements: entry.checkedRequirements });
+  }
+  const cited = new Set(part.requirements.flatMap(id => book.deliveries.find(d => d.id === id)?.tests || []));
+  for (const run of book.runs || []) {
+    if (!cited.has(run.id) || run.phase !== 'green' || run.exitCode !== 0 || run.timedOut || !run.unchanged) continue;
+    // Mesmo criterio que `reviewFresh`: so os arquivos DESTA parte, senao edicao alheia invalidaria.
+    if (!part.files.every(f => run.snapshot?.[f] === current[f])) continue;
+    out.push({ source: 'run', test: run.id, kind: run.kind, finishedAt: run.finishedAt,
+      evidence: run.stdout, evidenceSha256: run.stdoutSha256 });
+  }
+  return out;
+}
+
+// Estrutura declarada: IDs unicos, exigencias sem dono duplicado, arquivos dentro do escopo, escopo
+// inteiro coberto e todo arquivo alterado coberto por alguma parte.
 export function verifyParts(book, current = {}, { changedFiles = [] } = {}) {
   const parts = declaredParts(book);
   const issues = [];
@@ -161,8 +177,8 @@ export function verifyParts(book, current = {}, { changedFiles = [] } = {}) {
   return { parts, partOf, owners, issues };
 }
 
-// Prova de UMA parte. Recusa: parte inexistente, arquivo ou exigencia de outra parte, prova de
-// outro pedido/lista, snapshot velho, revisor autor, periodo invalido e impeditivo com APROVADA.
+// Prova de UMA parte. Recusa arquivo/exigencia de outra parte, prova de outro pedido/lista, snapshot
+// velho, revisor autor, periodo invalido e impeditivo com APROVADA.
 export function surfaceProof(book, options, { current, evidence }) {
   const { parts, issues } = verifyParts(book, current);
   if (!parts.length) fail('Livro sem partes de revisao declaradas: registre as partes antes de revisar por parte');
@@ -188,8 +204,7 @@ export function surfaceProof(book, options, { current, evidence }) {
   return {
     surfaceId: id, partId: id, title: part.title, reviewer: proof.reviewer, role: proof.role || 'reviewer',
     verdict: proof.verdict, files, checkedRequirements: checked, blockers: proof.blockers || [],
-    // Pedido e lista congelada conferidos acima: grava-los e o que permite a revisao final
-    // agregar SO as partes deste pedido e desta lista, em vez de qualquer superficie antiga.
+    // Gravar pedido e lista congelados e o que permite a final agregar SO as partes deste pedido.
     requestSha256: proof.requestSha256, requirementsSha256: proof.requirementsSha256,
     evidence: evidence.path, evidenceSha256: evidence.sha256, observations: proof.observations,
     startedAt: new Date(startedAt).toISOString(), finishedAt: new Date(finishedAt).toISOString(),
@@ -197,19 +212,17 @@ export function surfaceProof(book, options, { current, evidence }) {
   };
 }
 
-// Fechamento: todas as partes revisadas e frescas, revisor final distinto de todo revisor de parte
-// e inicio posterior ao fim da ultima parte (senao as ligacoes nao poderiam ter sido conferidas).
+// Fechamento: partes revisadas e frescas, revisor final distinto de todo revisor de parte e inicio
+// posterior ao fim da ultima parte (senao as ligacoes nao poderiam ter sido conferidas).
 export function connectionProof(book, options, { current, evidence }) {
   const proof = evidence.proof;
   const { parts, issues } = verifyParts(book, current);
   if (issues.length) fail(`Fechamento recusado: ${issues[0]}`);
-  // Identidade e periodo sao conferidos nos DOIS caminhos, inclusive no de um unico revisor: sem
-  // isto a prova final da alteracao indivisivel ficava sem inicio/fim no livro.
+  // Identidade e periodo sao conferidos nos DOIS caminhos: sem isto a prova final da alteracao
+  // indivisivel ficava sem inicio/fim no livro.
   if (!proof.reviewer || proof.reviewer === book.author) fail('Revisao final independente obrigatoria: revisor nao pode ser o autor');
   const { startedAt, finishedAt } = requireTimestamps(proof, 'revisao final');
-  // Livro com uma unica exigencia e nenhuma parte declarada e a alteracao pequena e indivisivel:
-  // ela continua fechando com UM revisor pelo caminho de sempre. `verifyParts` ja recusou acima o
-  // caso perigoso (varias exigencias independentes sem nenhuma parte declarada).
+  // Uma unica exigencia e nenhuma parte declarada e a alteracao indivisivel: fecha com UM revisor.
   if (!parts.length) return { reviewer: proof.reviewer, verdict: proof.verdict, blockers: proof.blockers,
     checkedRequirements: proof.checkedRequirements, connections: proof.connections,
     startedAt: new Date(startedAt).toISOString(), finishedAt: new Date(finishedAt).toISOString(),
@@ -238,8 +251,8 @@ export function connectionProof(book, options, { current, evidence }) {
 }
 
 // Vinculo duravel por parte: parte -> papel de revisor -> ID REAL da sessao do subagente. Fica no
-// livro (e nao na conversa) justamente para sobreviver a compactacao do chat. `send_message` so
-// alcanca filho continuavel do mesmo agente principal; o vinculo nao promete outro chat.
+// livro (e nao na conversa) para sobreviver a compactacao do chat. `send_message` so alcanca filho
+// continuavel deste agente principal; o vinculo nao promete outro chat.
 export const partSessionStatuses = ['available', 'unavailable', 'permissions', 'authorship'];
 export const resumeNote = 'retomar usa send_message, que alcanca so filho continuavel deste agente principal (nunca outro chat); a prova antiga nao aprova a versao atual: o revisor retomado emite prova NOVA dos arquivos e exigencias de agora';
 const sessionMotives = {
@@ -281,20 +294,17 @@ export function bindPartSession(book, id, { session, reviewer, status, reason } 
   const name = text(reviewer) || active?.reviewer || link?.reviewer;
   if (!name) fail(`Informe --reviewer para gravar a sessao da parte ${id}`);
   if (name === book.author) fail('Revisor designado nao pode ser o autor da mudanca');
-  // Unicidade: uma sessao retomavel pertence a UMA parte. Sem isto o mesmo revisor podia ser
-  // vinculado a duas frentes independentes e o plano passaria a mandar retomar a mesma sessao para
-  // as duas — o oposto de frentes paralelas.
+  // Unicidade: uma sessao retomavel pertence a UMA parte, senao o plano manda retomar a mesma sessao
+  // para duas frentes independentes — o oposto de frentes paralelas.
   const outra = Object.entries(book.reviewSessions || {})
     .find(([partId, l]) => partId !== id && l.session === id_ && l.status === 'available');
   if (outra) fail(`A sessao ${id_} ja esta vinculada a parte ${outra[0]}: cada revisor retomavel pertence a uma parte`);
   if (active && active.reviewer !== name && state === 'available') {
     fail(`Parte ${id} esta com atribuicao ativa de ${active.reviewer}: libere e justifique com part-release --reason antes de gravar a sessao de ${name}`);
   }
-  // Substituicao nao pode ser silenciosa. A janela de atribuicao ATIVA ja e validada acima, mas com
-  // a parte ja encerrada (sem atribuicao ativa) dava para regravar o vinculo apontando para outro
-  // revisor sem `part-release --reason` nem registro nenhum: a guarda de `claimPart` nunca era
-  // alcancada porque e o proprio vinculo que ela le. Aqui a troca exige liberar/marcar indisponivel
-  // antes. Vem DEPOIS do guarda de atribuicao ativa para nao trocar a mensagem daquele caso.
+  // Substituicao nao pode ser silenciosa: com a parte encerrada dava para regravar o vinculo sem
+  // `part-release --reason`, porque a guarda de `claimPart` le o proprio vinculo. Vem DEPOIS do
+  // guarda de atribuicao ativa para nao trocar a mensagem daquele caso.
   if (link && link.status === 'available' && (link.session !== id_ || link.reviewer !== name)) {
     fail(`Parte ${id} tem revisor retomavel (${link.reviewer}, sessao ${link.session}): registre a substituicao com part-release --reason, ou marque a sessao como indisponivel com part-session --status unavailable --reason`);
   }
@@ -310,8 +320,7 @@ export function claimPart(book, id, reviewer) {
   book.reviewDispatches ||= [];
   const existing = book.reviewDispatches.find(d => d.partId === id && d.status === 'active');
   if (existing) fail(`Parte ${id} ja esta em revisao por ${existing.reviewer}; nao abra dois revisores para a mesma parte`);
-  // Com sessao retomavel registrada, abrir OUTRO nome e substituicao: exige liberar e justificar
-  // antes (part-release --reason) ou marcar a sessao como indisponivel (part-session --status).
+  // Com sessao retomavel registrada, abrir OUTRO nome e substituicao: exige liberar e justificar antes.
   const target = reviewerTarget(book, id);
   if (target.action === 'retomar' && target.reviewer !== reviewer) {
     fail(`Parte ${id} tem revisor retomavel (${target.reviewer}, sessao ${target.session}): retome essa sessao ou registre a substituicao com part-release --reason / part-session --status antes de abrir outro`);
@@ -325,9 +334,8 @@ export function releasePart(book, id, reason) {
   const motive = text(reason);
   if (!motive) fail(`Liberar a parte ${id} exige --reason: substituir revisor so com o motivo registrado`);
   entry.status = 'released'; entry.finishedAt = now(); entry.reason = motive;
-  // A atribuicao liberada nao volta sozinha a ser retomavel: o vinculo fica no livro com o motivo,
-  // o plano passa a dizer "abrir novo" com essa razao e quem quiser a MESMA sessao regrava o vinculo
-  // explicitamente (part-session). Assim substituir nunca acontece em silencio.
+  // A atribuicao liberada nao volta sozinha a ser retomavel: o vinculo fica no livro com o motivo e
+  // quem quiser a MESMA sessao regrava o vinculo explicitamente (part-session).
   const link = partSession(book, id);
   if (link && link.status === 'available') Object.assign(link, { status: 'unavailable', reason: motive, updatedAt: now() });
 }
@@ -338,16 +346,14 @@ export function settlePart(book, id, record) {
   entry.status = 'done'; entry.verdict = record.verdict; entry.evidence = record.evidence;
   // O despacho e a unica testemunha do inicio; a prova do revisor informa o fim. Um fim anterior ao
   // despacho e incoerente e nao pode virar o periodo registrado (e esse registro que comprova a
-  // sobreposicao dos revisores irmaos): fica em `evidence*`, fora do periodo conferido.
+  // sobreposicao dos irmaos): fica em `evidence*`, fora do periodo conferido.
   if (Date.parse(record.finishedAt) >= Date.parse(entry.startedAt)) entry.finishedAt = record.finishedAt;
   else { entry.finishedAt = entry.startedAt; entry.evidencePeriod = { startedAt: record.startedAt, finishedAt: record.finishedAt };
     entry.periodWarning = 'periodo da prova anterior ao despacho; periodo conferido mantido'; }
 }
 
 // Fila acionavel: o que ja estabilizou sem revisao fresca, com o envelope pronto para o revisor
-// irmao. `parts` declara, `review` cobra; nenhum revisor precisa abrir outro subagente. O plano
-// tambem diz O QUE FAZER com o revisor anterior da parte -- retomar a sessao registrada ou abrir
-// novo com motivo -- e nunca oferece parte que ainda nao estabilizou.
+// irmao (`parts` declara, `review` cobra). O plano diz se retoma a sessao registrada ou abre novo.
 export function reviewPlan(book, current = {}, { changedFiles = [] } = {}) {
   const active = (book.reviewDispatches || []).filter(d => d.status === 'active');
   const activeParts = new Set(active.map(d => d.partId));
@@ -356,20 +362,21 @@ export function reviewPlan(book, current = {}, { changedFiles = [] } = {}) {
   const stale = health.filter(p => p.state === 'stale').map(p => p.part.id);
   const reviewing = health.filter(p => p.state === 'reviewing').map(p => p.part.id);
   const reviewed = health.filter(p => p.state === 'reviewed').map(p => p.part.id);
-  // Parte com atribuicao ATIVA nao entra na fila: o revisor que ja trabalha nela recebe a mudanca
-  // por mensagem. Abrir outro para a mesma parte e exatamente o defeito que este plano impede.
+  // Parte com atribuicao ATIVA nao entra na fila: quem ja trabalha nela recebe a mudanca por
+  // mensagem; abrir outro para a mesma parte e o defeito que este plano impede.
   const queue = health.filter(p => ['pending', 'stale'].includes(p.state) && !activeParts.has(p.part.id));
   const target = new Map(queue.map(p => [p.part.id, reviewerTarget(book, p.part.id)]));
   const resume = queue.filter(p => target.get(p.part.id).action === 'retomar').map(p => ({
     partId: p.part.id, reviewer: target.get(p.part.id).reviewer, session: target.get(p.part.id).session,
     files: p.part.files, requirements: p.part.requirements, staleFiles: p.staleFiles, note: resumeNote,
+    validProofs: reusableProofs(book, p.part, current),
   }));
   const openNew = queue.filter(p => target.get(p.part.id).action === 'abrir').map(p => ({
     partId: p.part.id, reason: target.get(p.part.id).reason, files: p.part.files,
     requirements: p.part.requirements, staleFiles: p.staleFiles,
+    validProofs: reusableProofs(book, p.part, current),
   }));
-  // Abrir revisor novo para uma parte que JA teve revisor so e substituicao: ela precisa de
-  // liberacao justificada antes, e a instrucao tem de dizer isso em vez de mandar abrir em silencio.
+  // Abrir revisor novo para parte que JA teve revisor so e substituicao: exige liberacao justificada.
   const releaseNeeded = openNew.some(o => (book.reviewDispatches || [])
     .some(d => d.partId === o.partId) || partSession(book, o.partId));
   const working = active.map(entry => {
@@ -390,17 +397,27 @@ export function reviewPlan(book, current = {}, { changedFiles = [] } = {}) {
   };
   const untouched = knownRequirementIds(book).filter(id =>
     !partReviews(book).filter(s => s.verdict === 'APROVADA').some(s => (s.checkedRequirements || []).includes(id)));
+  // Material do revisor num lugar so: pedido literal, lista congelada, a tabela exigencia -> onde ->
+  // teste e os hashes que o gate ja cobra (`wf-gate.mjs:385`). A revisao de parte continua limitada a
+  // parte; a final compara a tabela com o pedido completo.
+  const requirementsTable = table(book);
   return {
-    parts: health.map(entry => ({
-      id: entry.part.id, title: entry.part.title, files: entry.part.files, requirements: entry.part.requirements,
-      state: entry.state, stable: entry.stable, staleFiles: entry.staleFiles, productionPending: entry.productionPending,
-      issues: entry.issues, action: actionOf(entry.part.id),
-      review: partReview(book, entry.part.id) ? {
-        reviewer: partReview(book, entry.part.id).reviewer, verdict: partReview(book, entry.part.id).verdict,
-        startedAt: partReview(book, entry.part.id).startedAt, finishedAt: partReview(book, entry.part.id).finishedAt,
-        evidence: partReview(book, entry.part.id).evidence, evidenceSha256: partReview(book, entry.part.id).evidenceSha256,
-      } : null,
-    })),
+    request: book.originalRequest,
+    requestSha256: book.requestSha256,
+    requirements: book.requirements,
+    requirementsSha256: book.requirementsSha256,
+    table: requirementsTable,
+    tableSha256: digest(requirementsTable),
+    parts: health.map(p => {
+      const record = partReview(book, p.part.id);
+      return {
+        id: p.part.id, title: p.part.title, files: p.part.files, requirements: p.part.requirements,
+        state: p.state, stable: p.stable, staleFiles: p.staleFiles, productionPending: p.productionPending,
+        issues: p.issues, action: actionOf(p.part.id),
+        review: record ? { reviewer: record.reviewer, verdict: record.verdict, startedAt: record.startedAt,
+          finishedAt: record.finishedAt, evidence: record.evidence, evidenceSha256: record.evidenceSha256 } : null,
+      };
+    }),
     structure: { issues: structure.issues },
     dispatch: queue.map(p => p.part.id),
     reassign: stale,
@@ -418,10 +435,6 @@ export function reviewPlan(book, current = {}, { changedFiles = [] } = {}) {
           : '', openNew.length
           ? `Abra ${openNew.length} revisor(es) irmao(s) AGORA, em paralelo, um por parte (${openNew.map(o => o.partId).join(', ')}), sem esperar as outras partes.`
           : '', openNew.some(o => o.reason) || releaseNeeded
-          // Substituir um responsavel nunca e silencioso: quem abriu revisor antes precisa liberar a
-          // atribuicao com motivo (`part-release --reason`) ou marcar a sessao como indisponivel
-          // (`part-session --status unavailable --reason`). Sem este passo a instrucao mandava abrir
-          // outro revisor sem dizer que a substituicao tem de ficar registrada.
           ? 'Para uma parte que ja teve revisor, libere a atribuicao com motivo (`part-release --reason`) ou marque a sessao como indisponivel (`part-session --status unavailable --reason`) antes de abrir outro: substituicao sem registro e recusada.'
           : '', 'Revisor nao abre subagente e nao e autor.'].filter(Boolean).join(' ')
         : working.length ? `Nenhuma parte aguardando despacho; ${working.length} em revisao ativa, sem abrir outro para a mesma parte. Quando uma vaga abrir, rode review-plan de novo.`

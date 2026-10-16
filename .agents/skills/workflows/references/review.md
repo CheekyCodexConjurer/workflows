@@ -7,13 +7,14 @@ padroes genericos de delegacao (nunca ignore um pedido consciente de nao usar
 subagentes).** Sem capacidade nativa ou com subagentes proibidos na tarefa, nao
 simule independencia: o gate fica pendente ate revisor humano ou outro contexto.
 
-Receba pedido original **literal e lista de exigencias congelada**, tabela exigencia ->
-onde -> teste (incluindo parcial/nao feito), area/diff/revisao, limites, verificacoes
-concluidas e pendentes. Confira a tabela **contra o pedido original completo**, nao so
-diff ou resumo do autor, e a **cobertura declarada contra o que foi alterado**: prova
-de outra suite ou de **arquivo sem relacao** nao e motivo para repetir. Reuse provas
-aplicaveis e julgue sua forca; falta de requisito impede aprovar entrega inteira, e
-unidade parcial fica marcada.
+O material do revisor vem de `wf-ledger review-plan --file <livro>`: pedido literal, lista congelada
+(`request`/`requirements` com hashes), a tabela `table`/`tableSha256` (a mesma que o `wf-gate`
+amarra) e, por parte, `files`, `requirements` e `validProofs`. A revisao de parte confere so a parte
+atribuida; a final confere a tabela **contra o pedido original completo**, aproveitando as revisoes
+ja registradas. Confira area/diff/revisao, limites, verificacoes concluidas e pendentes, e a
+**cobertura declarada contra o que foi alterado**: prova de outra suite ou de **arquivo sem relacao**
+nao e motivo para repetir. Reuse provas aplicaveis; falta de requisito impede aprovar entrega
+inteira, e unidade parcial fica marcada.
 
 ## Revisao Final Paralela e Inteligente
 
