@@ -27,7 +27,7 @@
   都可以在决策受益于外部参考时调研，`RESEARCH` 只在调研
   本身是主要交付时使用；先看项目与 harness 已有的东西：
   `.agents/skills/workflows/references/research.md`。
-- 证明改动了什么以及依赖它的部分，本地提交前进行独立审查；
+- 证明改动了什么以及依赖它的部分，按任务范围考虑结构简化，并在本地提交前进行独立审查；
   绝不推送：`.agents/skills/workflows/references/verification.md`。
 - 在执行或调查的模式（`DELIVER`、`DEBUG`、`RESEARCH`）中使用
   原生任务列表，绝不在 `PLANNING` 中使用，并关闭已完成条目。
