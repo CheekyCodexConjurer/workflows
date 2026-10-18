@@ -144,8 +144,9 @@ powershell -NoProfile -File ahk\reload-prompt-pad.ps1
   DeepSeek Harness 独有的策略：在 Codex App 和 Antigravity 中，
   分发仍由主代理负责，未知 harness 则遵循会话实际暴露的能力。
   在文本中写入权限，并不会启用会话中缺失的能力。
-- 独立审查取决于 harness 是否打开一个单独的只读上下文。
-  没有这一点时，遗留事项会被声明，绝不模拟。
+- 独立审查使用非作者的单独上下文，优先采用原生只读控制；
+  缺少技术隔离时，允许明确的 `READ ONLY` 行为约束，不因此阻塞交付，
+  也不声称存在技术阻断。具体边界见技能内的 `references/delegation.md`。
 - 安装后的分发是手动副本：没有任何东西会自动同步，修改
   仓库也不会改变已安装的副本。
 - CodeGraph 不索引 `.ps1`、`.ahk` 和 `.md`；在这些情况下，直接阅读
