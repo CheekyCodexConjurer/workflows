@@ -8,7 +8,7 @@
 ; ONLY the absolute file path as plain text into the target window; if the focus
 ; changes before Ctrl+V the paste is canceled (without stealing focus) and the
 ; status reports only what happened.
-; The mode list reflects .agents/skills/workflows/SKILL.md (source of truth).
+; The mode list reflects the AGENTS.md mode table (source of truth).
 ; Limits: no backend, no daemon, no fixed agent count, no hooks.
 
 SendMode "Input"

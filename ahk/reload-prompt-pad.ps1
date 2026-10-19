@@ -3,7 +3,7 @@
 .SYNOPSIS
   Reloads the active Prompt Pad instance of this repository.
 .DESCRIPTION
-  Checks that the AHK script's modes reflect the SKILL.md mode table,
+  Checks that the AHK script's modes reflect the AGENTS.md mode table,
   discovers the AutoHotkey v2 executable, selects the instances whose script
   argument, after faithful command-line parsing, points exactly to the
   authorized path (exact comparison, case-insensitive) or to a constant
@@ -24,7 +24,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot    = Split-Path -Parent $PSScriptRoot
 $scriptPath  = Join-Path $PSScriptRoot 'workflows_prompt_pad.ahk'
-$skillPath   = Join-Path $repoRoot '.agents\skills\workflows\SKILL.md'
+$agentsPath  = Join-Path $repoRoot 'AGENTS.md'
 $authorizedScriptPath = [IO.Path]::GetFullPath($scriptPath)
 
 $legacyScriptPaths = @(
@@ -169,7 +169,7 @@ function Resolve-AutoHotkeyExecutable {
     return $null
 }
 
-function Get-ModesFromSkill {
+function Get-ModesFromAgents {
     param([string]$Path)
     $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
     # Accept both the plain mode table and a backticked one; only ALL-CAPS mode names match.
@@ -188,18 +188,18 @@ if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
     throw "Script AHK nao encontrado: $scriptPath"
 }
 
-if (Test-Path -LiteralPath $skillPath -PathType Leaf) {
-    $skillModes = @(Get-ModesFromSkill -Path $skillPath)
+if (Test-Path -LiteralPath $agentsPath -PathType Leaf) {
+    $agentsModes = @(Get-ModesFromAgents -Path $agentsPath)
     $ahkModes   = @(Get-ModesFromAhk -Path $scriptPath)
-    $missing    = @($skillModes | Where-Object { $ahkModes -notcontains $_ })
-    $extra      = @($ahkModes | Where-Object { $skillModes -notcontains $_ })
+    $missing    = @($agentsModes | Where-Object { $ahkModes -notcontains $_ })
+    $extra      = @($ahkModes | Where-Object { $agentsModes -notcontains $_ })
     if ($missing.Count -gt 0 -or $extra.Count -gt 0) {
-        throw ("AHK fora de sincronia com SKILL.md. Faltando no AHK: [{0}]; sobrando no AHK: [{1}]" -f ($missing -join ', '), ($extra -join ', '))
+        throw ("AHK fora de sincronia com AGENTS.md. Faltando no AHK: [{0}]; sobrando no AHK: [{1}]" -f ($missing -join ', '), ($extra -join ', '))
     }
-    Write-Host ("Modos em sincronia ({0}): {1}" -f $skillModes.Count, ($skillModes -join ', '))
+    Write-Host ("Modos em sincronia ({0}): {1}" -f $agentsModes.Count, ($agentsModes -join ', '))
 }
 else {
-    Write-Warning "SKILL.md nao encontrado; pulando a checagem de sincronia: $skillPath"
+    Write-Warning "AGENTS.md nao encontrado; pulando a checagem de sincronia: $agentsPath"
 }
 
 $instances = @(Get-PromptPadInstances -AuthorizedPath $authorizedScriptPath -LegacyPaths $legacyScriptPaths)
