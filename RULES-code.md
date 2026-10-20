@@ -22,3 +22,11 @@ Este arquivo detalha as regras de código. Ele complementa o agents.md; em confl
 - Confira regressão nos chamadores do que mudou.
 - Registre comando, saída e arquivos alterados no relatório.
 - Se o teste falhar por ambiente, diga isso e separe de falha de código.
+
+## Estrutura
+
+- Reduza branches, estados, camadas e conceitos; apague complexidade em vez de movê-la.
+- Reutilize funções existentes; não copie lógica.
+- Use 300/450/600 como referência (ideal/clareza/explicar); >600 modularize ou justifique e verifique; não divida só por tamanho.
+- Banco de dados não é isento; exceção exige motivo comprovado.
+- Delimite fronteiras entre módulos e use as ferramentas padrão do projeto.
