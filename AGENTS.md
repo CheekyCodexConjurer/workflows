@@ -1,7 +1,7 @@
 <!-- WORKFLOWS_START -->
 # workflows — 项目规则
 
-开工先读同目录 RULES-code.md；缺失读安装根副本，仍无报阻塞。
+按任务类型读细则：实现/修复读 RULES-code.md，审查读 RULES-review.md，研究读 RULES-research.md，跨类型兼读；缺失读安装根副本，仍无报阻塞。
 
 ## 模式
 用 $workflows mode=<MODE> 加任务；无效/旧模式列四项，不转换；不注册菜单。
@@ -66,6 +66,6 @@ RED/GREEN/变异按需隔离；基础设施/代理启动/超时非产品缺陷�
 <!-- WORKFLOWS_END -->
 
 ## 本地维护
-规范：AGENTS.md（路由）与 RULES-code.md（细则），各≤1600词（count-words.mjs --block）；含目标/范围/约束/验收，适配宿主/模型，精简不丢要求/保护/权限。手动复制标记块与 RULES-code.md 到宿主/项目，保块外个人内容；AGENTS 用 --block 计数，RULES-code 直接计数；新会话生效，活跃会话告知。安装根取DSH_HOME/CODEX_HOME，否则用户默认目录。
+规范：AGENTS.md（路由）与 RULES-*.md（细则），各≤1600词（AGENTS 用 --block，细则直接计数）；含目标/范围/约束/验收，适配宿主/模型，精简不丢要求/保护/权限。手动复制标记块与 RULES-*.md 到宿主/项目，保块外个人内容；新会话生效，活跃会话告知。安装根取DSH_HOME/CODEX_HOME，否则用户默认目录。
 
 保留AHK v2快捷键/映射：Ctrl+CapsLock+V存提示并只粘绝对路径，不发送；失焦取消且不覆盖外部剪贴板。.local忽略。重载校验模式表/精确目标；Startup仅目标匹配才更新，-ListOnly只读。
