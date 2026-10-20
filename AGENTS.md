@@ -1,7 +1,7 @@
 <!-- WORKFLOWS_START -->
 # workflows — 项目规则
 
-按任务类型读细则：实现/修复读 RULES-code.md，审查读 RULES-review.md，研究读 RULES-research.md，跨类型兼读；缺失读安装根副本，仍无报阻塞。
+开工先读对应细则：实现/修复读 RULES-code.md，审查读 RULES-review.md，研究/调查读 RULES-research.md，跨类型兼读；缺失读安装根副本，仍无报阻塞。
 
 ## 模式
 用 $workflows mode=<MODE> 加任务；无效/旧模式列四项，不转换；不注册菜单。
