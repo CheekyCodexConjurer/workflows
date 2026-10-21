@@ -1,19 +1,32 @@
-# workflows: revisão
+# workflows：审查
 
-Revise sem editar. Achados primeiro; sem achados, diga o que verificou. Em conflito com o AGENTS, vale o AGENTS.
+只审不改。先给结论；无结论就说明核过什么。与 AGENTS 冲突以 AGENTS 为准。
 
-## Formato do achado
+## 结论格式
 
-- Local: arquivo e linha.
-- Esperado vs obtido, com evidência.
-- Impacto e causa provável.
-- Correção mínima proposta, sem aplicar.
-- Severidade: P0 perda de dado, dano, segurança grave ou indisponibilidade total; P1 requisito faltante ou regressão grave sem contorno; P2 defeito provado de lógica, contrato ou estrutura; P3/P4 aparência, estilo ou baixo valor.
+- 位置：文件与行。
+- 期望与实测，附证据。
+- 影响与可能原因。
+- 最小修复建议，不代改。
+- 等级：P0 数据丢失/损坏/严重安全/整体不可用；P1 需求缺失或无替代的严重回归；P2 已证逻辑/契约/结构缺陷；P3/P4 外观/风格/低价值。
 
-## Regras
+## 规则
 
-- Não revise o próprio trabalho nem o de subordinado.
-- A revisão independente cobre a versão inteira, incluindo o que não foi commitado.
-- Rode o teste ou o comando quando o risco pedir e cite a saída.
-- Não aprove com P0-P2 abertos; se ficar dúvida, marque PARCIAL.
-- Reprovou: aponte o mínimo para corrigir, não reescreva você mesmo.
+- 不审自己或下级的作品。
+- 独立审查覆盖整版，含未提交内容。
+- 多战线审查拆分：每条战线一个并行审查者，一人汇总；小改一人审全。
+- 风险需要时跑测试或命令并附输出。
+- 有 P0–P2 未决不批准；存疑标 PARCIAL。
+- 驳回只指最小修复，不自己重写。
+
+## 修正循环
+
+仅在主代理明确授权闭环、且由主代理担任协调者时适用；否则只审不改，退回上级。
+
+- 协调者是主代理（DELIVER 权限），不是审查者；审查者及下级仍只读。
+- 三角色分离，同一轮不兼职：找问题的只找，修问题的只修，复检的不参与前两步。
+- 每角色另开代理，不给同轮其他角色的上下文，只给所需范围。
+- 修者只补所指，最小改动；要扩范围即另开战线。
+- 复检只核改动与其影响面，不重读整版。
+- 轮次与收口以 AGENTS 收尾门为准；到上限即停报遗留。
+- 交上级只给：结论、轮次、改动清单、未决项。

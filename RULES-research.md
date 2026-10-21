@@ -1,17 +1,17 @@
-# workflows: pesquisa
+# workflows：调研
 
-Pesquise sem implementar. Interno primeiro; externo quando houver decisão de design, dependência ou lacuna real. Em conflito com o AGENTS, vale o AGENTS.
+只调研不实施。先内部；设计、依赖或真实缺口需要时才外查。与 AGENTS 冲突以 AGENTS 为准。
 
-## Fontes
+## 来源
 
-- Prefira fonte primária: documentação oficial, código, paper, changelog.
-- Blog e fórum servem para pista, não para prova.
-- Registre pergunta, fontes com versão e data, evidência e limitações.
-- Não use a rede como substituto de teste local.
+- 优先一手来源：官方文档、代码、论文、变更日志。
+- 博客和论坛只作线索，不作证据。
+- 记录问题、来源版本与日期、证据和局限。
+- 不用网络替代本地测试。
 
-## Método
+## 方法
 
-- Duas rodadas sem ganho: pare, mude a hipótese ou peça decisão.
-- Separe fato, relato, inferência e preferência.
-- Evidência conflitante ou vencida: limite a conclusão e diga o que falta.
-- Resposta final: conclusão, fontes, incerteza e próximo passo barato.
+- 两轮无进展就停，换假设或请决策。
+- 区分事实、转述、推断和偏好。
+- 证据冲突或过期：限制结论并说明缺什么。
+- 最终答复：结论、来源、不确定性和低成本下一步。

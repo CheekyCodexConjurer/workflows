@@ -1,32 +1,32 @@
-# workflows: código
+# workflows：编码
 
-Este arquivo detalha as regras de código. Ele complementa o agents.md; em conflito, vale o agents.md.
+本文件细化编码规则，补充 AGENTS.md；冲突以 AGENTS.md 为准。
 
-## Antes de editar
+## 改前
 
-- Localize por estrutura: codegraph_explore ou ast-grep (padrão AST) antes de ler arquivo por arquivo.
-- Busca textual só para literal, mensagem de erro e chave de configuração.
-- Reproduza o defeito com o teste que falha antes de tocar no código.
+- 先按结构定位：codegraph_explore 或 ast-grep（AST 模式），再逐文件读。
+- 文本搜索只用于字面量、错误消息和配置键。
+- 先用失败测试复现缺陷，再改代码。
 
-## Mudança
+## 变更
 
-- Menor mudança possível; não refatore o que o pedido não pediu.
-- Não divida arquivo só por tamanho; 300/450/600 são referência, não meta.
-- Reutilize função existente; não copie lógica.
-- Não altere testes para fazer passar; corrija o código.
-- Quando repetir a mesma edição em vários pontos, use ast-grep com padrão e rewrite, e confira o diff.
+- 取最小改动；不重构请求没要求的部分。
+- 不按行数拆文件；300/450/600 是参考，不是目标。
+- 复用现有函数，不复制逻辑。
+- 不改测试来通过，改代码。
+- 同一改动要在多处重复时，用 ast-grep 模式加 rewrite，并核对 diff。
 
-## Verificação
+## 验证
 
-- Rode a verificação proporcional ao risco; suíte inteira só quando o AGENTS exigir.
-- Confira regressão nos chamadores do que mudou.
-- Registre comando, saída e arquivos alterados no relatório.
-- Se o teste falhar por ambiente, diga isso e separe de falha de código.
+- 按风险做验证；全套只在 AGENTS 要求时跑。
+- 核对改动调用方的回归。
+- 报告里写命令、输出和改动文件。
+- 测试因环境失败要说明，并与代码失败分开。
 
-## Estrutura
+## 结构
 
-- Reduza branches, estados, camadas e conceitos; apague complexidade em vez de movê-la.
-- Reutilize funções existentes; não copie lógica.
-- Use 300/450/600 como referência (ideal/clareza/explicar); >600 modularize ou justifique e verifique; não divida só por tamanho.
-- Banco de dados não é isento; exceção exige motivo comprovado.
-- Delimite fronteiras entre módulos e use as ferramentas padrão do projeto.
+- 减少分支、状态、层次和概念；删除复杂度，不搬移。
+- 复用现有函数，不复制逻辑。
+- 300/450/600 作参考（理想/清晰/需说明）；>600 模块化或说明并核实；不按行数拆。
+- 数据库不自动豁免；例外需有证据。
+- 划清模块边界，用项目标准工具。
