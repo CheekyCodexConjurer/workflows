@@ -14,11 +14,12 @@
 
 - 不审自己或下级的作品。
 - 独立审查覆盖整版，含未提交内容。
-- 审查委派（含新建 `subagent` 与向已打开的独立审查子代理 `send_message`）首行必须写 `mode=<MODE> depth=<1..4> budget=<N> extra_budget=<M>` 并附审查战线清单。
+- 审查委派（含新建 `subagent` 与向已打开的独立审查子代理 `send_message`）首行必须写 `mode=<MODE> depth=<1..4> budget=<N> extra_budget=<M>` 并附审查战线清单；严格遵守层级铁律（直属审查子代理必为 `depth = 父 depth + 1`，0 层主代理直派必为 `depth=1`）与 `inactive = 0` 槽位铁律（已结束的审查/实现子代理不占配额）。
+- 进入审查阶段或遇配额/并发报错时，先调一次 `list_agents({ scope: "descendants" })` 按全树实际 `running` 数核准可用 `budget` 与 `extra_budget`；若某分支遇 DeepSeek 配额/并发报错，立即将该分支 `budget` 置 `0` 并切换 `extra_budget`（`provider="agy", model="gemini-4-argon-high"`）继续并行拆分。
 - 多战线审查拆分：多战线审查必须按独立战线并行拆分（每条战线一个审查者），一人汇总，小改一人审全；若某一审查者收到的范围仍含 ≥2 条独立子战线（如不同模块或安全/契约/测试不同审查面）、且 `depth < 4`、`(budget + extra_budget) > 0`，该审查者必须先按 `RULES-delegate.md` 继续向下拆分子审查代理（当 `budget > 0` 时用默认 DeepSeek 派工；当 `budget = 0` 或受拒且 `extra_budget > 0` 时，切换 `provider="agy", model="gemini-4-argon-high"` 继续按独立战线并行拆分；审查者及其下级全树均只读）。
 - 风险需要时跑测试或命令并附输出。
 - 有 P0–P2 未决不批准；存疑标 PARCIAL。
-- 驳回只指最小修复，不自己重写。
+- 驳回只指最小修复，不自己重写；审查子代理交回报告时必须附 1 行配额账单（实际派子数、有否配额报错、子树 `running=0` 确认）。
 
 ## 修正循环
 
@@ -28,8 +29,9 @@
 - 协调者是主代理（DELIVER 权限），不是审查者；审查者及下级仍只读。
 - 三角色分离，同一轮不兼职：找问题的只找，修问题的只修，复检的不参与前两步。
 - 每角色另开代理，不给同轮其他角色的上下文，只给所需范围。
-- 阶段 ④（修复）、阶段 ⑤（复审）及阶段 ⑥ 循环或收尾无论是新开子代理（`subagent`）还是复用/续接已打开的对应角色子代理（`send_message`），首行一律写明最新 `mode=<MODE> depth=<1..4> budget=<N> extra_budget=<M>` 与本轮子战线清单；只要本轮修复或复审涉及 ≥2 条独立战线且 `depth < 4`、`(budget + extra_budget) > 0`，必须按战线并行派工或向下拆分（`budget > 0` 时用默认 DeepSeek 派工；`budget = 0` 或受拒且 `extra_budget > 0` 时，切换 `provider="agy", model="gemini-4-argon-high"` 继续按独立战线并行拆分；阶段 ③ 审查、阶段 ④ 修复、阶段 ⑤ 复审、阶段 ⑥ 循环或收尾全程适用），禁止把多条独立战线的修复或复审整包交给单人独做。
+- 进入阶段 ③（审查）、阶段 ④（修复）、阶段 ⑤（复审）或遇到配额/并发报错时，先调一次 `list_agents({ scope: "descendants" })` 按全树实际 `running` 数核准可用 `budget` 与 `extra_budget`（遵循层级铁律 `depth = 父 depth + 1`、0 层直派 `depth=1`，以及已结束子代理 `inactive = 0` 不占配额铁律）。
+- 阶段 ④（修复）、阶段 ⑤（复审）及阶段 ⑥ 循环或收尾无论是新开子代理（`subagent`）还是复用/续接已打开的对应角色子代理（`send_message`），首行一律写明最新 `mode=<MODE> depth=<1..4> budget=<N> extra_budget=<M>` 与本轮子战线清单；只要本轮修复或复审涉及 ≥2 条独立战线且 `depth < 4`、`(budget + extra_budget) > 0`，必须按战线并行派工或向下拆分（`budget > 0` 时用默认 DeepSeek 派工；若遇 DeepSeek 配额/并发报错或 `budget = 0`，立即将该分支 `budget` 置 `0` 并切换 `extra_budget` 即 `provider="agy", model="gemini-4-argon-high"` 继续按独立战线并行拆分；阶段 ③ 审查、阶段 ④ 修复、阶段 ⑤ 复审、阶段 ⑥ 循环或收尾全程适用），禁止把多条独立战线的修复或复审整包交给单人独做。
 - 修者只补所指，最小改动；要扩范围即另开战线。
 - 复检只核改动与其影响面，不重读整版。
 - 轮次与收口以 AGENTS 收尾门为准；到上限即停报遗留。
-- 交上级只给：结论、轮次、改动清单、未决项。
+- 交上级只给：结论、轮次、改动清单、未决项，以及审查子代理与修复子代理各自附带的 1 行配额账单（实际派子数、有否配额报错、子树 `running=0` 确认）。
