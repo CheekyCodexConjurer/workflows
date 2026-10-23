@@ -98,7 +98,7 @@ test('check fails when the managed block is missing or duplicated', () => {
 test('check fails on a host whose managed block is outdated', () => {
   const root = makeRoot();
   try {
-    const stale = repoAgentsBlock().replace('槽0', 'sem-vagas');
+    const stale = repoAgentsBlock().replace('## 模式', '## 模式过时');
     writeFileSync(join(root, 'AGENTS.md'), `# pessoal\n\n${stale}\n`);
     const { code, stdout } = run(checkScript, ['--root', root]);
     assert.equal(code, 1, stdout);
@@ -111,7 +111,7 @@ test('check fails on a host whose managed block is outdated', () => {
 test('check accepts a rewrite that changed rule wording when host matches', () => {
   // Guards the previous P2: a wording change must not leave an unsolvable red
   // light once the host carries exactly the same bytes as the repository.
-  const rewritten = repoAgentsBlock().replace('槽0', 'sem-vagas');
+  const rewritten = repoAgentsBlock().replace('## 模式', '## 模式过时');
   const delegate = readFileSync(join(repoRoot, 'RULES-delegate.md'), 'utf8').replace(/interrupt_agent/g, 'interrupt');
   const mirror = mkdtempSync(join(tmpdir(), 'rules-sync-mirror-'));
   const host = mkdtempSync(join(tmpdir(), 'rules-sync-host-'));
@@ -190,7 +190,7 @@ test('sync preserves personal text and CRLF, and is idempotent', () => {
     // The host block must be OUTDATED, otherwise the file is never rewritten and
     // the assertions below prove nothing about preserving personal text.
     const personal = '# minhas notas\n\nSEGREDO PESSOAL: nao apagar\n\n';
-    const staleBlock = repoAgentsBlock().replace('槽0', 'antigo-slot').replace(/\r?\n/g, '\r\n');
+    const staleBlock = repoAgentsBlock().replace('## 模式', '## 模式过时').replace(/\r?\n/g, '\r\n');
     writeFileSync(join(root, 'AGENTS.md'), `${personal.replace(/\n/g, '\r\n')}${staleBlock}\r\n`);
     writeFileSync(join(root, 'RULES-delegate.md'), 'antigo\n');
     const first = run(syncScript, ['--apply', '--root', root]);
@@ -200,7 +200,7 @@ test('sync preserves personal text and CRLF, and is idempotent', () => {
     assert.match(afterFirst, /SEGREDO PESSOAL: nao apagar/);
     assert.ok(afterFirst.startsWith('# minhas notas\r\n\r\nSEGREDO PESSOAL: nao apagar\r\n\r\n'));
     assert.ok(afterFirst.includes(repoAgentsBlock().replace(/\r?\n/g, '\r\n')));
-    assert.ok(!afterFirst.includes('antigo-slot'), 'o bloco antigo devia ter sido substituido');
+    assert.ok(!afterFirst.includes('## 模式过时'), 'o bloco antigo devia ter sido substituido');
     assert.equal((afterFirst.match(/SEGREDO PESSOAL/g) ?? []).length, 1, 'personal text must not be duplicated');
     assert.equal(readFileSync(join(root, 'RULES-delegate.md'), 'utf8'), readFileSync(join(repoRoot, 'RULES-delegate.md'), 'utf8').replace(/\r\n/g, '\n'));
     const second = run(syncScript, ['--apply', '--root', root]);
@@ -217,7 +217,7 @@ test('sync keeps the dominant newline style of the host', () => {
   try {
     // Stale block on purpose: it must be rewritten for the style to matter.
     const personal = ['# notas', '', 'linha um', 'linha dois', ''].join('\n');
-    const staleLf = repoAgentsBlock().replace('槽0', 'antigo-slot');
+    const staleLf = repoAgentsBlock().replace('## 模式', '## 模式过时');
     writeFileSync(join(root, 'AGENTS.md'), `${personal}${staleLf}\n`);
     let result = run(syncScript, ['--apply', '--root', root]);
     assert.equal(result.code, 0, result.stdout);
@@ -227,7 +227,7 @@ test('sync keeps the dominant newline style of the host', () => {
     assert.ok(after.includes(repoAgentsBlock()), 'bloco devia estar atualizado');
 
     const personalCrlf = personal.replace(/\n/g, '\r\n');
-    const staleCrlf = repoAgentsBlock().replace('槽0', 'antigo-slot').replace(/\n/g, '\r\n');
+    const staleCrlf = repoAgentsBlock().replace('## 模式', '## 模式过时').replace(/\n/g, '\r\n');
     writeFileSync(join(root, 'AGENTS.md'), `${personalCrlf}${staleCrlf}\r\n`);
     result = run(syncScript, ['--apply', '--root', root]);
     assert.equal(result.code, 0, result.stdout);
