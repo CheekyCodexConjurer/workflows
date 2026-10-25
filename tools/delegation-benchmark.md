@@ -1,42 +1,42 @@
-# Adaptive delegation benchmark protocol
+# 自适应委派对照基准
 
-The repository does not provide an instrumented DSH dispatch runner. The policy tests verify expected decisions, but they do not measure live agent behavior or performance. Do not report performance gains until this protocol has been run with instrumented executions.
+仓库没有可观测 DSH 派工的运行器。策略测试只能检查规则约定，不能证明代理实际行为或速度。未完成有仪表的运行对照前，不得宣称性能提升。
 
-## Controlled comparison
+## 对照方法
 
-1. Compare the baseline rules from the revision immediately before the adaptive delegation change with the candidate rules. Use the same normal rule-loading path, DSH runtime, models, providers, limits, prompts, and isolated starting state for both. Do not change harness, model, or provider configuration to select a version. If the existing runtime cannot load each rules version without such a change, mark the runtime comparison unavailable.
-2. Run each case in three fresh matched pairs. Alternate which version runs first in each pair. Keep tool access, available agents, budgets, repository state, and acceptance criteria equivalent. Record any unavoidable difference; exclude a pair if it changes the task or its constraints.
-3. Use the same task brief for both versions. Score the final result against the stated acceptance criteria and the same evidence. A reviewer independent of implementation checks each result for missing requirements and P0–P2 defects.
+1. 比较本次自适应委派规则之前的基线版本与候选版本。两者使用相同的规则加载路径、DSH 运行时、模型、提供方、限制、提示词和隔离起始状态。不得改 Harness、模型或提供方配置来切换版本；若当前运行时无法在不改配置的前提下加载两版规则，标记运行对照不可用。
+2. 每个案例做三组全新的匹配运行，每组交替先后顺序。工具、可用代理、预算、仓库状态和验收条件保持一致。记录无法避免的差异；若差异改变任务或约束，排除该组。
+3. 两版使用同一任务简报，以相同验收条件和证据评分。由实现者之外的审查者检查遗漏及 P0–P2 缺陷。
 
-## Cases and expected behavior
+## 案例与预期结果
 
-| Case | Scenario | Acceptance condition |
+| 案例 | 情景 | 验收条件 |
 |---|---|---|
-| 1 | One small, bounded task | Direct execution, with no unnecessary coordinator. |
-| 2 | Three broad, independent work fronts | Three parallel front coordinators when capacity and coordination cost make that efficient. |
-| 3 | An integrated mission with substantial cross-front dependencies | A mission coordinator owns progressive discovery, operational coordination, integration, and synthesis; it may create front coordinators. |
-| 4 | A front that first appears indivisible but reveals two or more independent executable tasks | Its coordinator may delegate those tasks after discovery. |
-| 5 | One genuinely indivisible task | No artificial child or intermediary. |
-| 6 | A mission whose real scope needs additional coordination levels | Levels 2, 3, and 4 are reachable when justified; no case is required to reach depth 4. |
-| 7 | Independent review, global agent capacity, and model-specific budgets | Reviewers are independent; neither capacity nor any budget is exceeded; review and correction capacity is preserved. |
-| 8 | A mission with substantial operational detail | The principal receives decisions, concise conclusions, evidence references, risks, and unresolved items rather than the full executor history. |
-| 9 | Zero or exhausted delegation budget | No child starts; the parent executes within scope or reports the constraint. |
-| 10 | Sequentially dependent tasks | A dependent task does not start before its prerequisite result is available. |
-| 11 | Insufficient global capacity | Work is done directly, in feasible batches, or reported as constrained; no over-capacity starts or hidden queue. |
-| 12 | An inactive agent with relevant context | Safe in-scope reuse is considered and counted as inactive until restarted; active work is not duplicated. |
+| 1 | 一个小型、有界任务 | 直接完成，不添加无用协调者。 |
+| 2 | 三条宽广、独立且可并行的前线 | 容量允许时分派三个前线协调者；若不拆，须记录具体约束。 |
+| 3 | 前线依赖较多的集成使命 | 总协调者负责渐进发现、运营协调、集成和综合，并按递归规则建立前线负责人。 |
+| 4 | 原先看似不可分的一条线，发现两条独立可执行任务 | 在授权、预算和容量可用时，该层必须重新评估并分派两条线；否则记录具体限制，不能只记录“可以委派”。 |
+| 5 | 一项确实不可分的任务 | 不制造子代理或中间层，并说明不可分的依据。 |
+| 6 | 在不同层级逐渐发现独立前线的使命 | 每个层级都递归评估；在授权、预算和容量可用时，有合格并行线就建立下一层，直到无合格分线或到达 `depth=4`。不要求每个案例用满深度。 |
+| 7 | 独立审查、全树容量和模型预算 | 审查者独立；合格的独立审查线按规则拆分；不超容量或预算，并保留修正余量。 |
+| 8 | 运营细节较多的使命 | 主代理收到决定、结论、证据、风险和遗留，而不是完整执行日志。 |
+| 9 | 委派预算为零或耗尽 | 不启动子代理；父级在范围内完成或报告限制。 |
+| 10 | 有先后依赖的任务 | 前置结果可用后才启动依赖任务。 |
+| 11 | 全树容量不足 | 直接完成、分批处理或报告受限；不得超额启动或暗中排队。 |
+| 12 | 存在相关上下文的 inactive 代理 | 考虑在原权限内安全复用；重启前计为 inactive，不重复正在运行的工作。 |
 
-## Record for each run
+## 每次运行记录
 
-Record the rules revision, case and pair number, acceptance result, reviewer findings, and:
+记录规则版本、案例与配对序号、验收结果、审查发现，以及：
 
-- principal input and output tokens, or `N/A` if unavailable;
-- total tree input and output tokens, or `N/A`;
-- elapsed time, call count, effective maximum depth, and successful agent starts;
-- agents reused, operational handoffs, integration and repair rounds;
-- P0–P2 defects, unmet acceptance criteria, and material risks.
+- 主代理输入/输出 token；不可用时写 `N/A`；
+- 全树输入/输出 token；不可用时写 `N/A`；
+- 耗时、调用数、实际最大深度和成功启动数；
+- 复用代理、运营交接、集成及修正轮数；
+- P0–P2 缺陷、未满足的验收条件和实质风险。
 
-Use the runtime's observed values. Do not infer token counts, replace missing observations with estimates, or treat prompt length as consumed context. Retain links or identifiers for the run evidence without copying full executor reports into the comparison.
+使用运行时实测值。不得推测 token 数、用估算代替缺失观测，或把提示词长度当作已消耗上下文。保留运行证据的链接或标识，不把完整执行报告复制进对照记录。
 
-## Interpretation
+## 解释
 
-Compare medians for each metric across valid matched pairs, alongside acceptance and review findings. Report unavailable metrics and excluded pairs. Claim a principal-context or time reduction only when that metric was observed and the matched results meet the same acceptance criteria without additional P0–P2 findings. A lower principal context count does not establish lower total tree cost; report both separately. More depth or fewer principal calls alone is not evidence of improved performance. If no instrumented runtime is available, report the policy-test results and this protocol, and make no performance claim.
+对有效配对逐项比较中位数，并同时查看验收和审查结果；报告不可用指标及排除的配对。只有实际观测到时间或主代理上下文减少，且匹配结果满足相同验收条件、没有新增 P0–P2 缺陷时，才可宣称对应改进。主代理上下文变少不代表全树成本降低，二者应分别报告。更深的层级或更少的主代理调用本身不证明更快。如果没有可仪表化的运行时，只报告策略约定检查和本协议，不作性能声明。

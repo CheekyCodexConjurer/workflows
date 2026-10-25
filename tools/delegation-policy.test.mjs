@@ -19,9 +19,9 @@ test('scenario 1: simple work stays flat', () => {
   requireMatch(delegation, /不插入(?:使命)?协调者/, 'simple work has no empty coordinator');
 });
 
-test('scenario 2: three broad independent fronts can use three coordinators', () => {
+test('scenario 2: three broad independent fronts are delegated in parallel', () => {
   requireMatch(delegation, /多个宽广独立前线.{0,40}协调者/, 'broad independent fronts may coordinate');
-  requireMatch(delegation, /三条前线.{0,24}三个协调者/, 'three broad fronts may use three coordinators');
+  requireMatch(delegation, /三条当前可并行的前线应.{0,24}分别分派/, 'three broad fronts are assigned to parallel coordinators');
   requireMatch(delegation, /数量.{0,16}不固定/, 'coordinator count is adaptive');
 });
 
@@ -30,9 +30,14 @@ test('scenario 3: integrated missions can start with a general coordinator', () 
   requireMatch(delegation, /子任务.{0,24}尚未.{0,12}发现/, 'unknown subwork need not block the brief');
 });
 
-test('scenario 4: discovery can reveal work that should be delegated', () => {
+test('scenario 4: discovery requires recursive delegation of eligible fronts', () => {
   requireMatch(delegation, /发现.{0,24}子任务.{0,24}重新评估/, 'discovery triggers reassessment');
-  requireMatch(delegation, /新增.{0,16}子任务.{0,24}可继续委派/, 'new subwork may be delegated');
+  requireMatch(delegation, /至少两条真实独立.{0,120}必须把合格前线分派/, 'eligible fronts must be delegated');
+  requireMatch(delegation, /每个子代理.{0,24}必须重复此评估/, 'delegation recurses at every level');
+  requireMatch(delegation, /尚未证实的共同原因.{0,24}不能单独作为不拆理由/, 'an unproven shared cause does not block parallel diagnosis');
+  requireMatch(delegation, /多个文件、测试或症状.{0,24}候选线索/, 'file and test counts alone do not trigger artificial splits');
+  requireMatch(delegation, /不得仅为保留预算.{0,12}绕过/, 'available budget is not hoarded to avoid delegation');
+  requireMatch(delegation, /发现两条以上候选线.{0,50}不拆原因/, 'skipping a multi-front split requires a reason');
 });
 
 test('scenario 5: indivisible work does not create artificial children', () => {
@@ -48,6 +53,8 @@ test('scenario 6: depth four is a ceiling, not a target', () => {
 test('scenario 7: independent review and global resource limits remain', () => {
   requireMatch(review, /审查者不能审自己/, 'author cannot review own work');
   requireMatch(review, /最终集成.{0,24}独立审查/, 'final integration receives independent review');
+  requireMatch(review, /至少两条真实独立.{0,60}须按.{0,30}分派/, 'independent review fronts are split when eligible');
+  requireMatch(review, /协调审查者仍须覆盖.{0,24}完整集成结果/, 'split reviews retain integrated coverage');
   requireMatch(delegation, /DeepSeek\s*子代理最多\s*9/, 'DeepSeek global cap remains');
   requireMatch(delegation, /Gemini\s*子代理最多\s*10/, 'Gemini global cap remains');
   requireMatch(delegation, /预留.{0,24}(审查|修正)/, 'review and correction capacity is reserved');
