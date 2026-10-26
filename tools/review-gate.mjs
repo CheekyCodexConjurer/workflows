@@ -1,13 +1,21 @@
 #!/usr/bin/env node
 // Review receipt gate: a commit only passes when a receipt matches the exact
-// tree being committed and carries an APROVADA verdict.
+// tree being committed, carries an APROVADA verdict and carries the delivery
+// topology line.
 //
-// record: node review-gate.mjs record --verdict APROVADA --reviewer <id> [--note text]
+// record: node review-gate.mjs record --verdict APROVADA --reviewer <id> --topologia "<linha>" [--note text]
 // check:  node review-gate.mjs check
+//
+// Topologia line (canonical, one line, ASCII lowercase, keys in this order):
+//   topologia etapa=<1-6> frentes=<a,b,c> paralelas=<n> despachados=<n> profundidade=<0-4> nao_divididas=<frente:motivo,...|nenhuma>
+// Example (single front, nothing split):
+//   topologia etapa=1 frentes=a paralelas=1 despachados=0 profundidade=0 nao_divididas=a:unica
+// The gate validates only the shape. The closed list of motives has a single
+// owner, the rules text, so no vocabulary is hardcoded here.
 //
 // The receipt lives in .git/review-receipt.json and records the staged tree
 // hash, the verdict and the reviewer identity. It is an attestation by the
-// implementer, not cryptographic proof: git commit --no-verify bypasses hooks.
+// implementer, not proof: git commit --no-verify bypasses hooks.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,9 +24,19 @@ function git(args) {
   return execFileSync('git', args, { encoding: 'utf8' }).trim();
 }
 
-function stagedTree() {
-  // Hash the exact content that a commit would create.
-  return git(['write-tree']);
+function failClosed(context) {
+  console.error(`${context}: nao foi possivel ler a arvore preparada, o indice pode ter conflito. Resolva e tente de novo.`);
+  process.exit(1);
+}
+
+function stagedTree(context) {
+  // Hash the exact content that a commit would create. A conflicted index makes
+  // git write-tree fail; fail closed with a PT-BR message instead of a stack.
+  try {
+    return git(['write-tree']);
+  } catch {
+    return failClosed(context);
+  }
 }
 
 function receiptPath() {
@@ -38,6 +56,74 @@ function parseArgs(argv) {
   return out;
 }
 
+const TOPO_KEYS = ['etapa', 'frentes', 'paralelas', 'despachados', 'profundidade', 'nao_divididas'];
+
+// Front names and motives are lowercase ASCII tokens. Only the motive may carry
+// '=' because the closed vocabulary contains "budget=0"; the vocabulary itself
+// stays in the rules text.
+const TOPO_FRENTE = /^[a-z0-9][a-z0-9_.-]*$/;
+const TOPO_MOTIVO = /^[a-z0-9][a-z0-9_.=-]*$/;
+
+const TOPO_EXAMPLE = 'topologia etapa=1 frentes=a paralelas=1 despachados=0 profundidade=0 nao_divididas=a:unica';
+
+function nonNegativeInt(value) {
+  return /^\d+$/.test(value) ? Number(value) : null;
+}
+
+// Shape-only validation: the closed list of motives belongs to the rules text,
+// so this gate never hardcodes a vocabulary.
+function topologiaProblem(line) {
+  const original = String(line ?? '');
+  if (/[\r\n]/.test(original)) return 'a linha de topologia deve ser unica, sem quebra de linha.';
+  const raw = original.trim();
+  if (!raw) return 'linha de topologia ausente.';
+  const tokens = raw.split(/\s+/);
+  if (tokens.shift() !== 'topologia') return 'a linha deve comecar com "topologia".';
+  const fields = new Map();
+  for (const token of tokens) {
+    const eq = token.indexOf('=');
+    if (eq <= 0) return `campo fora da forma <chave>=<valor>: ${token}.`;
+    const key = token.slice(0, eq);
+    if (!TOPO_KEYS.includes(key)) return `chave desconhecida: ${key}.`;
+    if (fields.has(key)) return `chave repetida: ${key}.`;
+    fields.set(key, token.slice(eq + 1));
+  }
+  const missing = TOPO_KEYS.filter((key) => !fields.has(key));
+  if (missing.length > 0) return `faltam as chaves ${missing.join(', ')}.`;
+  const order = [...fields.keys()];
+  if (order.some((key, index) => key !== TOPO_KEYS[index])) {
+    return `ordem das chaves deve ser ${TOPO_KEYS.join(', ')}.`;
+  }
+  const etapa = nonNegativeInt(fields.get('etapa'));
+  if (etapa === null || etapa < 1 || etapa > 6) return 'etapa deve ser inteiro de 1 a 6.';
+  const frentes = fields.get('frentes').split(',');
+  if (frentes.some((frente) => !frente)) return 'frentes deve listar ao menos uma frente separada por virgula.';
+  for (const frente of frentes) {
+    if (!TOPO_FRENTE.test(frente)) return `frente fora da forma ascii minuscula: ${frente}.`;
+  }
+  const paralelas = nonNegativeInt(fields.get('paralelas'));
+  if (paralelas === null) return 'paralelas deve ser inteiro nao negativo.';
+  if (paralelas < 1) return 'paralelas deve ser pelo menos 1.';
+  if (paralelas > frentes.length) {
+    return `paralelas nao pode exceder o numero de frentes (${frentes.length}).`;
+  }
+  if (nonNegativeInt(fields.get('despachados')) === null) return 'despachados deve ser inteiro nao negativo.';
+  const profundidade = nonNegativeInt(fields.get('profundidade'));
+  if (profundidade === null || profundidade > 4) return 'profundidade deve ser inteiro de 0 a 4.';
+  const naoDivididas = fields.get('nao_divididas');
+  if (naoDivididas !== 'nenhuma') {
+    for (const entry of naoDivididas.split(',')) {
+      const parts = entry.split(':');
+      if (parts.length !== 2 || !parts[0] || !parts[1]) {
+        return `nao_divididas deve ser "nenhuma" ou entradas <frente>:<motivo>, recebido: ${entry}.`;
+      }
+      if (!TOPO_FRENTE.test(parts[0])) return `frente fora da forma ascii minuscula: ${parts[0]}.`;
+      if (!TOPO_MOTIVO.test(parts[1])) return `motivo fora da forma ascii minuscula: ${parts[1]}.`;
+    }
+  }
+  return null;
+}
+
 const [command, ...rest] = process.argv.slice(2);
 
 if (command === 'record') {
@@ -52,10 +138,23 @@ if (command === 'record') {
     console.error('reviewer obrigatorio: informe o identificador do revisor independente.');
     process.exit(2);
   }
+  const topologiaInput = String(args.topologia ?? '');
+  if (!topologiaInput.trim()) {
+    console.error(`topologia obrigatoria: informe --topologia "${TOPO_EXAMPLE}".`);
+    process.exit(2);
+  }
+  const topoProblem = topologiaProblem(topologiaInput);
+  if (topoProblem) {
+    console.error(`topologia invalida: ${topoProblem}`);
+    process.exit(2);
+  }
+  const topologia = topologiaInput.trim();
+  const tree = stagedTree('registro bloqueado');
   const receipt = {
-    tree: stagedTree(),
+    tree,
     verdict,
     reviewer,
+    topologia,
     note: args.note ?? '',
     at: new Date().toISOString(),
   };
@@ -77,13 +176,22 @@ if (command === 'check') {
     console.error('commit bloqueado: recibo ilegivel.');
     process.exit(1);
   }
-  const tree = stagedTree();
+  const tree = stagedTree('commit bloqueado');
   if (receipt.tree !== tree) {
     console.error(`commit bloqueado: o recibo cobre outra versao (${String(receipt.tree).slice(0, 10)}), a versao atual e ${tree.slice(0, 10)}. Recheck a versao atual e registre de novo.`);
     process.exit(1);
   }
   if (receipt.verdict !== 'APROVADA') {
     console.error(`commit bloqueado: veredito ${receipt.verdict} nao autoriza commit. Corrija o apontado e recheck.`);
+    process.exit(1);
+  }
+  if (typeof receipt.topologia !== 'string' || !receipt.topologia.trim()) {
+    console.error('commit bloqueado: recibo sem topologia da entrega. Registre o recibo de novo com --topologia.');
+    process.exit(1);
+  }
+  const topoProblem = topologiaProblem(receipt.topologia);
+  if (topoProblem) {
+    console.error(`commit bloqueado: topologia invalida: ${topoProblem}`);
     process.exit(1);
   }
   console.log(JSON.stringify({ ok: true, verdict: receipt.verdict, reviewer: receipt.reviewer }));
