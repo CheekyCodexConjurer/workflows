@@ -7,6 +7,7 @@ import {
   isRuleFilePath,
   parseTopologyReceipts,
   detectWorkflowsContext,
+  inspectWorkflow,
   getEnforcementState,
   apply,
 } from "../plugins/dsh-delegation-enforcement/index.mjs";
@@ -788,4 +789,382 @@ test("10. Sequential execution & >3 pre-delegation product reads detection (exem
 
   assert.equal(seqSteers.length, 1);
   assert.equal(seqSteers[0].source.code, "SEQUENTIAL_EXECUTION_VIOLATION");
+});
+
+test("11. Workflow parallelism enforcement: blocks sequential await agent() in workflow tool, resists prompt-text bypasses, and enforces PLANNING/depth=4 on workflow", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  // A. Parallel plan with sequential await agent(...) calls (even when prompt text mentions parallel( / Promise.all() ) -> DENIED
+  const sneakyPromptScript = [
+    "phase('revisao');",
+    "const common = 'Do not use parallel( or Promise.all( inside your report.';",
+    "const a = await agent(`${common}\\nFront A`, { label: 'rev-a', phase: 'revisao' });",
+    "const b = await agent(`${common}\\nFront B`, { label: 'rev-b', phase: 'revisao' });",
+    "return { a, b };",
+  ].join("\n");
+
+  const verdictSneaky = inspectWorkflow({
+    meta: {
+      name: "aera-fixes-review",
+      description: "Revisao independente em paralelo",
+      phases: [{ title: "revisao", detail: "Quatro revisores em paralelo" }],
+    },
+    script: sneakyPromptScript,
+  });
+  assert.equal(verdictSneaky.violation, true);
+  assert.equal(verdictSneaky.awaits.length, 2);
+
+  // B. Neutral meta (no "parallel" keyword in meta) with >= 2 independent sequential await agent() calls -> DENIED
+  const neutralMetaVerdict = inspectWorkflow({
+    meta: {
+      name: "neutral-review",
+      description: "Revisao independente das frentes",
+      phases: [{ title: "revisao", detail: "Revisores read-only" }],
+    },
+    script: [
+      "const first = await agent('Review front 1');",
+      "const second = await agent('Review front 2');",
+      "return { first, second };",
+    ].join("\n"),
+  });
+  assert.equal(neutralMetaVerdict.violation, true);
+
+  // C. Multiline / object-literal / destructuring sequential await agent() calls -> DENIED
+  const objectLiteralVerdict = inspectWorkflow({
+    meta: { name: "obj-seq", description: "Run two agents" },
+    script: "return { a: await\n  agent('front 1'), b: await agent('front 2') };",
+  });
+  assert.equal(objectLiteralVerdict.violation, true);
+
+  // D. Genuine data-dependent sequential chain without parallel claim -> ALLOWED
+  const dependentVerdict = inspectWorkflow({
+    meta: { name: "dep-chain", description: "Two dependent stages" },
+    script: [
+      "const plan = await agent('Produce plan');",
+      "const impl = await agent(`Execute plan: ${plan}`);",
+      "return impl;",
+    ].join("\n"),
+  });
+  assert.equal(dependentVerdict.violation, false);
+
+  // E. Proper parallel([...]) composition (even when prompt text mentions `await agent(`) -> ALLOWED
+  const validParallelVerdict = inspectWorkflow({
+    meta: {
+      name: "valid-parallel",
+      description: "Quatro revisores em paralelo",
+      phases: [{ title: "revisao", detail: "Execucao paralela" }],
+    },
+    script: [
+      "phase('revisao');",
+      "const [a, b] = await parallel([",
+      "  () => agent('Check if await agent( is blocked'),",
+      "  () => agent('Check second front'),",
+      "]);",
+      "return { a, b };",
+    ].join("\n"),
+  });
+  assert.equal(validParallelVerdict.violation, false);
+
+  // F. Runtime tools/pre-execute blocks sequential workflow, blocks workflow in PLANNING and at depth=4, and returns { kind: 'allow' } when next is omitted
+  const deliverAgent = {
+    id: "wf-deliver-1",
+    depth: 1,
+    session: {
+      header: { delegationDepth: 1 },
+      messages: [
+        { role: "user", content: "mode=DELIVER depth=1 budget=4 extra_budget=2" },
+      ],
+    },
+  };
+  await ctx.emit("agent/created", { agent: deliverAgent });
+
+  const denySeqWf = await ctx.emit("tools/pre-execute", {
+    agent: deliverAgent,
+    name: "workflow",
+    arguments: JSON.stringify({
+      meta: { name: "seq-wf", description: "Revisao em paralelo" },
+      script: sneakyPromptScript,
+    }),
+  });
+  assert.equal(denySeqWf?.kind, "deny");
+  assert.equal(denySeqWf?.info?.code, "SEQUENTIAL_IN_PARALLEL_PLAN");
+
+  const allowParallelWf = await ctx.emit("tools/pre-execute", {
+    agent: deliverAgent,
+    name: "workflow",
+    arguments: {
+      meta: { name: "par-wf", description: "Revisao em paralelo" },
+      script: "return await parallel([() => agent('a'), () => agent('b')]);",
+    },
+  });
+  assert.equal(allowParallelWf?.kind, "allow");
+  assert.equal(state.agents.get("wf-deliver-1").turnDelegations, 1);
+
+  const planAgent = {
+    id: "wf-plan-0",
+    depth: 0,
+    session: {
+      messages: [{ role: "user", content: "$workflows mode=PLANNING" }],
+    },
+  };
+  await ctx.emit("agent/created", { agent: planAgent });
+  const denyPlanWf = await ctx.emit("tools/pre-execute", {
+    agent: planAgent,
+    name: "workflow",
+    arguments: {
+      meta: { name: "plan-wf", description: "test" },
+      script: "return await parallel([() => agent('a'), () => agent('b')]);",
+    },
+  });
+  assert.equal(denyPlanWf?.kind, "deny");
+  assert.equal(denyPlanWf?.info?.code, "PLANNING_NO_DELEGATION");
+
+  const depth4Agent = {
+    id: "wf-leaf-4",
+    depth: 4,
+    session: {
+      header: { delegationDepth: 4 },
+      messages: [
+        { role: "user", content: "mode=DELIVER depth=4 budget=1 extra_budget=0" },
+      ],
+    },
+  };
+  await ctx.emit("agent/created", { agent: depth4Agent });
+  const denyDepth4Wf = await ctx.emit("tools/pre-execute", {
+    agent: depth4Agent,
+    name: "workflow",
+    arguments: {
+      meta: { name: "d4-wf", description: "test" },
+      script: "return await parallel([() => agent('a'), () => agent('b')]);",
+    },
+  });
+  assert.equal(denyDepth4Wf?.kind, "deny");
+  assert.equal(denyDepth4Wf?.info?.code, "DEPTH_LIMIT_REACHED");
+});
+
+test("12. Subagent fork & 1-based step lifecycle: clears preDelegationReadCapExceeded after delegation, resolves parentSession from agent header on bare subagent/start, and sets id/role on steered messages", async () => {
+  const agentsMap = new Map();
+  const ctx = createMockCtx({ agents: agentsMap });
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const steers = [];
+  const parentAgent = {
+    id: "reviewer-d1",
+    depth: 1,
+    status: "running",
+    session: {
+      header: { id: "reviewer-d1", delegationDepth: 1 },
+      messages: [
+        {
+          role: "user",
+          content: "mode=DELIVER depth=1 budget=2 extra_budget=2\nReview front",
+        },
+      ],
+    },
+    steer(payload) {
+      steers.push(payload);
+    },
+  };
+  agentsMap.set(parentAgent.id, parentAgent);
+
+  await ctx.emit("agent/created", { agent: parentAgent });
+  // Real DSH uses 1-based step numbering (step: 1)
+  await ctx.emit("agent/pre-step", { agent: parentAgent, step: 1 });
+
+  for (const f of ["src/f1.ts", "src/f2.ts", "src/f3.ts", "src/f4.ts"]) {
+    const decision = await ctx.emit("tools/pre-execute", {
+      agent: parentAgent,
+      name: "read",
+      arguments: { file_path: f },
+    });
+    assert.equal(decision?.kind, "allow");
+  }
+
+  // First turn-stopping triggers PRE_DELEGATION_READ_CAP_EXCEEDED steer with valid id and role='user'
+  await ctx.emit("agent/turn-stopping", {
+    agent: parentAgent,
+    turn: { text: "Read 4 files before delegating." },
+  });
+  assert.equal(steers.length, 1);
+  assert.equal(steers[0].source.code, "PRE_DELEGATION_READ_CAP_EXCEEDED");
+  assert.equal(steers[0].role, "user");
+  assert.equal(typeof steers[0].id, "string");
+  assert.ok(steers[0].id.length > 0);
+
+  // Continuation step (step: 2 in same turn): agent complies by calling subagent_fork twice
+  await ctx.emit("agent/pre-step", { agent: parentAgent, step: 2 });
+  await ctx.emit("tools/pre-execute", {
+    agent: parentAgent,
+    name: "subagent_fork",
+    arguments: { description: "Audit 1", prompt: "mode=DELIVER depth=2 budget=1 extra_budget=0" },
+  });
+  await ctx.emit("tools/pre-execute", {
+    agent: parentAgent,
+    name: "subagent_fork",
+    arguments: { description: "Audit 2", prompt: "mode=DELIVER depth=2 budget=1 extra_budget=0" },
+  });
+
+  // Simulate bare DSH subagent/start event { runId, provider, id, local } without parentId
+  const child1 = {
+    id: "fork-child-1",
+    status: "running",
+    session: {
+      header: {
+        id: "fork-child-1",
+        parentSession: "reviewer-d1",
+        delegationDepth: 2,
+      },
+    },
+  };
+  agentsMap.set(child1.id, child1);
+  await ctx.emit("subagent/start", {
+    runId: "run-fork-1",
+    provider: "deepseek",
+    id: "fork-child-1",
+    local: true,
+  });
+
+  const parentState = state.agents.get("reviewer-d1");
+  assert.equal(parentState.preDelegationReadCapExceeded, false);
+  assert.ok(parentState.actualDispatchedInStage >= 1);
+  assert.equal(state.activeChildIdsByParent.get("reviewer-d1")?.has("fork-child-1"), true);
+
+  // End child1 and finish turn at step 3 -> must NOT fire a duplicate PRE_DELEGATION_READ_CAP_EXCEEDED steer
+  child1.status = "inactive";
+  await ctx.emit("subagent/end", {
+    runId: "run-fork-1",
+    id: "fork-child-1",
+    status: "completed",
+  });
+
+  await ctx.emit("agent/pre-step", { agent: parentAgent, step: 3 });
+  await ctx.emit("agent/turn-stopping", {
+    agent: parentAgent,
+    turn: {
+      text: "topologia etapa=3 frentes=audit_1,audit_2 paralelas=2 despachados=2 profundidade=2 nao_divididas=nenhuma",
+    },
+  });
+  assert.equal(steers.length, 1, "Must not emit a duplicate steer after subagent_fork compliance");
+});
+
+test("13. Workflow concurrent thunks: awaited agents inside parallel()/pipeline()/Promise.all() are not sequential", () => {
+  const parallelThunks = inspectWorkflow({
+    meta: { name: "thunks", description: "Quatro revisores em paralelo" },
+    script:
+      "return await parallel([async () => await agent('a'), async () => await agent('b')]);",
+  });
+  assert.equal(parallelThunks.violation, false);
+
+  const promiseAllThunks = inspectWorkflow({
+    meta: { name: "promise-all", description: "Run the fronts" },
+    script: [
+      "const [a, b] = await Promise.all([",
+      "  (async () => await agent('a'))(),",
+      "  (async () => await agent('b'))(),",
+      "]);",
+      "return { a, b };",
+    ].join("\n"),
+  });
+  assert.equal(promiseAllThunks.violation, false);
+
+  const pipelineThunks = inspectWorkflow({
+    meta: { name: "pipeline", description: "Map items" },
+    script: "return await pipeline(items, async (item) => await agent(item.prompt));",
+  });
+  assert.equal(pipelineThunks.violation, false);
+
+  // Sequential stack outside the concurrent span stays blocked, even when parallel() follows.
+  const stackThenParallel = inspectWorkflow({
+    meta: { name: "stack", description: "Review the fronts" },
+    script: [
+      "const a = await agent('1');",
+      "const b = await agent('2');",
+      "const pair = await parallel([async () => await agent('3'), async () => await agent('4')]);",
+      "return { a, b, pair };",
+    ].join("\n"),
+  });
+  assert.equal(stackThenParallel.violation, true);
+  assert.equal(stackThenParallel.awaits.length, 2);
+
+  const loopAwait = inspectWorkflow({
+    meta: { name: "loop", description: "Run the items" },
+    script: "for (const item of items) { await agent(item); }",
+  });
+  assert.equal(loopAwait.violation, true);
+});
+
+test("14. Forked child briefs decide the role: inherited multi-front history and topology receipts do not leak", async () => {
+  const inherited = detectWorkflowsContext([
+    {
+      role: "user",
+      content:
+        "$workflows mode=DELIVER\nImplement two independent fronts:\n- Front 1: parser\n- Front 2: validator",
+    },
+    {
+      role: "user",
+      content:
+        "topologia etapa=2 frentes=parser,validator paralelas=2 despachados=2 profundidade=1 nao_divididas=nenhuma",
+    },
+    {
+      role: "user",
+      content:
+        "mode=DELIVER depth=2 budget=1 extra_budget=0\nYOUR FRONT: review_parser\nRead-only verification of the frozen diff.",
+    },
+  ]);
+  assert.equal(inherited.depth, 2);
+  assert.equal(inherited.isMultiFront, false);
+  assert.equal(inherited.isCoordinator, false);
+
+  const receiptOnly = detectWorkflowsContext(
+    "topologia etapa=3 frentes=alpha,beta paralelas=2 despachados=2 profundidade=1 nao_divididas=nenhuma"
+  );
+  assert.equal(receiptOnly.isMultiFront, false);
+  assert.equal(receiptOnly.isCoordinator, false);
+
+  const genuineMultiFront = detectWorkflowsContext(
+    "mode=DELIVER depth=1 budget=3 extra_budget=2\nCoordinate duas frentes independentes."
+  );
+  assert.equal(genuineMultiFront.isMultiFront, true);
+  assert.equal(genuineMultiFront.isCoordinator, true);
+
+  // Live reproduction: a coordinator that already dispatched through subagent_fork is never
+  // counted as "0 subagents dispatched".
+  const forkCtx = createMockCtx();
+  apply(forkCtx);
+  const forkSteers = [];
+  const forkCoordinator = {
+    id: "fork-live-1",
+    depth: 1,
+    session: {
+      header: { delegationDepth: 1 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=1 budget=3 extra_budget=2\nRole: Mission Coordinator for multiple independent fronts",
+        },
+      ],
+    },
+    steer(p) {
+      forkSteers.push(p);
+    },
+  };
+  await forkCtx.emit("agent/created", { agent: forkCoordinator });
+  await forkCtx.emit("agent/pre-step", { agent: forkCoordinator, step: 1 });
+  await forkCtx.emit("tools/pre-execute", {
+    agent: forkCoordinator,
+    name: "subagent_fork",
+    arguments: {
+      description: "audit",
+      prompt: "mode=DELIVER depth=2 budget=1 extra_budget=0",
+    },
+  });
+  await forkCtx.emit("agent/turn-stopping", {
+    agent: forkCoordinator,
+    turn: { text: "Dispatched one auditor." },
+  });
+  assert.equal(forkSteers.length, 0);
 });

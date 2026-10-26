@@ -19,6 +19,10 @@ const END = '<!-- WORKFLOWS_END -->';
 const RULE_FILES = ['RULES-plan.md', 'RULES-code.md', 'RULES-research.md', 'RULES-review.md', 'RULES-delegate.md'];
 const ALL_FILES = ['AGENTS.md', ...RULE_FILES];
 export const PLUGIN_REL_DIR = 'plugins/dsh-delegation-enforcement';
+export const PLUGIN_REL_DIRS = [
+  PLUGIN_REL_DIR,
+  'plugins/dsh-workflow-parallel-guard',
+];
 
 function fail(message) {
   console.error(message);
@@ -97,7 +101,11 @@ export function isDshRoot(targetRoot, options = {}) {
   return false;
 }
 
-export function listPluginFiles(sourceRepoRoot, relDir = PLUGIN_REL_DIR) {
+export function listPluginFiles(sourceRepoRoot, relDirs = PLUGIN_REL_DIRS) {
+  if (Array.isArray(relDirs)) {
+    return relDirs.flatMap((dir) => listPluginFiles(sourceRepoRoot, dir));
+  }
+  const relDir = relDirs;
   const absDir = join(sourceRepoRoot, ...relDir.split('/'));
   if (!existsSync(absDir) || !statSync(absDir).isDirectory()) return [];
   const entries = readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));

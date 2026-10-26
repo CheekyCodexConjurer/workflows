@@ -1156,5 +1156,49 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       true
     );
     assert.ok(getEnforcementState(harness.ctx));
+
+    // 6. Workflow sequential-in-parallel-plan call is denied in E2E harness while parallel workflow is allowed
+    const wfCoord = await harness.createSessionAgent({
+      id: "reg-wf-coord",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nCoordinate review in parallel.",
+    });
+    await harness.ctx.emit("agent/pre-step", { agent: wfCoord, step: 1 });
+    await assert.rejects(
+      () =>
+        harness.executeTool(wfCoord, "workflow", {
+          meta: {
+            name: "aera-fixes-review",
+            description: "Revisao independente em quatro revisores paralelos.",
+            phases: [{ title: "revisao", detail: "Quatro revisores em paralelo" }],
+          },
+          script: [
+            "phase('revisao');",
+            "const gateway = await agent('review gateway');",
+            "const topstep = await agent('review topstep');",
+            "return { gateway, topstep };",
+          ].join("\n"),
+        }),
+      (err) =>
+        err.name === "WorkflowParallelismError" &&
+        err.code === "SEQUENTIAL_IN_PARALLEL_PLAN"
+    );
+
+    const parallelWfRes = await harness.executeTool(wfCoord, "workflow", {
+      meta: {
+        name: "aera-fixes-review",
+        description: "Revisao independente em quatro revisores paralelos.",
+        phases: [{ title: "revisao", detail: "Quatro revisores em paralelo" }],
+      },
+      script: [
+        "phase('revisao');",
+        "const [gateway, topstep] = await parallel([",
+        "  () => agent('review gateway'),",
+        "  () => agent('review topstep'),",
+        "]);",
+        "return { gateway, topstep };",
+      ].join("\n"),
+    });
+    assert.deepEqual(parallelWfRes, { ok: true });
   });
 });

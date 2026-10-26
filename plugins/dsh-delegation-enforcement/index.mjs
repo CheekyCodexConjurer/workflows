@@ -31,6 +31,351 @@ const STATE_SYMBOL = Symbol.for("dsh.delegation.enforcement.state");
 const STATE_WEAKMAP = new WeakMap();
 let lastCreatedState = null;
 
+const PARALLEL_INTENT =
+  /paralel|parallel|simult[âa]ne|simultan|concorrente|concurrent/i;
+const PARALLEL_COMPOSITION =
+  /\bparallel\s*\(|\bpipeline\s*\(|Promise\s*\.\s*all\s*\(/;
+const LOOP_WITH_AWAITED_AGENT =
+  /\b(?:for|while|do)\b[\s\S]{0,800}?\bawait\s+agent\s*\(/;
+const DELEGATION_HEADER_TEST =
+  /\bmode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\s+depth\s*=\s*(\d+)\s+budget\s*=\s*(\d+)\s+extra_budget\s*=\s*(\d+)/i;
+const TOPOLOGY_LINE = /\btopologia\s+etapa=\d+[^\n]*/gi;
+
+/**
+ * Build a durable identity for an injected user message.
+ */
+function newInjectedMessageId() {
+  const cryptoApi = globalThis.crypto;
+  if (typeof cryptoApi?.randomUUID === "function") {
+    return cryptoApi.randomUUID();
+  }
+  return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+function normalizeToolArgs(rawArgs) {
+  if (!rawArgs) return {};
+  if (typeof rawArgs === "string") {
+    try {
+      const parsed = JSON.parse(rawArgs);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof rawArgs === "object" ? rawArgs : {};
+}
+
+/**
+ * Replaces JS comments and string/template literal text with spaces (preserving
+ * newlines and `${...}` template interpolation expressions) so regex checks only
+ * inspect executable script tokens.
+ */
+export function stripNonExecutableJs(source) {
+  if (typeof source !== "string" || !source) return "";
+  const out = [];
+  const len = source.length;
+  let i = 0;
+
+  const pushSpaceOrNewline = (ch) => {
+    out.push(ch === "\n" || ch === "\r" ? ch : " ");
+  };
+
+  const scanTemplateLiteral = () => {
+    out.push(" ");
+    i += 1;
+    while (i < len) {
+      const ch = source[i];
+      if (ch === "\\") {
+        pushSpaceOrNewline(source[i]);
+        if (i + 1 < len) pushSpaceOrNewline(source[i + 1]);
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        out.push(" ");
+        i += 1;
+        return;
+      }
+      if (ch === "$" && source[i + 1] === "{") {
+        out.push(" ", " ");
+        i += 2;
+        scanCode(1);
+        continue;
+      }
+      pushSpaceOrNewline(ch);
+      i += 1;
+    }
+  };
+
+  const scanQuotedString = (quote) => {
+    out.push(" ");
+    i += 1;
+    while (i < len) {
+      const ch = source[i];
+      if (ch === "\\") {
+        pushSpaceOrNewline(source[i]);
+        if (i + 1 < len) pushSpaceOrNewline(source[i + 1]);
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        out.push(" ");
+        i += 1;
+        return;
+      }
+      pushSpaceOrNewline(ch);
+      i += 1;
+    }
+  };
+
+  const scanCode = (stopAtBraceDepth = 0) => {
+    let braceDepth = stopAtBraceDepth;
+    while (i < len) {
+      const ch = source[i];
+      const next = source[i + 1];
+
+      if (ch === "/" && next === "/") {
+        out.push(" ", " ");
+        i += 2;
+        while (i < len && source[i] !== "\n") {
+          pushSpaceOrNewline(source[i]);
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === "/" && next === "*") {
+        out.push(" ", " ");
+        i += 2;
+        while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
+          pushSpaceOrNewline(source[i]);
+          i += 1;
+        }
+        if (i < len) {
+          out.push(" ", " ");
+          i += 2;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        scanQuotedString(ch);
+        continue;
+      }
+      if (ch === "`") {
+        scanTemplateLiteral();
+        continue;
+      }
+      if (stopAtBraceDepth > 0) {
+        if (ch === "{") {
+          braceDepth += 1;
+        } else if (ch === "}") {
+          braceDepth -= 1;
+          if (braceDepth === 0) {
+            out.push(" ");
+            i += 1;
+            return;
+          }
+        }
+      }
+      out.push(ch);
+      i += 1;
+    }
+  };
+
+  scanCode(0);
+  return out.join("");
+}
+
+function metaText(value) {
+  return typeof value === "string" ? value : "";
+}
+
+function parallelClaims(meta) {
+  if (meta === null || typeof meta !== "object") return [];
+  const claims = [];
+  const description = metaText(meta.description);
+  if (PARALLEL_INTENT.test(description)) {
+    claims.push("description: " + description.trim());
+  }
+  const phases = Array.isArray(meta.phases) ? meta.phases : [];
+  for (const phase of phases) {
+    if (phase === null || typeof phase !== "object") continue;
+    const text = (metaText(phase.title) + " " + metaText(phase.detail)).trim();
+    if (text && PARALLEL_INTENT.test(text)) {
+      claims.push('phase "' + metaText(phase.title) + '": ' + text);
+    }
+  }
+  return claims;
+}
+
+function findMatchingCloseParen(code, openParenIdx) {
+  let depth = 0;
+  for (let i = openParenIdx; i < code.length; i += 1) {
+    if (code[i] === "(") depth += 1;
+    else if (code[i] === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return code.length - 1;
+}
+
+/**
+ * Blank the argument span of every parallel(...), pipeline(...) and Promise.all(...)
+ * call. Agents awaited inside those spans belong to concurrent thunks, so they are
+ * not sequential dispatches. Line breaks are preserved to keep indices and lines.
+ */
+function blankConcurrentArgumentSpans(executableScript) {
+  const out = Array.from(executableScript);
+  const callPattern = /\b(?:parallel|pipeline)\s*\(|Promise\s*\.\s*all\s*\(/g;
+  let match;
+  while ((match = callPattern.exec(executableScript)) !== null) {
+    const openParenIdx = match.index + match[0].length - 1;
+    const closeParenIdx = findMatchingCloseParen(executableScript, openParenIdx);
+    for (let i = openParenIdx; i <= closeParenIdx; i += 1) {
+      if (out[i] !== "\n" && out[i] !== "\r") out[i] = " ";
+    }
+    callPattern.lastIndex = closeParenIdx + 1;
+  }
+  return out.join("");
+}
+
+function extractBoundVarsBeforeAwait(executableScript, awaitIdx) {
+  const windowStart = Math.max(0, awaitIdx - 240);
+  const prefix = executableScript.slice(windowStart, awaitIdx);
+  const simpleMatch = prefix.match(
+    /(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*$/
+  );
+  if (simpleMatch) {
+    return [simpleMatch[1]];
+  }
+  const destructMatch = prefix.match(
+    /(?:(?:const|let|var)\s+)?([{[][^=;&]+?[}\]])\s*=\s*$/
+  );
+  if (destructMatch) {
+    const vars = destructMatch[1].match(/[A-Za-z_$][\w$]*/g) ?? [];
+    return vars.filter(
+      (v) => !["const", "let", "var", "await", "agent"].includes(v)
+    );
+  }
+  return [];
+}
+
+function analyzeExecutableAwaits(rawScript, executableScript) {
+  const rawLines = rawScript.split("\n");
+  const awaits = [];
+  const re = /\bawait\s+agent\s*\(/g;
+  let match;
+  while ((match = re.exec(executableScript)) !== null) {
+    const startIdx = match.index;
+    const openParenIdx = startIdx + match[0].length - 1;
+    const closeParenIdx = findMatchingCloseParen(executableScript, openParenIdx);
+    const line = executableScript.slice(0, startIdx).split("\n").length;
+    const code = (rawLines[line - 1] ?? "").trim().slice(0, 120);
+    const boundVars = extractBoundVarsBeforeAwait(executableScript, startIdx);
+    awaits.push({
+      line,
+      code,
+      startIdx,
+      closeParenIdx,
+      boundVars,
+    });
+  }
+
+  let independentCount = awaits.length > 0 ? 1 : 0;
+  for (let i = 1; i < awaits.length; i += 1) {
+    const curr = awaits[i];
+    let dependsOnEarlier = false;
+    for (let j = 0; j < i; j += 1) {
+      const prev = awaits[j];
+      if (prev.boundVars.length === 0) continue;
+      const between = executableScript.slice(
+        prev.closeParenIdx + 1,
+        curr.closeParenIdx + 1
+      );
+      if (
+        prev.boundVars.some((v) =>
+          new RegExp(`\\b${v.replace(/\$/g, "\\$")}\\b`).test(between)
+        )
+      ) {
+        dependsOnEarlier = true;
+        break;
+      }
+    }
+    if (!dependsOnEarlier) {
+      independentCount += 1;
+    }
+  }
+
+  return { awaits, independentCount };
+}
+
+/**
+ * Inspects a `workflow` tool call for sequential `await agent(...)` execution
+ * when parallel execution is required or independent agents are stacked sequentially.
+ */
+export function inspectWorkflow(rawArgs = {}) {
+  const args = normalizeToolArgs(rawArgs);
+  const script = typeof args?.script === "string" ? args.script : "";
+  const verdict = {
+    violation: false,
+    declaredParallel: false,
+    composesParallel: false,
+    awaits: [],
+    claims: [],
+    reason: null,
+  };
+  if (!script.trim()) return verdict;
+
+  const executableScript = stripNonExecutableJs(script);
+  const dispatchCode = blankConcurrentArgumentSpans(executableScript);
+  verdict.claims = parallelClaims(args?.meta);
+  verdict.declaredParallel = verdict.claims.length > 0;
+  verdict.composesParallel = PARALLEL_COMPOSITION.test(executableScript);
+
+  const { awaits, independentCount } = analyzeExecutableAwaits(
+    script,
+    dispatchCode
+  );
+  verdict.awaits = awaits.map(({ line, code }) => ({ line, code }));
+
+  const loopSequential =
+    verdict.awaits.length < 2 && LOOP_WITH_AWAITED_AGENT.test(dispatchCode);
+
+  const hasParallelPlanViolation =
+    verdict.declaredParallel &&
+    (independentCount >= 2 ||
+      (!verdict.composesParallel &&
+        (verdict.awaits.length >= 2 || loopSequential)));
+
+  const hasUndeclaredIndependentSequentialViolation =
+    !verdict.declaredParallel && (independentCount >= 2 || loopSequential);
+
+  if (!hasParallelPlanViolation && !hasUndeclaredIndependentSequentialViolation) {
+    return verdict;
+  }
+
+  const where = verdict.awaits.length
+    ? "lines " +
+      verdict.awaits.map((entry) => entry.line).join(", ") +
+      " await agent() one after another"
+    : "a loop awaits agent() once per iteration";
+
+  const claimDetail =
+    verdict.claims.length > 0
+      ? "The plan says (" + verdict.claims.join(" | ") + "), yet " + where + "."
+      : "Multiple independent agents are dispatched sequentially (" + where + ").";
+
+  verdict.violation = true;
+  verdict.reason = [
+    "Workflow blocked by dsh-workflow-parallel-guard: the plan promises parallel work but the script runs agents sequentially.",
+    claimDetail,
+    "Nothing runs concurrently: each agent finishes before the next one starts.",
+    "Dispatch the independent agents together: parallel([() => agent(promptA), () => agent(promptB)]), pipeline(items, (item) => agent(item.prompt)), or await Promise.all([agent(promptA), agent(promptB)]).",
+    "Keep sequential awaits only for work that genuinely depends on a previous agent's result, and then remove the parallel claim from the plan.",
+  ].join(" ");
+  return verdict;
+}
+
 /**
  * Checks whether a file path refers to one of the Workflows rule files
  * (which are exempt from the 3-read pre-delegation product file cap).
@@ -187,6 +532,7 @@ export function detectWorkflowsContext(messagesOrText) {
   let isCoordinator = false;
   let hasUserNoDelegateInstruction = false;
   let readOnly = false;
+  let hasDelegationHeader = false;
 
   const textChunks = [];
 
@@ -263,6 +609,17 @@ export function detectWorkflowsContext(messagesOrText) {
     const chunk = stripSystemReminders(rawChunk);
     if (!chunk.trim()) continue;
 
+    // A chunk carrying a delegation header is the agent's own brief: it decides the
+    // role, so inherited parent history and quoted topology receipts must not leak in.
+    if (DELEGATION_HEADER_TEST.test(chunk)) {
+      hasDelegationHeader = true;
+      isMultiFront = false;
+      isCoordinator = false;
+      hasUserNoDelegateInstruction = false;
+      readOnly = false;
+    }
+    const chunkForRoleCues = chunk.replace(TOPOLOGY_LINE, " ");
+
     const delegationHeaderRe =
       /\bmode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\s+depth\s*=\s*(\d+)\s+budget\s*=\s*(\d+)\s+extra_budget\s*=\s*(\d+)/gi;
     let m;
@@ -320,30 +677,32 @@ export function detectWorkflowsContext(messagesOrText) {
 
     // Check explicit single-front / terminal executor cues
     const isExplicitSingleExecutor =
-      /\bRole:\s*Executor\s+for\s+Front\b/i.test(chunk) ||
-      /\bRole:\s*Terminal\s+Executor\b/i.test(chunk) ||
-      /\bsingle-front\b/i.test(chunk) ||
-      /\bfrente\s+[uú]nica\b/i.test(chunk);
+      /\bRole:\s*Executor\s+for\s+Front\b/i.test(chunkForRoleCues) ||
+      /\bRole:\s*Terminal\s+Executor\b/i.test(chunkForRoleCues) ||
+      /\bsingle-front\b/i.test(chunkForRoleCues) ||
+      /\bfrente\s+[uú]nica\b/i.test(chunkForRoleCues) ||
+      /\b(?:YOUR\s+FRONT|Front)\s*:\s*[A-Za-z0-9_-]+/i.test(chunkForRoleCues);
 
     // Check multi-front / coordinator cues
     const hasCoordinatorRole =
       /\bRole:\s*(?:Mission\s+|Stage\s+|Front\s+| Root\s+)?Coordinator\b/i.test(
-        chunk
+        chunkForRoleCues
       ) ||
-      /\bcoordinator\b/i.test(chunk) ||
-      /\bcoordenador\b/i.test(chunk) ||
-      /(?:协调者|总协调者)/.test(chunk);
+      /\bcoordinator\b/i.test(chunkForRoleCues) ||
+      /\bcoordenador\b/i.test(chunkForRoleCues) ||
+      /(?:协调者|总协调者)/.test(chunkForRoleCues);
 
     const hasMultipleFrontsCue =
       /\b(?:multi-front|multiple\s+(?:independent\s+)?fronts|independent\s+(?:parallel\s+)?fronts|parallel\s+fronts|two\s+independent\s+fronts|three\s+independent\s+fronts|duas\s+frentes|tr[eê]s\s+frentes|m[uú]ltiplas\s+frentes)\b/i.test(
-        chunk
+        chunkForRoleCues
       ) ||
-      /(?:多条独立战线|两条独立战线|三条独立战线|并行战线)/.test(chunk) ||
-      /\bFront\s+(?:1|A|alpha)\b[\s\S]*?\bFront\s+(?:2|B|beta)\b/i.test(chunk) ||
+      /(?:多条独立战线|两条独立战线|三条独立战线|并行战线)/.test(chunkForRoleCues) ||
+      /\bFront\s+(?:1|A|alpha)\b[\s\S]*?\bFront\s+(?:2|B|beta)\b/i.test(
+        chunkForRoleCues
+      ) ||
       /\bFrente\s+(?:1|A|alpha)\b[\s\S]*?\bFrente\s+(?:2|B|beta)\b/i.test(
-        chunk
-      ) ||
-      /\bfrentes\s*=\s*[a-z0-9_-]+\s*,\s*[a-z0-9_-]+/i.test(chunk);
+        chunkForRoleCues
+      );
 
     if (!isExplicitSingleExecutor) {
       if (hasCoordinatorRole) {
@@ -357,9 +716,9 @@ export function detectWorkflowsContext(messagesOrText) {
 
     if (
       /\bread-only\s+(?:inspector|reviewer|agent|subagent|mode|exploration)\b/i.test(
-        chunk
+        chunkForRoleCues
       ) ||
-      /\bRole:\s*(?:Independent\s+)?Reviewer\b/i.test(chunk)
+      /\bRole:\s*(?:Independent\s+)?Reviewer\b/i.test(chunkForRoleCues)
     ) {
       readOnly = true;
     }
@@ -391,6 +750,7 @@ export function detectWorkflowsContext(messagesOrText) {
     isMultiFront,
     isCoordinator,
     hasUserNoDelegateInstruction,
+    hasDelegationHeader,
     readOnly,
     role,
   };
@@ -403,6 +763,7 @@ function createFreshState() {
     activeChildIdsByParent: new Map(),
     activeSubagentCount: 0,
     peakConcurrency: 0,
+    lastDelegatingAgentId: null,
     steers: [],
     violations: [],
     toolBlocks: [],
@@ -487,6 +848,7 @@ function createAgentState(agentId, initial = {}) {
     turnIndex: 0,
     correctionCount: 0,
     _steeredPending: false,
+    _lastStep: null,
     turnToolCalls: [],
     turnProductReads: 0,
     preDelegationProductReads: 0,
@@ -598,11 +960,17 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
     if (detected.isWorkflows) {
       agentState.isWorkflows = true;
     }
-    if (detected.isMultiFront) {
-      agentState.isMultiFront = true;
-    }
-    if (detected.isCoordinator) {
-      agentState.isCoordinator = true;
+    if (detected.hasDelegationHeader) {
+      // The agent's own brief decides its role; inherited history must not override it.
+      agentState.isMultiFront = Boolean(detected.isMultiFront);
+      agentState.isCoordinator = Boolean(detected.isCoordinator);
+    } else {
+      if (detected.isMultiFront) {
+        agentState.isMultiFront = true;
+      }
+      if (detected.isCoordinator) {
+        agentState.isCoordinator = true;
+      }
     }
     if (detected.hasUserNoDelegateInstruction) {
       agentState.hasUserNoDelegateInstruction = true;
@@ -666,10 +1034,18 @@ function checkToolsAllowSubagent(agent) {
     const names = tools.map((t) =>
       typeof t === "string" ? t : t?.name ?? ""
     );
-    return names.includes("subagent") || names.includes("subagent_fork");
+    return (
+      names.includes("subagent") ||
+      names.includes("subagent_fork") ||
+      names.includes("workflow")
+    );
   }
   if (tools instanceof Set) {
-    return tools.has("subagent") || tools.has("subagent_fork");
+    return (
+      tools.has("subagent") ||
+      tools.has("subagent_fork") ||
+      tools.has("workflow")
+    );
   }
   return true;
 }
@@ -681,6 +1057,20 @@ function hasRunningChildren(ctx, state, agentId) {
   }
 
   try {
+    const agentsMap = ctx?.get?.("agents") ?? ctx?.agents;
+    if (agentsMap && typeof agentsMap.values === "function") {
+      for (const candidate of agentsMap.values()) {
+        const parentSessionId =
+          candidate?.parentId ?? candidate?.session?.header?.parentSession;
+        if (
+          parentSessionId === agentId &&
+          (candidate?.status === "running" || candidate?.state === "running")
+        ) {
+          return true;
+        }
+      }
+    }
+
     const subagentsSvc = ctx?.get?.("subagents");
     const children = subagentsSvc?.listChildren?.(agentId);
     if (Array.isArray(children)) {
@@ -820,14 +1210,21 @@ export function apply(ctx, config = {}) {
     syncAgentMetadata(agentState, agent, extraContext);
 
     const step = payload?.step ?? 0;
-    if (step === 0) {
-      if (agentState._steeredPending) {
-        agentState._steeredPending = false;
-      } else {
-        agentState.turnIndex += 1;
-        agentState.correctionCount = 0;
-      }
+    const isTurnStartStep =
+      step === 0 || (step === 1 && agentState._lastStep !== 0);
+    agentState._lastStep = step;
 
+    if (agentState._steeredPending) {
+      agentState._steeredPending = false;
+      agentState.preDelegationProductReads = 0;
+      agentState.preDelegationReadCapExceeded = false;
+      agentState.unjustifiedSequentialExecution = false;
+    } else if (isTurnStartStep) {
+      agentState.turnIndex += 1;
+      agentState.correctionCount = 0;
+    }
+
+    if (isTurnStartStep) {
       agentState.turnToolCalls = [];
       agentState.turnProductReads = 0;
       agentState.preDelegationProductReads = 0;
@@ -885,9 +1282,20 @@ export function apply(ctx, config = {}) {
     const agentId =
       exec?.agentId ?? agent?.id ?? exec?.session?.agentId ?? "default";
     const toolName = String(
-      exec?.name ?? exec?.toolName ?? exec?.tool?.name ?? ""
+      exec?.name ?? exec?.toolName ?? exec?.tool?.name ?? exec?.call?.name ?? ""
     );
-    const args = exec?.arguments ?? exec?.args ?? exec?.input ?? {};
+    const rawArgs =
+      exec?.arguments ??
+      exec?.args ??
+      exec?.input ??
+      exec?.call?.arguments ??
+      exec?.params ??
+      {};
+    const args = normalizeToolArgs(rawArgs);
+    const isDelegationTool =
+      toolName === "subagent" ||
+      toolName === "subagent_fork" ||
+      toolName === "workflow";
 
     const agentState = ensureAgentState(state, agentId, agent);
     syncAgentMetadata(
@@ -918,7 +1326,7 @@ export function apply(ctx, config = {}) {
 
     // 1. Enforce PLANNING mode restrictions
     if (activeMode === "PLANNING") {
-      if (toolName === "subagent" || toolName === "subagent_fork") {
+      if (isDelegationTool) {
         const reason =
           "Delegation blocked by dsh-delegation-enforcement: PLANNING mode is strictly personal read-only and forbids spawning subagents.";
         state.toolBlocks.push({
@@ -987,11 +1395,8 @@ export function apply(ctx, config = {}) {
       };
     }
 
-    // 4. Enforce depth >= maxDepth cutoff on subagent tools
-    if (
-      agentState.depth >= maxDepth &&
-      (toolName === "subagent" || toolName === "subagent_fork")
-    ) {
+    // 4. Enforce depth >= maxDepth cutoff on subagent/workflow tools
+    if (agentState.depth >= maxDepth && isDelegationTool) {
       const reason = `Delegation depth limit reached (depth=${agentState.depth}, maxDepth=${maxDepth}). Carry out terminal work directly or report remaining work.`;
       state.toolBlocks.push({
         agentId,
@@ -1010,10 +1415,35 @@ export function apply(ctx, config = {}) {
       };
     }
 
-    // 5. Track delegations, pre-delegation product reads, and sequential execution
-    if (toolName === "subagent" || toolName === "subagent_fork") {
+    // 5. Enforce workflow parallel composition guard on workflow tool calls
+    if (toolName === "workflow") {
+      const verdict = inspectWorkflow(args);
+      if (verdict.violation) {
+        state.toolBlocks.push({
+          agentId,
+          toolName,
+          code: "SEQUENTIAL_IN_PARALLEL_PLAN",
+          reason: verdict.reason,
+          timestamp: Date.now(),
+        });
+        return {
+          kind: "deny",
+          reason: verdict.reason,
+          info: {
+            name: "WorkflowParallelismError",
+            code: "SEQUENTIAL_IN_PARALLEL_PLAN",
+          },
+        };
+      }
+    }
+
+    // 6. Track delegations, pre-delegation product reads, and sequential execution
+    if (isDelegationTool) {
       agentState.toolDelegationCalls += 1;
       agentState.turnDelegations += 1;
+      agentState.preDelegationReadCapExceeded = false;
+      agentState.unjustifiedSequentialExecution = false;
+      state.lastDelegatingAgentId = agentId;
     } else if (toolName === "read" && !ruleFile) {
       agentState.turnProductReads += 1;
       if (
@@ -1028,10 +1458,13 @@ export function apply(ctx, config = {}) {
         }
       }
     } else if (toolName === "write" || toolName === "edit") {
+      const isTestFile = /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(filePath);
       agentState.turnWriteCalls += 1;
       if (filePath) {
         agentState.writtenPaths.add(filePath.replace(/\\/g, "/"));
-        agentState.writtenFrontDirs.add(extractFrontBucket(filePath));
+        if (!isTestFile) {
+          agentState.writtenFrontDirs.add(extractFrontBucket(filePath));
+        }
       }
       const hasBudget = !(
         agentState.budget === 0 &&
@@ -1057,30 +1490,51 @@ export function apply(ctx, config = {}) {
     }
 
     if (typeof next === "function") {
-      return await next();
+      const res = await next();
+      return res === undefined ? { kind: "allow" } : res;
     }
-    return undefined;
+    return { kind: "allow" };
   };
 
   const onSubagentStart = (event = {}) => {
-    const parentId =
-      event?.parentId ??
-      event?.parentAgentId ??
-      event?.parent?.id ??
-      "default";
-    const parentState = ensureAgentState(state, parentId, event?.parent);
-
     const runId =
       event?.runId ??
       event?.id ??
       `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const childId =
       event?.childId ?? event?.agentId ?? event?.child?.id ?? event?.id ?? runId;
+    const childObj =
+      event?.child ??
+      ctx?.get?.("agents")?.get?.(childId) ??
+      ctx?.agents?.get?.(childId) ??
+      null;
+    const headerParentId =
+      childObj?.parentId ?? childObj?.session?.header?.parentSession ?? null;
+
+    const parentId =
+      event?.parentId ??
+      event?.parentAgentId ??
+      event?.parent?.id ??
+      headerParentId ??
+      state.lastDelegatingAgentId ??
+      "default";
+    const parentObj =
+      event?.parent ??
+      ctx?.get?.("agents")?.get?.(parentId) ??
+      ctx?.agents?.get?.(parentId) ??
+      null;
+    const parentState = ensureAgentState(state, parentId, parentObj);
+
+    const headerChildDepth = Number(
+      childObj?.session?.header?.delegationDepth ?? childObj?.depth ?? NaN
+    );
     const depth = Number.isFinite(Number(event?.depth))
       ? Number(event.depth)
+      : Number.isFinite(headerChildDepth)
+      ? headerChildDepth
       : parentState.depth + 1;
 
-    const childState = ensureAgentState(state, childId, event?.child);
+    const childState = ensureAgentState(state, childId, childObj);
     childState.parentId = parentId;
     childState.depth = Math.max(childState.depth, depth);
     childState.maxObservedSubtreeDepth = Math.max(
@@ -1104,6 +1558,8 @@ export function apply(ctx, config = {}) {
     parentState.actualDispatchedTotal += 1;
     parentState.actualDispatchedInStage += 1;
     parentState.turnDelegations += 1;
+    parentState.preDelegationReadCapExceeded = false;
+    parentState.unjustifiedSequentialExecution = false;
     parentState.maxObservedSubtreeDepth = Math.max(
       parentState.maxObservedSubtreeDepth,
       depth
@@ -1152,11 +1608,19 @@ export function apply(ctx, config = {}) {
     const childId =
       event?.childId ?? event?.agentId ?? event?.child?.id ?? event?.id;
     const childState = childId ? state.agents.get(childId) : null;
+    const childObj =
+      event?.child ??
+      (childId
+        ? ctx?.get?.("agents")?.get?.(childId) ?? ctx?.agents?.get?.(childId)
+        : null);
+    const headerParentId =
+      childObj?.parentId ?? childObj?.session?.header?.parentSession ?? null;
     const parentId =
       event?.parentId ??
       event?.parentAgentId ??
       event?.parent?.id ??
       childState?.parentId ??
+      headerParentId ??
       "default";
     const stopReason =
       event?.stopReason ?? event?.reason ?? event?.status ?? "completed";
@@ -1207,7 +1671,9 @@ export function apply(ctx, config = {}) {
 
     const actualDispatched = Math.max(
       agentState.actualDispatchedInStage,
-      agentState.actualDispatchedTotal
+      agentState.actualDispatchedTotal,
+      agentState.turnDelegations,
+      agentState.toolDelegationCalls
     );
     const maxDepth = resolveMaxDepth(ctx, state.config);
     const maxPreDelegationReads =
@@ -1323,6 +1789,8 @@ export function apply(ctx, config = {}) {
 
       if (typeof agent?.steer === "function") {
         await agent.steer({
+          id: newInjectedMessageId(),
+          role: "user",
           content: [{ type: "text", text: steerMessage }],
           source: {
             kind: "delegation-enforcement",
@@ -1390,6 +1858,8 @@ export default {
   WORKFLOWS_MODES,
   RULE_FILE_BASENAMES,
   isRuleFilePath,
+  stripNonExecutableJs,
+  inspectWorkflow,
   parseTopologyReceipts,
   detectWorkflowsContext,
   getEnforcementState,

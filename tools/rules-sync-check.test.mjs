@@ -8,8 +8,8 @@ import { mkdtempSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { syncRules } from './rules-sync.mjs';
-import { checkRulesSync } from './rules-sync-check.mjs';
+import { syncRules, PLUGIN_REL_DIR, PLUGIN_REL_DIRS as SYNC_PLUGIN_REL_DIRS } from './rules-sync.mjs';
+import { checkRulesSync, PLUGIN_REL_DIRS as CHECK_PLUGIN_REL_DIRS } from './rules-sync-check.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const syncScript = join(repoRoot, 'tools', 'rules-sync.mjs');
@@ -363,3 +363,256 @@ test('syncRules and checkRulesSync sync plugins/dsh-delegation-enforcement to .d
     cleanup(hostParent);
   }
 });
+
+test('syncRules and checkRulesSync sync all PLUGIN_REL_DIRS including dsh-workflow-parallel-guard', () => {
+  assert.equal(PLUGIN_REL_DIR, 'plugins/dsh-delegation-enforcement');
+  assert.deepEqual(SYNC_PLUGIN_REL_DIRS, [
+    'plugins/dsh-delegation-enforcement',
+    'plugins/dsh-workflow-parallel-guard',
+  ]);
+  assert.deepEqual(CHECK_PLUGIN_REL_DIRS, [
+    'plugins/dsh-delegation-enforcement',
+    'plugins/dsh-workflow-parallel-guard',
+  ]);
+
+  const stagedRepo = mkdtempSync(join(tmpdir(), 'rules-sync-multi-plugin-repo-'));
+  const hostParent = mkdtempSync(join(tmpdir(), 'rules-sync-multi-plugin-hosts-'));
+  const dshRoot = join(hostParent, '.dsh');
+  const codexRoot = join(hostParent, '.codex');
+  mkdirSync(dshRoot, { recursive: true });
+  mkdirSync(codexRoot, { recursive: true });
+
+  try {
+    for (const file of files) copyFileSync(join(repoRoot, file), join(stagedRepo, file));
+    for (const relDir of SYNC_PLUGIN_REL_DIRS) {
+      const dir = join(stagedRepo, ...relDir.split('/'));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: relDir.split('/').pop() }, null, 2) + '\n');
+      writeFileSync(join(dir, 'index.mjs'), `export const name = "${relDir.split('/').pop()}";\n`);
+    }
+
+    const syncRes = syncRules({
+      repoRoot: stagedRepo,
+      roots: [dshRoot, codexRoot],
+      env: { DSH_HOME: dshRoot, CODEX_HOME: codexRoot },
+      apply: true,
+    });
+    assert.equal(syncRes.applied, true);
+    assert.equal(existsSync(join(dshRoot, 'plugins', 'dsh-workflow-parallel-guard', 'index.mjs')), true);
+    assert.equal(existsSync(join(codexRoot, 'plugins', 'dsh-workflow-parallel-guard')), false);
+
+    const checkOk = checkRulesSync({
+      repoRoot: stagedRepo,
+      roots: [dshRoot, codexRoot],
+      env: { DSH_HOME: dshRoot, CODEX_HOME: codexRoot },
+      silent: true,
+    });
+    assert.equal(checkOk.ok, true);
+    assert.equal(checkOk.checked, 6 + 4 + 6);
+
+    writeFileSync(join(dshRoot, 'plugins', 'dsh-workflow-parallel-guard', 'index.mjs'), '// drifted\n');
+    const checkDrifted = checkRulesSync({
+      repoRoot: stagedRepo,
+      roots: [dshRoot, codexRoot],
+      env: { DSH_HOME: dshRoot, CODEX_HOME: codexRoot },
+      silent: true,
+    });
+    assert.equal(checkDrifted.ok, false);
+    assert.equal(checkDrifted.problems.length, 1);
+    assert.equal(checkDrifted.problems[0].file, 'plugins/dsh-workflow-parallel-guard/index.mjs');
+  } finally {
+    cleanup(stagedRepo);
+    cleanup(hostParent);
+  }
+});
+
+test('dsh-workflow-parallel-guard hardens inspectWorkflow and tools/pre-execute against sequential agent dispatches', async () => {
+  const guardMod = await import('../plugins/dsh-workflow-parallel-guard/index.mjs');
+  const { inspectWorkflow, apply } = guardMod;
+
+  // 1. Prompt string mentioning parallel() / Promise.all() must NOT bypass sequential await agent() detection
+  const promptContamination = inspectWorkflow({
+    meta: {
+      name: 'aera-fixes-review',
+      description: 'Quatro revisores read-only em paralelo',
+      phases: [{ title: 'revisao', detail: 'Revisao paralela' }],
+    },
+    script: [
+      "phase('revisao');",
+      'const common = `Use parallel([...]) or Promise.all([...]) when appropriate.`;',
+      '// comment mentioning parallel([() => agent("x")])',
+      'const a = await agent(`${common}\\nFront A`);',
+      'const b = await agent(`${common}\\nFront B`);',
+      'return { a, b };',
+    ].join('\n'),
+  });
+  assert.equal(promptContamination.violation, true);
+  assert.equal(promptContamination.awaits.length, 2);
+
+  // 2. Mixed parallel() + sequential await agent() stack when plan declares parallel must still be blocked
+  const mixedSequential = inspectWorkflow({
+    meta: {
+      name: 'mixed-review',
+      description: 'Run reviewers in parallel',
+    },
+    script: [
+      'const firstPair = await parallel([() => agent("A"), () => agent("B")]);',
+      'const c = await agent("C");',
+      'const d = await agent("D");',
+      'return { firstPair, c, d };',
+    ].join('\n'),
+  });
+  assert.equal(mixedSequential.violation, true);
+
+  // 3. Undeclared parallel (meta omits parallel keywords) with independent sequential await agent() calls must be blocked
+  const undeclaredIndependent = inspectWorkflow({
+    meta: {
+      name: 'aera-fixes',
+      description: 'Executa as frentes de revisao do modulo',
+    },
+    script: [
+      'const gateway = await agent("front 1");',
+      'const topstep = await agent("front 2");',
+      'return { gateway, topstep };',
+    ].join('\n'),
+  });
+  assert.equal(undeclaredIndependent.violation, true);
+
+  // 4. Non-line-start sequential awaits: object literal return, array literal, push(), destructuring, multiline
+  const objectReturnSequential = inspectWorkflow({
+    meta: { name: 'obj-seq', description: 'Review fronts' },
+    script: 'return { a: await agent("front 1"), b: await agent("front 2") };',
+  });
+  assert.equal(objectReturnSequential.violation, true);
+
+  const pushSequential = inspectWorkflow({
+    meta: { name: 'push-seq', description: 'Review fronts' },
+    script: [
+      'const res = [];',
+      'res.push(await agent("front 1"));',
+      'res.push(await agent("front 2"));',
+      'return res;',
+    ].join('\n'),
+  });
+  assert.equal(pushSequential.violation, true);
+
+  const multilineDestructured = inspectWorkflow({
+    meta: { name: 'multi-seq', description: 'Review fronts' },
+    script: [
+      'const { a } =',
+      '  await agent("front 1");',
+      'const [b] =',
+      '  await agent("front 2");',
+      'return { a, b };',
+    ].join('\n'),
+  });
+  assert.equal(multilineDestructured.violation, true);
+
+  // 5. Loop with await agent() is blocked even without parallel keywords in meta
+  const loopAwait = inspectWorkflow({
+    meta: { name: 'loop-seq', description: 'Run items' },
+    script: [
+      'const out = [];',
+      'for (const item of ["a", "b"]) {',
+      '  out.push(await agent(item));',
+      '}',
+      'return out;',
+    ].join('\n'),
+  });
+  assert.equal(loopAwait.violation, true);
+
+  // 6. Allowed cases: single await agent(), proper parallel(), pipeline(), Promise.all(), and genuinely dependent sequential steps when declaredParallel is false
+  const singleAgent = inspectWorkflow({
+    meta: { name: 'single', description: 'Single agent' },
+    script: 'return await agent("only one");',
+  });
+  assert.equal(singleAgent.violation, false);
+
+  const properParallel = inspectWorkflow({
+    meta: { name: 'par', description: 'Quatro revisores em paralelo' },
+    script: 'return await parallel([() => agent("1"), () => agent("2"), () => agent("3"), () => agent("4")]);',
+  });
+  assert.equal(properParallel.violation, false);
+
+  const dependentSequential = inspectWorkflow({
+    meta: { name: 'dep', description: 'Two dependent stages' },
+    script: [
+      'const step1 = await agent("gather facts");',
+      'const step2 = await agent(`verify facts: ${step1}`);',
+      'return { step1, step2 };',
+    ].join('\n'),
+  });
+  assert.equal(dependentSequential.violation, false);
+
+  // 7. JSON string args and tools/pre-execute hook behavior (including undefined next() fallback and exec.call.arguments)
+  let handler = null;
+  apply({
+    on(event, fn) {
+      if (event === 'tools/pre-execute') handler = fn;
+    },
+  });
+  assert.equal(typeof handler, 'function');
+
+  const allowNonWorkflow = await handler({ name: 'read', arguments: {} }, async () => undefined);
+  assert.deepEqual(allowNonWorkflow, { kind: 'allow' });
+
+  const denyStringArgs = await handler({
+    name: 'workflow',
+    call: {
+      arguments: JSON.stringify({
+        meta: { name: 'seq', description: 'Run fronts' },
+        script: 'const a = await agent("1");\nconst b = await agent("2");\nreturn { a, b };',
+      }),
+    },
+  });
+  assert.equal(denyStringArgs.kind, 'deny');
+  assert.equal(denyStringArgs.info.code, 'SEQUENTIAL_IN_PARALLEL_PLAN');
+});
+
+test('dsh-workflow-parallel-guard treats awaited agents inside concurrent thunks as parallel', async () => {
+  const { inspectWorkflow } = await import('../plugins/dsh-workflow-parallel-guard/index.mjs');
+
+  const parallelThunks = inspectWorkflow({
+    meta: { name: 'thunks', description: 'Quatro revisores em paralelo' },
+    script: 'return await parallel([async () => await agent("a"), async () => await agent("b")]);',
+  });
+  assert.equal(parallelThunks.violation, false);
+  assert.equal(parallelThunks.composesParallel, true);
+
+  const promiseAllThunks = inspectWorkflow({
+    meta: { name: 'promise-all', description: 'Run the fronts' },
+    script: [
+      'const [a, b] = await Promise.all([',
+      '  (async () => await agent("a"))(),',
+      '  (async () => await agent("b"))(),',
+      ']);',
+      'return { a, b };',
+    ].join('\n'),
+  });
+  assert.equal(promiseAllThunks.violation, false);
+
+  const pipelineThunks = inspectWorkflow({
+    meta: { name: 'pipeline', description: 'Map items' },
+    script: 'return await pipeline(items, async (item) => await agent(item.prompt));',
+  });
+  assert.equal(pipelineThunks.violation, false);
+
+  const stackThenParallel = inspectWorkflow({
+    meta: { name: 'stack', description: 'Review the fronts' },
+    script: [
+      'const a = await agent("1");',
+      'const b = await agent("2");',
+      'const pair = await parallel([async () => await agent("3"), async () => await agent("4")]);',
+      'return { a, b, pair };',
+    ].join('\n'),
+  });
+  assert.equal(stackThenParallel.violation, true);
+  assert.equal(stackThenParallel.awaits.length, 2);
+
+  const loopAwait = inspectWorkflow({
+    meta: { name: 'loop', description: 'Run the items' },
+    script: 'for (const item of items) { await agent(item); }',
+  });
+  assert.equal(loopAwait.violation, true);
+});
+
