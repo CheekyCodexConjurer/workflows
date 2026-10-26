@@ -8,6 +8,8 @@ import { mkdtempSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { syncRules } from './rules-sync.mjs';
+import { checkRulesSync } from './rules-sync-check.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const syncScript = join(repoRoot, 'tools', 'rules-sync.mjs');
@@ -276,4 +278,88 @@ test('sync rejects --root without a value instead of using the real roots', () =
   const { code, stdout } = run(syncScript, ['--apply', '--root']);
   assert.equal(code, 2, stdout);
   assert.match(stdout, /--root exige um caminho/);
+});
+
+test('syncRules and checkRulesSync sync plugins/dsh-delegation-enforcement to .dsh root but not .codex root, and detect plugin drift', () => {
+  const stagedRepo = mkdtempSync(join(tmpdir(), 'rules-sync-plugin-repo-'));
+  const hostParent = mkdtempSync(join(tmpdir(), 'rules-sync-plugin-hosts-'));
+  const dshRoot = join(hostParent, '.dsh');
+  const codexRoot = join(hostParent, '.codex');
+  mkdirSync(dshRoot, { recursive: true });
+  mkdirSync(codexRoot, { recursive: true });
+
+  try {
+    for (const file of files) copyFileSync(join(repoRoot, file), join(stagedRepo, file));
+    mkdirSync(join(stagedRepo, 'tools'), { recursive: true });
+    copyFileSync(join(repoRoot, 'tools', 'rules-sync.mjs'), join(stagedRepo, 'tools', 'rules-sync.mjs'));
+    copyFileSync(join(repoRoot, 'tools', 'rules-sync-check.mjs'), join(stagedRepo, 'tools', 'rules-sync-check.mjs'));
+
+    const pluginSrcDir = join(stagedRepo, 'plugins', 'dsh-delegation-enforcement');
+    mkdirSync(pluginSrcDir, { recursive: true });
+    const pluginManifest = JSON.stringify({ id: 'dsh-delegation-enforcement', version: '1.0.0' }, null, 2) + '\n';
+    const pluginEntry = 'export default function activate() { return true; }\n';
+    writeFileSync(join(pluginSrcDir, 'plugin.json'), pluginManifest);
+    writeFileSync(join(pluginSrcDir, 'index.mjs'), pluginEntry);
+
+    const syncRes = syncRules({
+      repoRoot: stagedRepo,
+      roots: [dshRoot, codexRoot],
+      env: { DSH_HOME: dshRoot, CODEX_HOME: codexRoot },
+      apply: true,
+    });
+    assert.equal(syncRes.applied, true);
+
+    assert.equal(existsSync(join(dshRoot, 'plugins', 'dsh-delegation-enforcement', 'plugin.json')), true);
+    assert.equal(existsSync(join(dshRoot, 'plugins', 'dsh-delegation-enforcement', 'index.mjs')), true);
+    assert.equal(readFileSync(join(dshRoot, 'plugins', 'dsh-delegation-enforcement', 'index.mjs'), 'utf8'), pluginEntry);
+    assert.equal(existsSync(join(codexRoot, 'plugins', 'dsh-delegation-enforcement')), false);
+
+    const checkOk = checkRulesSync({
+      repoRoot: stagedRepo,
+      roots: [dshRoot, codexRoot],
+      env: { DSH_HOME: dshRoot, CODEX_HOME: codexRoot },
+      silent: true,
+    });
+    assert.equal(checkOk.ok, true);
+    assert.equal(checkOk.checked, 6 + 2 + 6);
+
+    // Modify index.mjs in .dsh and verify drift detection
+    writeFileSync(join(dshRoot, 'plugins', 'dsh-delegation-enforcement', 'index.mjs'), '// drifted\n');
+    const checkDrifted = checkRulesSync({
+      repoRoot: stagedRepo,
+      roots: [dshRoot, codexRoot],
+      env: { DSH_HOME: dshRoot, CODEX_HOME: codexRoot },
+      silent: true,
+    });
+    assert.equal(checkDrifted.ok, false);
+    assert.equal(checkDrifted.problems.length, 1);
+    assert.equal(checkDrifted.problems[0].kind, 'DIVERGE');
+    assert.equal(checkDrifted.problems[0].file, 'plugins/dsh-delegation-enforcement/index.mjs');
+
+    const cliDrift = run(join(stagedRepo, 'tools', 'rules-sync-check.mjs'), ['--root', dshRoot, '--root', codexRoot]);
+    assert.equal(cliDrift.code, 1, cliDrift.stdout);
+    assert.match(cliDrift.stdout, /DIVERGE.*plugins\/dsh-delegation-enforcement\/index\.mjs/);
+
+    // Remove index.mjs in .dsh and verify missing file detection
+    rmSync(join(dshRoot, 'plugins', 'dsh-delegation-enforcement', 'index.mjs'));
+    const checkMissing = checkRulesSync({
+      repoRoot: stagedRepo,
+      roots: [dshRoot, codexRoot],
+      env: { DSH_HOME: dshRoot, CODEX_HOME: codexRoot },
+      silent: true,
+    });
+    assert.equal(checkMissing.ok, false);
+    assert.equal(checkMissing.problems.length, 1);
+    assert.equal(checkMissing.problems[0].kind, 'FALTA');
+    assert.equal(checkMissing.problems[0].file, 'plugins/dsh-delegation-enforcement/index.mjs');
+
+    // Re-sync via CLI and verify check passes again
+    const cliResync = run(join(stagedRepo, 'tools', 'rules-sync.mjs'), ['--apply', '--root', dshRoot, '--root', codexRoot]);
+    assert.equal(cliResync.code, 0, cliResync.stdout);
+    const cliCheckAfter = run(join(stagedRepo, 'tools', 'rules-sync-check.mjs'), ['--root', dshRoot, '--root', codexRoot]);
+    assert.equal(cliCheckAfter.code, 0, cliCheckAfter.stdout);
+  } finally {
+    cleanup(stagedRepo);
+    cleanup(hostParent);
+  }
 });

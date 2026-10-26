@@ -8,8 +8,8 @@
 // Passing --root checks only the given roots, and a missing root is an error.
 // AGENTS.md is compared by managed block only, because personal content outside
 // the block belongs to the host. Newline style is ignored: CRLF and LF are equal.
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 
@@ -17,6 +17,7 @@ const START = '<!-- WORKFLOWS_START -->';
 const END = '<!-- WORKFLOWS_END -->';
 const RULE_FILES = ['RULES-plan.md', 'RULES-code.md', 'RULES-research.md', 'RULES-review.md', 'RULES-delegate.md'];
 const FILES = ['AGENTS.md', ...RULE_FILES];
+export const PLUGIN_REL_DIR = 'plugins/dsh-delegation-enforcement';
 
 // The comparison below is byte-for-byte against the repository, so a host that
 // is behind always fails, whatever words the rules use. There is deliberately no
@@ -70,19 +71,55 @@ function managedBlock(text) {
   return normalize(text.slice(start, end + END.length));
 }
 
-const { verbose, roots: explicitRoots } = parseArgs(process.argv.slice(2));
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-
-if (explicitRoots.length > 0) {
-  for (const root of explicitRoots) {
-    if (!existsSync(root)) fail(`destino inexistente: ${root}`);
-    if (!statSync(root).isDirectory()) fail(`destino nao e diretorio: ${root}`);
+export function isDshRoot(targetRoot, options = {}) {
+  const resolved = resolve(targetRoot);
+  const env = options.env ?? process.env;
+  if (Array.isArray(options.dshRoots) && options.dshRoots.some((r) => resolve(r) === resolved)) {
+    return true;
   }
+  if (env.DSH_HOME && resolve(env.DSH_HOME) === resolved) {
+    return true;
+  }
+  const base = basename(resolved).toLowerCase();
+  if (base === '.codex' || base.startsWith('.codex') || base.includes('codex')) {
+    return false;
+  }
+  if (base === '.dsh' || base.startsWith('.dsh') || base.includes('dsh')) {
+    return true;
+  }
+  if (existsSync(join(resolved, 'plugins')) && statSync(join(resolved, 'plugins')).isDirectory()) {
+    return true;
+  }
+  return false;
 }
 
-function targets() {
-  if (explicitRoots.length > 0) return explicitRoots;
-  const candidates = [process.env.DSH_HOME, process.env.CODEX_HOME, join(homedir(), '.dsh'), join(homedir(), '.codex')];
+export function listPluginFiles(sourceRepoRoot, relDir = PLUGIN_REL_DIR) {
+  const absDir = join(sourceRepoRoot, ...relDir.split('/'));
+  if (!existsSync(absDir) || !statSync(absDir).isDirectory()) return [];
+  const entries = readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const result = [];
+  for (const entry of entries) {
+    if (entry.name.endsWith('.tmp')) continue;
+    const childRel = `${relDir}/${entry.name}`;
+    if (entry.isDirectory()) {
+      result.push(...listPluginFiles(sourceRepoRoot, childRel));
+    } else if (entry.isFile()) {
+      result.push(childRel);
+    }
+  }
+  return result;
+}
+
+export function resolveTargetRoots({ roots: explicitRoots = [], env = process.env, onError = fail } = {}) {
+  if (explicitRoots.length > 0) {
+    const resolvedRoots = explicitRoots.map((r) => resolve(r));
+    for (const root of resolvedRoots) {
+      if (!existsSync(root)) onError(`destino inexistente: ${root}`);
+      if (!statSync(root).isDirectory()) onError(`destino nao e diretorio: ${root}`);
+    }
+    return resolvedRoots;
+  }
+  const candidates = [env.DSH_HOME, env.CODEX_HOME, join(homedir(), '.dsh'), join(homedir(), '.codex')];
   const seen = new Set();
   return candidates
     .filter(Boolean)
@@ -91,56 +128,88 @@ function targets() {
     .filter((root) => existsSync(root) && statSync(root).isDirectory());
 }
 
-const sources = new Map();
-for (const file of FILES) {
-  const path = join(repoRoot, file);
-  if (!existsSync(path)) fail(`arquivo de origem ausente no repositorio: ${file}`);
-  const text = normalize(readFileSync(path, 'utf8'));
-  if (file === 'AGENTS.md') {
-    const block = managedBlock(text);
-    if (block === null) fail('AGENTS.md de origem precisa de exatamente um par de marcadores WORKFLOWS, com START antes de END');
-    sources.set(file, block);
-  } else {
-    sources.set(file, text);
-  }
-}
+export function checkRulesSync(options = {}) {
+  const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const sourceRepoRoot = options.repoRoot ? resolve(options.repoRoot) : defaultRepoRoot;
+  const verbose = Boolean(options.verbose);
+  const silent = Boolean(options.silent);
+  const env = options.env ?? process.env;
+  const onError = options.onError ?? ((msg) => {
+    throw new Error(msg);
+  });
 
-const roots = targets();
-if (roots.length === 0) fail('nenhum destino encontrado (DSH_HOME, CODEX_HOME, ~/.dsh, ~/.codex)');
+  const roots = resolveTargetRoots({ roots: options.roots ?? [], env, onError });
+  if (roots.length === 0) onError('nenhum destino encontrado (DSH_HOME, CODEX_HOME, ~/.dsh, ~/.codex)');
 
-let checked = 0;
-const problems = [];
-
-for (const root of roots) {
+  const sources = new Map();
   for (const file of FILES) {
-    const targetPath = join(root, file);
-    const report = (kind, detail) => {
-      problems.push({ root, file, kind });
-      console.log(detail ? `${kind}  ${root}  ${file}  (${detail})` : `${kind}  ${root}  ${file}`);
-    };
-    if (!existsSync(targetPath)) {
-      report('FALTA');
-      continue;
+    const path = join(sourceRepoRoot, file);
+    if (!existsSync(path)) onError(`arquivo de origem ausente no repositorio: ${file}`);
+    const text = normalize(readFileSync(path, 'utf8'));
+    if (file === 'AGENTS.md') {
+      const block = managedBlock(text);
+      if (block === null) onError('AGENTS.md de origem precisa de exatamente um par de marcadores WORKFLOWS, com START antes de END');
+      sources.set(file, block);
+    } else {
+      sources.set(file, text);
     }
-    const installed = normalize(readFileSync(targetPath, 'utf8'));
-    const compared = file === 'AGENTS.md' ? managedBlock(installed) : installed;
-    if (compared === null) {
-      report('SEM BLOCO', 'marcadores ausentes, duplicados ou fora de ordem');
-      continue;
-    }
-    checked += 1;
-    if (compared !== sources.get(file)) {
-      report('DIVERGE');
-      continue;
-    }
-    if (verbose) console.log(`OK  ${root}  ${file}`);
   }
+
+  const pluginFiles = listPluginFiles(sourceRepoRoot);
+  for (const relFile of pluginFiles) {
+    const path = join(sourceRepoRoot, ...relFile.split('/'));
+    sources.set(relFile, normalize(readFileSync(path, 'utf8')));
+  }
+
+  let checked = 0;
+  const problems = [];
+
+  for (const root of roots) {
+    const filesForRoot =
+      pluginFiles.length > 0 && isDshRoot(root, { env, dshRoots: options.dshRoots })
+        ? [...FILES, ...pluginFiles]
+        : FILES;
+
+    for (const file of filesForRoot) {
+      const targetPath = join(root, ...file.split('/'));
+      const report = (kind, detail) => {
+        problems.push({ root, file, kind });
+        if (!silent) {
+          console.log(detail ? `${kind}  ${root}  ${file}  (${detail})` : `${kind}  ${root}  ${file}`);
+        }
+      };
+      if (!existsSync(targetPath)) {
+        report('FALTA');
+        continue;
+      }
+      const installed = normalize(readFileSync(targetPath, 'utf8'));
+      const compared = file === 'AGENTS.md' ? managedBlock(installed) : installed;
+      if (compared === null) {
+        report('SEM BLOCO', 'marcadores ausentes, duplicados ou fora de ordem');
+        continue;
+      }
+      checked += 1;
+      if (compared !== sources.get(file)) {
+        report('DIVERGE');
+        continue;
+      }
+      if (verbose && !silent) console.log(`OK  ${root}  ${file}`);
+    }
+  }
+
+  return { ok: problems.length === 0, checked, roots, problems };
 }
 
-if (problems.length === 0) {
-  console.log(`sincronizado: ${checked} arquivo(s) em ${roots.length} destino(s)`);
-  process.exit(0);
-}
+const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  const { verbose, roots: explicitRoots } = parseArgs(process.argv.slice(2));
+  const { ok, checked, roots, problems } = checkRulesSync({ verbose, roots: explicitRoots, onError: fail });
 
-console.log(`\n${problems.length} problema(s) em ${roots.length} destino(s), ${checked} arquivo(s) conferido(s). Chats novos carregariam regras divergentes.`);
-process.exit(1);
+  if (ok) {
+    console.log(`sincronizado: ${checked} arquivo(s) em ${roots.length} destino(s)`);
+    process.exit(0);
+  }
+
+  console.log(`\n${problems.length} problema(s) em ${roots.length} destino(s), ${checked} arquivo(s) conferido(s). Chats novos carregariam regras divergentes.`);
+  process.exit(1);
+}

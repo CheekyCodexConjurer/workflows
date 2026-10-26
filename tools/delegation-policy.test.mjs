@@ -9,6 +9,23 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const agents = readFileSync(join(root, 'AGENTS.md'), 'utf8');
 const delegation = readFileSync(join(root, 'RULES-delegate.md'), 'utf8');
 const review = readFileSync(join(root, 'RULES-review.md'), 'utf8');
+const research = readFileSync(join(root, 'RULES-research.md'), 'utf8');
+
+function countWords(text, blockOnly = false) {
+  let target = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  if (blockOnly) {
+    const start = target.indexOf('<!-- WORKFLOWS_START -->');
+    const end = target.indexOf('<!-- WORKFLOWS_END -->');
+    assert.ok(start >= 0 && end > start, 'managed block markers must exist in AGENTS.md');
+    target = target.slice(start, end + '<!-- WORKFLOWS_END -->'.length);
+  }
+  const seg = new Intl.Segmenter('zh-CN', { granularity: 'word' });
+  let words = 0;
+  for (const s of seg.segment(target)) {
+    if (s.isWordLike) words += 1;
+  }
+  return words;
+}
 
 function requireMatch(text, pattern, scenario) {
   assert.ok(pattern.test(text), `${scenario}: expected ${pattern}`);
@@ -352,4 +369,50 @@ test('instrucao_usuario quote: stage three compares the quote with the current-t
     /`instrucao_usuario` 的引用须与本轮原句逐字核对，往轮原句不算/,
     'quote: the reviewer compares the quote word by word with the current turn and rejects earlier turns',
   );
+});
+
+test('responsibility split: DSH runtime vs Workflows strategic policy is explicit in AGENTS and RULES-delegate', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
+    requireMatch(text, /dsh-delegation-enforcement/, `${name}: names dsh-delegation-enforcement`);
+    requireMatch(text, /maxDepth=4/, `${name}: runtime owns maxDepth=4 enforcement`);
+    requireMatch(text, /ActivationPool/, `${name}: runtime owns ActivationPool concurrency`);
+    requireMatch(text, /maxActiveSubagents=19/, `${name}: runtime owns maxActiveSubagents=19`);
+    requireMatch(text, /subagent\/start/, `${name}: runtime owns subagent/start telemetry`);
+    requireMatch(text, /subagent\/end/, `${name}: runtime owns subagent/end telemetry`);
+    requireMatch(text, /listDescendants/, `${name}: runtime owns listDescendants telemetry`);
+    requireMatch(text, /agent\.steer\(\)/, `${name}: runtime owns agent.steer() turn-stopping`);
+    requireMatch(
+      text,
+      /depth=0`? 主代理、?`?depth=1`? 使命协调者、?`?depth=2`? 前线协调\/执行者、?`?depth=3`? 子协调\/执行者、?`?depth=4`? 终端执行者/,
+      `${name}: workflows policy owns depth 0..4 coordinator/executor roles`,
+    );
+  }
+});
+
+test('mode delegation policy: PLANNING, RESEARCH, DELIVER, and DEBUG boundaries and non-escalation', () => {
+  requireMatch(agents, /\|\s*PLANNING\s*\|[^|\n]*禁委派/, 'AGENTS.md: PLANNING forbids delegation');
+  requireMatch(agents, /\|\s*RESEARCH\s*\|[^|\n]*可派只读研究子代理至 depth=4[^|\n]*不计划\/实现\/交付审/, 'AGENTS.md: RESEARCH delegates read-only up to depth=4 without delivery gates');
+  requireMatch(agents, /\|\s*DELIVER\s*\|[^|\n]*可委派授权调查\/实现\/修复\/独审前线至 depth=4/, 'AGENTS.md: DELIVER delegates up to depth=4');
+  requireMatch(agents, /\|\s*DEBUG\s*\|[^|\n]*可委派授权调查\/修复\/独审前线至 depth=4/, 'AGENTS.md: DEBUG delegates up to depth=4');
+  requireMatch(agents, /委派不扩权/, 'AGENTS.md: delegation never widens permissions');
+
+  requireMatch(delegation, /PLANNING.{0,12}不派工（禁委派）/, 'RULES-delegate.md: PLANNING forbids delegation');
+  requireMatch(delegation, /RESEARCH 只读，可派只读研究子代理至 `depth=4`，不计划\/实现\/交付审/, 'RULES-delegate.md: RESEARCH allows read-only delegation to depth=4 without delivery review gates');
+  requireMatch(delegation, /DELIVER 与 DEBUG 可委派授权调查、实现、修复与独立审查前线至 `depth=4`/, 'RULES-delegate.md: DELIVER and DEBUG delegate to depth=4');
+  requireMatch(delegation, /委派不扩权/, 'RULES-delegate.md: delegation never widens permissions');
+
+  requireMatch(research, /可按 `RULES-delegate\.md` 派只读研究子代理至 `depth=4`，委派不扩权/, 'RULES-research.md: RESEARCH read-only delegation to depth=4');
+});
+
+test('word-count budget invariant: AGENTS.md (--block) and every RULES-*.md file stay within <= 1600 words', () => {
+  const agentsWords = countWords(agents, true);
+  assert.ok(agentsWords <= 1600, `AGENTS.md (--block) word count ${agentsWords} exceeds 1600`);
+  assert.ok(agentsWords <= 1550, `AGENTS.md (--block) word count ${agentsWords} exceeds target 1550`);
+
+  for (const file of ['RULES-delegate.md', 'RULES-review.md', 'RULES-plan.md', 'RULES-code.md', 'RULES-research.md']) {
+    const content = readFileSync(join(root, file), 'utf8');
+    const words = countWords(content, false);
+    assert.ok(words <= 1600, `${file} word count ${words} exceeds 1600`);
+    assert.ok(words <= 1550, `${file} word count ${words} exceeds target 1550`);
+  }
 });

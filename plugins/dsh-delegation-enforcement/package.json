@@ -1,0 +1,9 @@
+{
+  "name": "dsh-delegation-enforcement",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "description": "DSH Cordis runtime enforcement plugin for Workflows delegation, depth=4 hierarchy, mode permissions, and receipt integrity"
+}
