@@ -636,6 +636,81 @@ export function parseTopologyReceipts(input) {
   return receipts;
 }
 
+const NON_USER_MESSAGE_SOURCE_KINDS = new Set([
+  "agent-message",
+  "subagent-settled",
+  "delegation-enforcement",
+  "runtime-context",
+  "model-selection",
+]);
+
+const RELAY_OR_SYSTEM_TEXT_PREFIX =
+  /^\s*(?:Agent\s+\S+\s+sent a message:|Background subagent\s+\S+\s+(?:finished|was stopped|ran out of room|declined|failed|ended abnormally)|\[dsh-delegation-enforcement\]|\[DSH Delegation Enforcement\]|\[model changed:)/i;
+
+const RELAY_OR_SYSTEM_SEGMENT_TAIL =
+  /(?:^|\n)\s*(?:Agent\s+\S+\s+sent a message:|Background subagent\s+\S+\s+(?:finished|was stopped|ran out of room|declined|failed|ended abnormally)|\[dsh-delegation-enforcement\]|\[DSH Delegation Enforcement\]|\[model changed:)[\s\S]*$/i;
+
+/**
+ * Returns true when a message or text chunk is a subagent relay (`send_message`),
+ * a background subagent settlement notice, or an internal runtime/enforcement notice
+ * rather than the agent's own user prompt or delegation brief.
+ */
+function isChildRelayOrSystemMessage(msgOrText) {
+  if (!msgOrText) return false;
+  if (typeof msgOrText === "object") {
+    const sourceKind = msgOrText?.source?.kind;
+    if (
+      typeof sourceKind === "string" &&
+      NON_USER_MESSAGE_SOURCE_KINDS.has(sourceKind)
+    ) {
+      return true;
+    }
+  }
+  const rawText =
+    typeof msgOrText === "string"
+      ? msgOrText
+      : extractTextFromContent(
+          msgOrText?.content ?? msgOrText?.text ?? msgOrText
+        );
+  const cleaned = stripSystemReminders(rawText);
+  return RELAY_OR_SYSTEM_TEXT_PREFIX.test(cleaned);
+}
+
+function stripChildRelayAndSystemSegments(rawText) {
+  const cleaned = stripSystemReminders(rawText);
+  if (!cleaned.trim()) return "";
+  if (RELAY_OR_SYSTEM_TEXT_PREFIX.test(cleaned)) return "";
+  return cleaned.replace(RELAY_OR_SYSTEM_SEGMENT_TAIL, " ");
+}
+
+function authoritativeHeaderDepth(agentObj) {
+  if (!agentObj || typeof agentObj !== "object") return null;
+  const header = agentObj?.session?.header;
+  const headerDepth = Number(header?.delegationDepth ?? NaN);
+  if (Number.isFinite(headerDepth) && headerDepth >= 0) {
+    return headerDepth;
+  }
+  const optDepth = Number(agentObj?.options?.subagentDepth ?? NaN);
+  if (Number.isFinite(optDepth) && optDepth >= 0) {
+    return optDepth;
+  }
+  const propDepth = Number(agentObj?.depth ?? NaN);
+  if (Number.isFinite(propDepth) && propDepth >= 0) {
+    return propDepth;
+  }
+  if (
+    header &&
+    typeof header === "object" &&
+    (header.origin === "user" ||
+      ("type" in header &&
+        header.origin !== "subagent" &&
+        !header.parentSession))
+  ) {
+    return 0;
+  }
+  return null;
+}
+
 /**
  * Detects Workflows mode, depth, coordinator/multi-front cues, and permissions
  * from session messages, prompt strings, or agent objects.
@@ -653,9 +728,12 @@ export function detectWorkflowsContext(messagesOrText) {
   const textChunks = [];
 
   if (typeof messagesOrText === "string") {
-    textChunks.push(messagesOrText);
+    if (!isChildRelayOrSystemMessage(messagesOrText)) {
+      textChunks.push(messagesOrText);
+    }
   } else if (Array.isArray(messagesOrText)) {
     for (const msg of messagesOrText) {
+      if (isChildRelayOrSystemMessage(msg)) continue;
       if (typeof msg === "string") {
         textChunks.push(msg);
       } else if (msg && typeof msg === "object") {
@@ -671,8 +749,9 @@ export function detectWorkflowsContext(messagesOrText) {
       mode = obj.mode.toUpperCase();
       isWorkflows = true;
     }
-    if (Number.isFinite(Number(obj.depth))) {
-      depth = Number(obj.depth);
+    const authObjDepth = authoritativeHeaderDepth(obj);
+    if (authObjDepth !== null) {
+      depth = authObjDepth;
     }
     if (typeof obj.readOnly === "boolean") {
       readOnly = obj.readOnly;
@@ -683,10 +762,13 @@ export function detectWorkflowsContext(messagesOrText) {
     if (typeof obj.isMultiFront === "boolean") {
       isMultiFront = obj.isMultiFront;
     }
-    if (typeof obj.prompt === "string") {
+    if (typeof obj.prompt === "string" && !isChildRelayOrSystemMessage(obj.prompt)) {
       textChunks.push(obj.prompt);
     }
-    if (typeof obj.options?.prompt === "string") {
+    if (
+      typeof obj.options?.prompt === "string" &&
+      !isChildRelayOrSystemMessage(obj.options.prompt)
+    ) {
       textChunks.push(obj.options.prompt);
     }
     if (Array.isArray(obj.messages)) {
@@ -712,7 +794,7 @@ export function detectWorkflowsContext(messagesOrText) {
   }
 
   for (const rawChunk of textChunks) {
-    const chunk = stripSystemReminders(rawChunk);
+    const chunk = stripChildRelayAndSystemSegments(rawChunk);
     if (!chunk.trim()) continue;
 
     // A chunk carrying a delegation header is the agent's own brief: it decides the
@@ -991,15 +1073,10 @@ function ensureAgentState(state, agentId, agentObj = null) {
 function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
   if (!agentObj && !extraMessagesOrPrompt) return agentState;
 
-  const headerDepth = Number(agentObj?.session?.header?.delegationDepth ?? NaN);
-  const optDepth = Number(agentObj?.options?.subagentDepth ?? NaN);
-  const propDepth = Number(agentObj?.depth ?? NaN);
-
-  const numericDepths = [headerDepth, optDepth, propDepth].filter((d) =>
-    Number.isFinite(d)
-  );
-  if (numericDepths.length > 0) {
-    agentState.depth = Math.max(agentState.depth, ...numericDepths);
+  const authDepth = authoritativeHeaderDepth(agentObj);
+  if (authDepth !== null) {
+    agentState.depth = authDepth;
+    agentState._hasAuthoritativeDepth = true;
   }
 
   if (
@@ -1021,21 +1098,37 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
 
   const sources = [];
   if (Array.isArray(agentObj?.session?.messages)) {
-    sources.push(...agentObj.session.messages);
+    sources.push(
+      ...agentObj.session.messages.filter(
+        (m) => !isChildRelayOrSystemMessage(m)
+      )
+    );
   }
   if (Array.isArray(agentObj?.messages)) {
-    sources.push(...agentObj.messages);
+    sources.push(
+      ...agentObj.messages.filter((m) => !isChildRelayOrSystemMessage(m))
+    );
   }
-  if (typeof agentObj?.prompt === "string") {
+  if (
+    typeof agentObj?.prompt === "string" &&
+    !isChildRelayOrSystemMessage(agentObj.prompt)
+  ) {
     sources.push(agentObj.prompt);
   }
-  if (typeof agentObj?.options?.prompt === "string") {
+  if (
+    typeof agentObj?.options?.prompt === "string" &&
+    !isChildRelayOrSystemMessage(agentObj.options.prompt)
+  ) {
     sources.push(agentObj.options.prompt);
   }
   if (extraMessagesOrPrompt) {
     if (Array.isArray(extraMessagesOrPrompt)) {
-      sources.push(...extraMessagesOrPrompt);
-    } else {
+      sources.push(
+        ...extraMessagesOrPrompt.filter(
+          (m) => !isChildRelayOrSystemMessage(m)
+        )
+      );
+    } else if (!isChildRelayOrSystemMessage(extraMessagesOrPrompt)) {
       sources.push(extraMessagesOrPrompt);
     }
   }
@@ -1045,7 +1138,11 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
     if (detected.mode) {
       agentState.mode = detected.mode;
     }
-    if (Number.isFinite(detected.depth) && detected.depth > 0) {
+    if (
+      !agentState._hasAuthoritativeDepth &&
+      Number.isFinite(detected.depth) &&
+      detected.depth > 0
+    ) {
       agentState.depth = Math.max(agentState.depth, detected.depth);
     }
     if (detected.isWorkflows) {
@@ -1813,7 +1910,10 @@ export function apply(ctx, config = {}) {
           evType === "plugin:workflows/delegation-enforcement"
         ) {
           const data = ev?.data ?? ev?.payload ?? ev?.record ?? ev;
-          if (Number.isFinite(Number(data?.depth))) {
+          if (
+            !agentState._hasAuthoritativeDepth &&
+            Number.isFinite(Number(data?.depth))
+          ) {
             agentState.depth = Math.max(agentState.depth, Number(data.depth));
           }
           if (
@@ -1847,7 +1947,9 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    return agentState;
+    // Must return undefined so Cordis `ctx.serial("agent/created")` never bails
+    // and skips downstream listeners (such as dsh-tool-subagent's installScoped).
+    return undefined;
   };
 
   const onAgentPreStep = async (payload = {}, next) => {

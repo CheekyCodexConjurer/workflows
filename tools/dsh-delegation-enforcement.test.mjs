@@ -2497,6 +2497,77 @@ test("24. Model-selection disabled sessions (null projection / fixed-route tool 
   assert.equal(chatAChildResolved.provider, "agy");
   assert.equal(chatAChildResolved.model, "gemini-4-argon-high");
   assert.equal(chatAChildResolved.reasoningEffort, undefined);
+
+  // 5. onAgentCreated returns undefined (never bails Cordis ctx.serial("agent/created"))
+  const createdReturn = await ctx.emit("agent/created", {
+    agent: chatA,
+    source: "create",
+  });
+  assert.equal(createdReturn, undefined);
+
+  // 6. Child relay messages ("Agent <id> sent a message: mode=RESEARCH depth=2")
+  // and background subagent settlement notices never hijack parent depth or mode.
+  const rootWithChildRelays = {
+    id: "root-with-relays",
+    options: { provider: "agy", model: "gemini-4-argon-high" },
+    session: {
+      header: {
+        type: "session",
+        version: 4,
+        id: "root-with-relays",
+        cwd: "E:\\Repositories\\aera",
+      },
+      messages: [
+        { role: "user", content: "$workflows mode=DELIVER\nCoordinate fronts" },
+        {
+          role: "user",
+          source: {
+            kind: "agent-message",
+            form: "relay",
+            senderSessionId: "child-2",
+          },
+          content: [
+            { type: "text", text: "Agent child-2 sent a message: " },
+            {
+              type: "text",
+              text: "mode=RESEARCH depth=2\nEtapa=4 fechada.\ntopologia etapa=4 frentes=frente_a paralelas=1 despachados=0 profundidade=2 nao_divididas=frente_a:unica",
+            },
+          ],
+        },
+        {
+          role: "user",
+          source: {
+            kind: "subagent-settled",
+            form: "notice",
+            senderSessionId: "child-2",
+          },
+          content: [
+            {
+              type: "text",
+              text: "Background subagent child-2 finished and will do no further work unless you send it more.",
+            },
+            { type: "text", text: "Its closing message:" },
+            { type: "text", text: "mode=RESEARCH depth=2\nDone." },
+          ],
+        },
+      ],
+    },
+  };
+  await ctx.emit("agent/pre-step", {
+    agent: rootWithChildRelays,
+    step: 1,
+    messages: rootWithChildRelays.session.messages.slice(1),
+  });
+  const rootRelayState = state.agents.get("root-with-relays");
+  assert.equal(rootRelayState.depth, 0);
+  assert.equal(rootRelayState.mode, "DELIVER");
+  const rootRelayRoute = await ctx.emit(
+    "agent/request",
+    { agent: rootWithChildRelays, turn: 2, step: 1 },
+    async () => ({ provider: "agy", model: "gemini-4-argon-high" })
+  );
+  assert.equal(rootRelayRoute.provider, "agy");
+  assert.equal(rootRelayRoute.model, "gemini-4-argon-high");
 });
 
 
