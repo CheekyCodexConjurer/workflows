@@ -968,6 +968,7 @@ function createAgentState(agentId, initial = {}) {
     currentProvider: null,
     currentModel: null,
     currentReasoningEffort: null,
+    brainRoute: null,
     _exhaustionSteered: false,
   };
 }
@@ -1398,20 +1399,93 @@ function resolveWorkerRouteForChild(state, agentState, toolName) {
 }
 
 /**
+ * Resolves the Brain route for an agent by walking its own parent lineage up to
+ * its depth=0 root session, isolating multiple concurrent chats so one chat's
+ * model never hijacks another chat's depth=1 subagents.
+ */
+function resolveBrainRouteForAgent(ctx, state, agent, agentState) {
+  if (agentState?.brainRoute?.provider && agentState?.brainRoute?.model) {
+    return agentState.brainRoute;
+  }
+
+  const visited = new Set();
+  if (agentState?.id) visited.add(agentState.id);
+  let cursorId =
+    agentState?.parentId ??
+    agent?.parentId ??
+    agent?.session?.header?.parentSession ??
+    null;
+
+  while (cursorId && !visited.has(cursorId)) {
+    visited.add(cursorId);
+    const parentState = state.agents.get(cursorId);
+    if (parentState?.brainRoute?.provider && parentState?.brainRoute?.model) {
+      return parentState.brainRoute;
+    }
+    let parentObj = parentState?.agent ?? null;
+    if (!parentObj) {
+      try {
+        const agentsSvc = ctx?.get?.("agents") ?? ctx?.agents;
+        if (typeof agentsSvc?.get === "function") {
+          parentObj = agentsSvc.get(cursorId);
+        }
+      } catch {
+        parentObj = null;
+      }
+    }
+    if (parentObj) {
+      let reqCfg = null;
+      try {
+        reqCfg = parentObj?.session?.requestHeader?.()?.config ?? null;
+      } catch {
+        reqCfg = null;
+      }
+      const p = reqCfg?.provider ?? parentObj?.options?.provider;
+      const m = reqCfg?.model ?? parentObj?.options?.model;
+      const e = reqCfg?.reasoningEffort ?? parentObj?.options?.reasoningEffort;
+      if (p && m && effectiveAgentDepth(parentObj, parentState) === 0) {
+        const resolvedParentRoute = {
+          provider: p,
+          model: m,
+          ...(e ? { reasoningEffort: e } : {}),
+        };
+        if (parentState) {
+          parentState.brainRoute = resolvedParentRoute;
+        }
+        return resolvedParentRoute;
+      }
+    }
+    cursorId =
+      parentState?.parentId ??
+      parentObj?.parentId ??
+      parentObj?.session?.header?.parentSession ??
+      null;
+  }
+
+  return state.rootBrainRoute ?? null;
+}
+
+/**
  * Applies a resolved route to the tool call arguments, replacing frozen or
  * read-only argument containers on the exec object when they cannot be mutated.
  */
 function applyRouteToToolArguments(exec, args, rawArgs, route) {
   if (!route || !route.provider || !route.model) return;
+  const hasEffort =
+    typeof route.reasoningEffort === "string" &&
+    route.reasoningEffort.length > 0;
   const fields = {
     provider: route.provider,
     model: route.model,
-    reasoning_effort: route.reasoningEffort ?? DEFAULT_WORKER_REASONING_EFFORT,
+    ...(hasEffort ? { reasoning_effort: route.reasoningEffort } : {}),
   };
 
   const tryAssign = (target) => {
     if (!target || typeof target !== "object") return;
     try {
+      if (!hasEffort && "reasoning_effort" in target) {
+        delete target.reasoning_effort;
+      }
       Object.assign(target, fields);
     } catch {
       // Frozen or non-writable target: the exec replacement below carries the route
@@ -1423,7 +1497,9 @@ function applyRouteToToolArguments(exec, args, rawArgs, route) {
     tryAssign(rawArgs);
   }
 
-  const merged = { ...args, ...fields };
+  const { reasoning_effort: _oldEffort, ...argsWithoutEffort } =
+    args && typeof args === "object" ? args : {};
+  const merged = { ...(hasEffort ? args : argsWithoutEffort), ...fields };
   try {
     if (exec && typeof exec === "object") {
       if (exec.arguments !== undefined) {
@@ -1438,13 +1514,54 @@ function applyRouteToToolArguments(exec, args, rawArgs, route) {
   }
 }
 
+function stripRouteFromToolArguments(exec, args, rawArgs) {
+  const tryStrip = (target) => {
+    if (!target || typeof target !== "object") return;
+    try {
+      delete target.provider;
+      delete target.model;
+      delete target.reasoning_effort;
+    } catch {
+      // Frozen or non-writable target
+    }
+  };
+
+  tryStrip(args);
+  if (rawArgs !== args) {
+    tryStrip(rawArgs);
+  }
+
+  if (args && typeof args === "object") {
+    const {
+      provider: _p,
+      model: _m,
+      reasoning_effort: _r,
+      ...cleaned
+    } = args;
+    try {
+      if (exec && typeof exec === "object") {
+        if (exec.arguments !== undefined) {
+          exec.arguments = { ...cleaned };
+        }
+        if (exec.args !== undefined) {
+          exec.args = { ...cleaned };
+        }
+      }
+    } catch {
+      // Ignore frozen exec
+    }
+  }
+}
+
 /**
  * Reads the durable `subagentModelSelectionPolicy` projection for a session.
- * Returns undefined for the fixed-route definition (no allowlist in force).
+ * Returns `null` when model selection is disabled for the session, `Array` when
+ * enabled with an allowlist, or `undefined` when no projection service exists.
  */
 function readSubagentModelSelectionPolicy(ctx, agent) {
   try {
-    const projections = ctx?.sessionProjections;
+    const projections =
+      ctx?.get?.("sessionProjections") ?? ctx?.sessionProjections;
     const session = agent?.session;
     if (
       !projections ||
@@ -1454,6 +1571,7 @@ function readSubagentModelSelectionPolicy(ctx, agent) {
       return undefined;
     }
     const routes = projections.stateOf(session, "subagentModelSelectionPolicy");
+    if (routes === null) return null;
     return Array.isArray(routes) ? routes : undefined;
   } catch {
     return undefined;
@@ -1461,13 +1579,33 @@ function readSubagentModelSelectionPolicy(ctx, agent) {
 }
 
 /**
- * `dsh-tool-subagent` rejects a spawn whose explicit provider/model is outside
- * the session's selection allowlist. When that happens the tool arguments stay
- * clean and `agent/request` applies the exact worker route on the first call.
+ * `dsh-tool-subagent` rejects a spawn when model selection is disabled for that
+ * tool instance (`subagentModelSelectionPolicy === null` or tool schema lacks
+ * `provider`) or when explicit provider/model is outside the session's allowlist.
+ * When that happens, tool arguments stay clean and `agent/request` applies the
+ * exact Brain/Worker route on the first LLM request.
  */
-function routeAllowedByModelSelectionPolicy(ctx, agent, route) {
+function routeAllowedByModelSelectionPolicy(
+  ctx,
+  agent,
+  route,
+  toolName = "subagent"
+) {
   if (!route?.provider || !route?.model) return false;
+  try {
+    const toolsSvc = ctx?.get?.("tools") ?? ctx?.tools;
+    if (toolsSvc && typeof toolsSvc.get === "function") {
+      const toolDef = toolsSvc.get(toolName, agent);
+      const params = toolDef?.parameters?.properties ?? toolDef?.parameters;
+      if (params && typeof params === "object" && !("provider" in params)) {
+        return false;
+      }
+    }
+  } catch {
+    // Ignore tool lookup errors
+  }
   const policy = readSubagentModelSelectionPolicy(ctx, agent);
+  if (policy === null) return false;
   if (!policy) return true;
   return policy.some((entry) => {
     if (!entry) return false;
@@ -2033,16 +2171,33 @@ export function apply(ctx, config = {}) {
               },
             };
           }
-          if (routeAllowedByModelSelectionPolicy(ctx, agent, route)) {
+          if (routeAllowedByModelSelectionPolicy(ctx, agent, route, toolName)) {
             applyRouteToToolArguments(exec, args, rawArgs, route);
+          } else {
+            stripRouteFromToolArguments(exec, args, rawArgs);
           }
-        } else if (
-          state.rootBrainRoute?.provider &&
-          state.rootBrainRoute?.model &&
-          routeAllowedByModelSelectionPolicy(ctx, agent, state.rootBrainRoute)
-        ) {
-          // depth=1 is a Brain: it inherits the depth=0 route.
-          applyRouteToToolArguments(exec, args, rawArgs, state.rootBrainRoute);
+        } else {
+          const brainRoute = resolveBrainRouteForAgent(
+            ctx,
+            state,
+            agent,
+            agentState
+          );
+          if (
+            brainRoute?.provider &&
+            brainRoute?.model &&
+            routeAllowedByModelSelectionPolicy(
+              ctx,
+              agent,
+              brainRoute,
+              toolName
+            )
+          ) {
+            // depth=1 is a Brain: it inherits its own depth=0 parent route.
+            applyRouteToToolArguments(exec, args, rawArgs, brainRoute);
+          } else {
+            stripRouteFromToolArguments(exec, args, rawArgs);
+          }
         }
       }
 
@@ -2191,24 +2346,23 @@ export function apply(ctx, config = {}) {
     let routeForRecord = null;
     const resolveRecordedRoute = () => {
       if (routeForRecord === null) {
-        routeForRecord = depth >= 2 ? selectWorkerRoute(state) : null;
+        routeForRecord =
+          depth >= 2
+            ? selectWorkerRoute(state)
+            : resolveBrainRouteForAgent(ctx, state, childObj, childState);
       }
       return routeForRecord;
     };
     const recordProvider = needsResolvedRoute
       ? childObj?.options?.provider ??
         childState.currentProvider ??
-        (depth >= 2
-          ? resolveRecordedRoute()?.provider
-          : state.rootBrainRoute?.provider) ??
+        resolveRecordedRoute()?.provider ??
         "deepseek"
       : eventProvider;
     const recordModel = needsResolvedRoute
       ? childObj?.options?.model ??
         childState.currentModel ??
-        (depth >= 2
-          ? resolveRecordedRoute()?.model
-          : state.rootBrainRoute?.model) ??
+        resolveRecordedRoute()?.model ??
         ""
       : event?.model ?? "";
 
@@ -2488,11 +2642,13 @@ export function apply(ctx, config = {}) {
       if (provider && model) {
         const reasoningEffort =
           resolved?.reasoningEffort ?? agent?.options?.reasoningEffort;
-        state.rootBrainRoute = {
+        const route = {
           provider,
           model,
           ...(reasoningEffort ? { reasoningEffort } : {}),
         };
+        agentState.brainRoute = route;
+        state.rootBrainRoute = route;
       }
       return resolved;
     }
@@ -2502,23 +2658,46 @@ export function apply(ctx, config = {}) {
     );
 
     if (!isWorker) {
-      // depth=1 is a Brain and inherits the depth=0 route.
-      if (state.rootBrainRoute?.provider && state.rootBrainRoute?.model) {
+      // depth=1 is a Brain and inherits its own depth=0 parent route.
+      const brainRoute = resolveBrainRouteForAgent(
+        ctx,
+        state,
+        agent,
+        agentState
+      );
+      if (brainRoute?.provider && brainRoute?.model) {
+        agentState.brainRoute = brainRoute;
+        const { reasoningEffort: _inheritedEffort, ...withoutInheritedEffort } =
+          resolved && typeof resolved === "object" ? resolved : {};
         return {
-          ...resolved,
-          provider: state.rootBrainRoute.provider,
-          model: state.rootBrainRoute.model,
-          ...(state.rootBrainRoute.reasoningEffort
-            ? { reasoningEffort: state.rootBrainRoute.reasoningEffort }
+          ...withoutInheritedEffort,
+          provider: brainRoute.provider,
+          model: brainRoute.model,
+          ...(brainRoute.reasoningEffort
+            ? { reasoningEffort: brainRoute.reasoningEffort }
             : {}),
         };
       }
       return resolved;
     }
 
-    const route = selectWorkerRoute(state, {
-      excludeProviders: agentState.failedProvidersInStep,
-    });
+    const parentId =
+      agentState.parentId ??
+      agent?.parentId ??
+      agent?.session?.header?.parentSession ??
+      null;
+    const parentState = parentId ? state.agents.get(parentId) : null;
+    const isSeededFork = Boolean(agent?.session?.header?.isSeeded);
+    const route =
+      isSeededFork &&
+      parentState &&
+      parentState.depth >= 2 &&
+      parentState.currentProvider &&
+      !agentState.failedProvidersInStep?.has(parentState.currentProvider)
+        ? resolveWorkerRouteForChild(state, parentState, "subagent_fork")
+        : selectWorkerRoute(state, {
+            excludeProviders: agentState.failedProvidersInStep,
+          });
     if (!route) {
       state.allWorkersExhausted = true;
       state.exhaustedReason = WORKER_EXHAUSTED_MESSAGE;

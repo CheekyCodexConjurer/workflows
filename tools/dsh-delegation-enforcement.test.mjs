@@ -2322,4 +2322,182 @@ test("23. Prefix-cache stability: guidance goes to turn context, never dirties p
   );
 });
 
+test("24. Model-selection disabled sessions (null projection / fixed-route tool schema) and Brain routes without reasoningEffort", async () => {
+  const projections = {
+    stateOf(session, key) {
+      if (key !== "subagentModelSelectionPolicy") return undefined;
+      if (session?.id === "session-disabled") return null;
+      return undefined;
+    },
+  };
+  const toolsSvc = {
+    get(name) {
+      if (name === "subagent_fork") {
+        return {
+          name: "subagent_fork",
+          parameters: {
+            type: "object",
+            properties: {
+              description: { type: "string" },
+              prompt: { type: "string" },
+            },
+          },
+        };
+      }
+      return undefined;
+    },
+  };
+  const ctx = createMockCtx({ sessionProjections: projections });
+  ctx.services.set("sessionProjections", projections);
+  ctx.services.set("tools", toolsSvc);
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+  state.rootBrainRoute = {
+    provider: "agy",
+    model: "gemini-4-argon-high",
+  };
+
+  // 1. In a resumed session where subagentModelSelectionPolicy is null,
+  // tools/pre-execute must NOT inject provider/model/reasoning_effort (and strips
+  // any caller-supplied ones) so dsh-tool-subagent does not throw
+  // "child model selection is disabled for this tool instance".
+  const resumedBrain = {
+    id: "resumed-brain-0",
+    depth: 0,
+    session: {
+      id: "session-disabled",
+      messages: [{ role: "user", content: "$workflows mode=DELIVER" }],
+    },
+  };
+  const subagentExec = {
+    agent: resumedBrain,
+    name: "subagent",
+    arguments: {
+      description: "Mapear estrutura",
+      prompt: "mode=DELIVER depth=1",
+      provider: "opencode-go",
+      model: "deepseek-v4.1-flash",
+      reasoning_effort: "max",
+    },
+  };
+  const decision = await ctx.emit(
+    "tools/pre-execute",
+    subagentExec,
+    async () => ({ kind: "allow" })
+  );
+  assert.equal(decision.kind, "allow");
+  assert.equal(subagentExec.arguments.provider, undefined);
+  assert.equal(subagentExec.arguments.model, undefined);
+  assert.equal(subagentExec.arguments.reasoning_effort, undefined);
+
+  // 2. When subagent_fork has a fixed-route schema without `provider`,
+  // tools/pre-execute keeps arguments clean even when sessionProjections is undefined.
+  const depth2Parent = createWorkerAgent("fork-parent-2", 2);
+  await requestRoute(ctx, depth2Parent);
+  state.agents.get("fork-parent-2").currentProvider = "open-design";
+  const forkExec = {
+    agent: depth2Parent,
+    name: "subagent_fork",
+    arguments: {
+      description: "fork worker",
+      prompt: "mode=DELIVER depth=3",
+    },
+  };
+  await ctx.emit("tools/pre-execute", forkExec, async () => ({
+    kind: "allow",
+  }));
+  assert.equal(forkExec.arguments.provider, undefined);
+  assert.equal(forkExec.arguments.model, undefined);
+  assert.equal(forkExec.arguments.reasoning_effort, undefined);
+
+  // And onAgentRequest routes the seeded forked child at depth=3 to the parent's
+  // active healthy provider (open-design).
+  const forkedChild = {
+    id: "forked-child-3",
+    depth: 3,
+    parentId: "fork-parent-2",
+    session: {
+      header: {
+        id: "forked-child-3",
+        parentSession: "fork-parent-2",
+        delegationDepth: 3,
+        isSeeded: true,
+      },
+      messages: [{ role: "user", content: "mode=DELIVER depth=3" }],
+    },
+  };
+  const forkedRoute = await requestRoute(ctx, forkedChild);
+  assert.equal(forkedRoute.provider, "open-design");
+  assert.equal(forkedRoute.model, "deepseek-v4.1-flash");
+  assert.equal(forkedRoute.reasoningEffort, "max");
+
+  // 3. When depth=1 inherits a rootBrainRoute without reasoningEffort (e.g. agy),
+  // any stale reasoningEffort="max" in seedConfig is stripped in agent/request.
+  const resumedDepth1 = createWorkerAgent("resumed-d1", 1);
+  const d1Resolved = await ctx.emit(
+    "agent/request",
+    { agent: resumedDepth1, turn: 2, step: 1 },
+    async () => ({
+      provider: "opencode-go",
+      model: "deepseek-v4.1-flash",
+      reasoningEffort: "max",
+    })
+  );
+  assert.equal(d1Resolved.provider, "agy");
+  assert.equal(d1Resolved.model, "gemini-4-argon-high");
+  assert.equal(d1Resolved.reasoningEffort, undefined);
+
+  // 4. Multi-chat isolation: when Chat A (gemini-4-argon-high) and Chat B
+  // (claude-opus-5-5-high) both run at depth=0 in the same process, Chat A's
+  // depth=1 child stays on Chat A's model and is never hijacked by Chat B.
+  const chatA = {
+    id: "chat-a-root",
+    depth: 0,
+    options: { provider: "agy", model: "gemini-4-argon-high" },
+    session: { header: { id: "chat-a-root", delegationDepth: 0 } },
+  };
+  const chatB = {
+    id: "chat-b-root",
+    depth: 0,
+    options: { provider: "agy", model: "claude-opus-5-5-high" },
+    session: { header: { id: "chat-b-root", delegationDepth: 0 } },
+  };
+  await ctx.emit(
+    "agent/request",
+    { agent: chatA, turn: 1, step: 1 },
+    async () => ({ provider: "agy", model: "gemini-4-argon-high" })
+  );
+  await ctx.emit(
+    "agent/request",
+    { agent: chatB, turn: 1, step: 1 },
+    async () => ({ provider: "agy", model: "claude-opus-5-5-high" })
+  );
+  const chatAChildD1 = {
+    id: "chat-a-child-1",
+    depth: 1,
+    parentId: "chat-a-root",
+    session: {
+      header: {
+        id: "chat-a-child-1",
+        parentSession: "chat-a-root",
+        delegationDepth: 1,
+      },
+      messages: [{ role: "user", content: "mode=DELIVER depth=1" }],
+    },
+  };
+  const chatAChildResolved = await ctx.emit(
+    "agent/request",
+    { agent: chatAChildD1, turn: 1, step: 2 },
+    async () => ({
+      provider: "agy",
+      model: "gemini-4-argon-high",
+      reasoningEffort: "high",
+    })
+  );
+  assert.equal(chatAChildResolved.provider, "agy");
+  assert.equal(chatAChildResolved.model, "gemini-4-argon-high");
+  assert.equal(chatAChildResolved.reasoningEffort, undefined);
+});
+
+
 
