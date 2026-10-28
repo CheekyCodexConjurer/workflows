@@ -4,6 +4,9 @@ import {
   name,
   CLOSED_SET_REASONS,
   WORKFLOWS_MODES,
+  DEFAULT_WORKER_PROVIDERS,
+  shouldUseWorkerPool,
+  selectWorkerRoute,
   isRuleFilePath,
   parseTopologyReceipts,
   detectWorkflowsContext,
@@ -26,6 +29,9 @@ function createMockCtx(overrides = {}) {
   return {
     listeners,
     services,
+    ...(overrides.sessionProjections
+      ? { sessionProjections: overrides.sessionProjections }
+      : {}),
     on(eventName, handler) {
       if (!listeners.has(eventName)) {
         listeners.set(eventName, []);
@@ -59,10 +65,10 @@ test("1. Eligibility detection: parses $workflows headers, delegation headers, c
     "escrita_compartilhada",
     "sequenciada",
     "capacidade",
-    "budget=0",
     "limite_profundidade",
     "instrucao_usuario",
   ]);
+  assert.equal(CLOSED_SET_REASONS.includes("budget=0"), false);
   assert.deepEqual(WORKFLOWS_MODES, [
     "PLANNING",
     "DELIVER",
@@ -86,37 +92,44 @@ test("1. Eligibility detection: parses $workflows headers, delegation headers, c
   assert.equal(rootCtx.role, "principal");
 
   const depth1Ctx = detectWorkflowsContext(
-    "mode=DELIVER depth=1 budget=3 extra_budget=3\nRole: Stage Coordinator for multiple independent fronts (frentes=core,tests)"
+    "mode=DELIVER depth=1\nRole: Stage Coordinator for multiple independent fronts (frentes=core,tests)"
   );
   assert.equal(depth1Ctx.mode, "DELIVER");
   assert.equal(depth1Ctx.depth, 1);
-  assert.equal(depth1Ctx.budget, 3);
-  assert.equal(depth1Ctx.extraBudget, 3);
+  assert.equal(depth1Ctx.hasDelegationHeader, true);
   assert.equal(depth1Ctx.isWorkflows, true);
   assert.equal(depth1Ctx.isMultiFront, true);
   assert.equal(depth1Ctx.isCoordinator, true);
   assert.equal(depth1Ctx.role, "coordinator");
 
   const depth2ExecCtx = detectWorkflowsContext(
-    "mode=DELIVER depth=2 budget=1 extra_budget=1\nRole: Executor for Front plugin_core_and_tests"
+    "mode=DELIVER depth=2\nRole: Executor for Front plugin_core_and_tests"
   );
   assert.equal(depth2ExecCtx.mode, "DELIVER");
   assert.equal(depth2ExecCtx.depth, 2);
-  assert.equal(depth2ExecCtx.budget, 1);
-  assert.equal(depth2ExecCtx.extraBudget, 1);
+  assert.equal(depth2ExecCtx.hasDelegationHeader, true);
   assert.equal(depth2ExecCtx.isMultiFront, false);
   assert.equal(depth2ExecCtx.isCoordinator, false);
   assert.equal(depth2ExecCtx.role, "executor");
 
   const depth4Ctx = detectWorkflowsContext(
-    "mode=DEBUG depth=4 budget=0 extra_budget=0\nRole: Terminal Executor"
+    "mode=DEBUG depth=4\nRole: Terminal Executor"
   );
   assert.equal(depth4Ctx.mode, "DEBUG");
   assert.equal(depth4Ctx.depth, 4);
-  assert.equal(depth4Ctx.budget, 0);
-  assert.equal(depth4Ctx.extraBudget, 0);
+  assert.equal(depth4Ctx.hasDelegationHeader, true);
   assert.equal(depth4Ctx.isCoordinator, false);
   assert.equal(depth4Ctx.role, "terminal_executor");
+
+  // Legacy headers that still carry budget fields keep matching; no budget state is kept.
+  const legacyBudgetCtx = detectWorkflowsContext(
+    "mode=DELIVER depth=1 budget=3 extra_budget=2\nRole: Executor for Front legacy_budget"
+  );
+  assert.equal(legacyBudgetCtx.depth, 1);
+  assert.equal(legacyBudgetCtx.hasDelegationHeader, true);
+  assert.equal(legacyBudgetCtx.role, "executor");
+  assert.equal("budget" in legacyBudgetCtx, false);
+  assert.equal("extraBudget" in legacyBudgetCtx, false);
 });
 
 test("2. Actual runtime delegation tracking: subagent/start, subagent/end, active children, peakConcurrency, and maxObservedSubtreeDepth up to depth=4", async () => {
@@ -216,7 +229,7 @@ test("3. Coordinator vs terminal executor distinction: depth=0..3 multi-front co
         {
           role: "user",
           content:
-            "mode=DELIVER depth=4 budget=0 extra_budget=0\nRole: Terminal Executor",
+            "mode=DELIVER depth=4\nRole: Terminal Executor",
         },
       ],
     },
@@ -246,7 +259,7 @@ test("3. Coordinator vs terminal executor distinction: depth=0..3 multi-front co
         {
           role: "user",
           content:
-            "mode=DELIVER depth=2 budget=1 extra_budget=1\nRole: Executor for Front plugin_core_and_tests",
+            "mode=DELIVER depth=2\nRole: Executor for Front plugin_core_and_tests",
         },
       ],
     },
@@ -276,7 +289,7 @@ test("3. Coordinator vs terminal executor distinction: depth=0..3 multi-front co
         {
           role: "user",
           content:
-            "mode=DELIVER depth=1 budget=4 extra_budget=4\nRole: Mission Coordinator for multiple independent fronts:\n- Front 1: rules\n- Front 2: plugin",
+            "mode=DELIVER depth=1\nRole: Mission Coordinator for multiple independent fronts:\n- Front 1: rules\n- Front 2: plugin",
         },
       ],
     },
@@ -313,7 +326,7 @@ test("4. Fabricated despachados detection: catches receipt claiming despachados 
         {
           role: "user",
           content:
-            "mode=DELIVER depth=1 budget=3 extra_budget=3\nRole: Coordinator for Front A and Front B",
+            "mode=DELIVER depth=1\nRole: Coordinator for Front A and Front B",
         },
       ],
     },
@@ -400,7 +413,7 @@ test("6. Bounded retry limit without infinite loop: stops steering after maxCorr
         {
           role: "user",
           content:
-            "mode=DELIVER depth=1 budget=4 extra_budget=4\nRole: Coordinator for multiple independent fronts (Front 1 and Front 2).",
+            "mode=DELIVER depth=1\nRole: Coordinator for multiple independent fronts (Front 1 and Front 2).",
         },
       ],
     },
@@ -503,7 +516,7 @@ test("7. Non-blocking when children are still running: does not steer or record 
         {
           role: "user",
           content:
-            "mode=DELIVER depth=1 budget=2 extra_budget=2\nRole: Coordinator for Front 1 and Front 2",
+            "mode=DELIVER depth=1\nRole: Coordinator for Front 1 and Front 2",
         },
       ],
     },
@@ -568,7 +581,7 @@ test("8. PLANNING and RESEARCH mode permission enforcement: blocks subagent in P
       messages: [
         {
           role: "user",
-          content: "mode=RESEARCH depth=1 budget=2 extra_budget=2\nResearch Y",
+          content: "mode=RESEARCH depth=1\nResearch Y",
         },
       ],
     },
@@ -628,7 +641,7 @@ test("9. depth=4 cutoff: denies subagent and subagent_fork with DEPTH_LIMIT_REAC
         {
           role: "user",
           content:
-            "mode=DELIVER depth=4 budget=1 extra_budget=1\nTerminal task",
+            "mode=DELIVER depth=4\nTerminal task",
         },
       ],
     },
@@ -691,7 +704,7 @@ test("10. Sequential execution & >3 pre-delegation product reads detection (exem
       messages: [
         {
           role: "user",
-          content: "mode=DELIVER depth=1 budget=3 extra_budget=3\nImplement feature",
+          content: "mode=DELIVER depth=1\nImplement feature",
         },
       ],
     },
@@ -754,7 +767,7 @@ test("10. Sequential execution & >3 pre-delegation product reads detection (exem
       messages: [
         {
           role: "user",
-          content: "mode=DELIVER depth=1 budget=2 extra_budget=2\nUpdate modules",
+          content: "mode=DELIVER depth=1\nUpdate modules",
         },
       ],
     },
@@ -874,7 +887,7 @@ test("11. Workflow parallelism enforcement: blocks sequential await agent() in w
     session: {
       header: { delegationDepth: 1 },
       messages: [
-        { role: "user", content: "mode=DELIVER depth=1 budget=4 extra_budget=2" },
+        { role: "user", content: "mode=DELIVER depth=1" },
       ],
     },
   };
@@ -927,7 +940,7 @@ test("11. Workflow parallelism enforcement: blocks sequential await agent() in w
     session: {
       header: { delegationDepth: 4 },
       messages: [
-        { role: "user", content: "mode=DELIVER depth=4 budget=1 extra_budget=0" },
+        { role: "user", content: "mode=DELIVER depth=4" },
       ],
     },
   };
@@ -960,7 +973,7 @@ test("12. Subagent fork & 1-based step lifecycle: clears preDelegationReadCapExc
       messages: [
         {
           role: "user",
-          content: "mode=DELIVER depth=1 budget=2 extra_budget=2\nReview front",
+          content: "mode=DELIVER depth=1\nReview front",
         },
       ],
     },
@@ -999,12 +1012,12 @@ test("12. Subagent fork & 1-based step lifecycle: clears preDelegationReadCapExc
   await ctx.emit("tools/pre-execute", {
     agent: parentAgent,
     name: "subagent_fork",
-    arguments: { description: "Audit 1", prompt: "mode=DELIVER depth=2 budget=1 extra_budget=0" },
+    arguments: { description: "Audit 1", prompt: "mode=DELIVER depth=2" },
   });
   await ctx.emit("tools/pre-execute", {
     agent: parentAgent,
     name: "subagent_fork",
-    arguments: { description: "Audit 2", prompt: "mode=DELIVER depth=2 budget=1 extra_budget=0" },
+    arguments: { description: "Audit 2", prompt: "mode=DELIVER depth=2" },
   });
 
   // Simulate bare DSH subagent/start event { runId, provider, id, local } without parentId
@@ -1111,7 +1124,7 @@ test("14. Forked child briefs decide the role: inherited multi-front history and
     {
       role: "user",
       content:
-        "mode=DELIVER depth=2 budget=1 extra_budget=0\nYOUR FRONT: review_parser\nRead-only verification of the frozen diff.",
+        "mode=DELIVER depth=2\nYOUR FRONT: review_parser\nRead-only verification of the frozen diff.",
     },
   ]);
   assert.equal(inherited.depth, 2);
@@ -1125,7 +1138,7 @@ test("14. Forked child briefs decide the role: inherited multi-front history and
   assert.equal(receiptOnly.isCoordinator, false);
 
   const genuineMultiFront = detectWorkflowsContext(
-    "mode=DELIVER depth=1 budget=3 extra_budget=2\nCoordinate duas frentes independentes."
+    "mode=DELIVER depth=1\nCoordinate duas frentes independentes."
   );
   assert.equal(genuineMultiFront.isMultiFront, true);
   assert.equal(genuineMultiFront.isCoordinator, true);
@@ -1144,7 +1157,7 @@ test("14. Forked child briefs decide the role: inherited multi-front history and
         {
           role: "user",
           content:
-            "mode=DELIVER depth=1 budget=3 extra_budget=2\nRole: Mission Coordinator for multiple independent fronts",
+            "mode=DELIVER depth=1\nRole: Mission Coordinator for multiple independent fronts",
         },
       ],
     },
@@ -1159,7 +1172,7 @@ test("14. Forked child briefs decide the role: inherited multi-front history and
     name: "subagent_fork",
     arguments: {
       description: "audit",
-      prompt: "mode=DELIVER depth=2 budget=1 extra_budget=0",
+      prompt: "mode=DELIVER depth=2",
     },
   });
   await forkCtx.emit("agent/turn-stopping", {
@@ -1168,3 +1181,1145 @@ test("14. Forked child briefs decide the role: inherited multi-front history and
   });
   assert.equal(forkSteers.length, 0);
 });
+
+const WORKER_ROUTES = [
+  {
+    provider: "opencode-go",
+    model: "deepseek-v4.1-flash",
+    reasoningEffort: "max",
+  },
+  {
+    provider: "command-code",
+    model: "deepseek/deepseek-v4.1-flash-fast",
+    reasoningEffort: "max",
+  },
+  {
+    provider: "open-design",
+    model: "deepseek-v4.1-flash",
+    reasoningEffort: "max",
+  },
+];
+
+function createRouteState() {
+  const state = {
+    config: {
+      workerProviders: DEFAULT_WORKER_PROVIDERS,
+      providerCooldownMs: 600_000,
+    },
+    providerHealth: new Map(),
+    rotations: [],
+  };
+  for (const route of DEFAULT_WORKER_PROVIDERS) {
+    state.providerHealth.set(route.provider, {
+      ...route,
+      status: "available",
+      cooldownUntil: 0,
+      failures: 0,
+      lastError: null,
+    });
+  }
+  return state;
+}
+
+function createWorkerAgent(id, depth, overrides = {}) {
+  return {
+    id,
+    depth,
+    session: {
+      header: { id, delegationDepth: depth },
+      messages: [
+        {
+          role: "user",
+          content: `mode=DELIVER depth=${depth}\nRole: Executor for Front ${id}`,
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+async function requestRoute(ctx, agent) {
+  return ctx.emit(
+    "agent/request",
+    { agent, turn: 1, step: 1 },
+    async () => ({ provider: "deepseek", model: "deepseek-v4.1" })
+  );
+}
+
+async function failProvider(ctx, agent, provider, failure = {}) {
+  return ctx.emit("agent/request-error", {
+    agent,
+    turn: 1,
+    step: 1,
+    provider,
+    failure: { message: "quota exceeded", code: "QUOTA_EXCEEDED", ...failure },
+    signal: new AbortController().signal,
+  });
+}
+
+/**
+ * Double of the real `AgentRegistry` (a Cordis Service): `list()`/`get()` and a
+ * `store` Map, no `.values()`, and an internal field that throws when probed as
+ * if it were an agent.
+ */
+class AgentRegistry {
+  constructor() {
+    this.store = new Map();
+    this.factory = undefined;
+    this.initiators = {};
+  }
+
+  get ctx() {
+    throw new Error("Cordis context probed as an agent");
+  }
+
+  register(agent) {
+    this.store.set(agent.id, agent);
+    return agent;
+  }
+
+  get(id) {
+    return this.store.get(id);
+  }
+
+  list() {
+    return [...this.store.values()];
+  }
+}
+
+test("15. Brain vs Worker routing decision (depth only) and the frozen sequential Flash provider pool", () => {
+  assert.deepEqual(DEFAULT_WORKER_PROVIDERS, WORKER_ROUTES);
+  assert.equal(Object.isFrozen(DEFAULT_WORKER_PROVIDERS), true);
+
+  // depth=0 and depth=1 are always Brains, whatever the role cues say
+  for (const depth of [0, 1, -1, "1"]) {
+    assert.equal(shouldUseWorkerPool(depth), false);
+    assert.equal(shouldUseWorkerPool(depth, true, true), false);
+    assert.equal(shouldUseWorkerPool(depth, false, false), false);
+  }
+
+  // depth=2..4 are always Workers, even while coordinating sub-fronts
+  for (const depth of [2, 3, 4, "2"]) {
+    assert.equal(shouldUseWorkerPool(depth), true);
+    assert.equal(shouldUseWorkerPool(depth, true, true), true);
+    assert.equal(shouldUseWorkerPool(depth, false, false), true);
+  }
+
+  const state = createRouteState();
+  assert.deepEqual(selectWorkerRoute(state), WORKER_ROUTES[0]);
+
+  state.providerHealth.get("opencode-go").status = "cooldown";
+  state.providerHealth.get("opencode-go").cooldownUntil = Date.now() + 60_000;
+  assert.deepEqual(selectWorkerRoute(state), WORKER_ROUTES[1]);
+  assert.deepEqual(
+    selectWorkerRoute(state, { excludeProviders: new Set(["command-code"]) }),
+    WORKER_ROUTES[2]
+  );
+  assert.equal(
+    selectWorkerRoute(state, {
+      excludeProviders: new Set(DEFAULT_WORKER_PROVIDERS.map((r) => r.provider)),
+    }),
+    null
+  );
+});
+
+test("16. agent/request routes Brain vs Worker by depth: depth=0 captures the brain route, depth=1 (coordinator, executor, reviewer) inherits it, depth>=2 workers run on Flash", async () => {
+  const agentsMap = new Map();
+  const ctx = createMockCtx({ agents: agentsMap });
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  // depth=0 Brain: keeps its own route and records it for depth=1 coordinators
+  const brainAgent = {
+    id: "brain-0",
+    depth: 0,
+    options: { provider: "deepseek", model: "deepseek-v4.1" },
+    session: { messages: [{ role: "user", content: "$workflows mode=DELIVER" }] },
+  };
+  agentsMap.set(brainAgent.id, brainAgent);
+  const brainResolved = await ctx.emit(
+    "agent/request",
+    { agent: brainAgent, turn: 1, step: 1 },
+    async () => ({
+      provider: "deepseek",
+      model: "deepseek-v4.1",
+      temperature: 0.2,
+    })
+  );
+  assert.equal(brainResolved.provider, "deepseek");
+  assert.equal(brainResolved.model, "deepseek-v4.1");
+  assert.equal(brainResolved.temperature, 0.2);
+  assert.deepEqual(state.rootBrainRoute, {
+    provider: "deepseek",
+    model: "deepseek-v4.1",
+  });
+
+  // depth=1 mission coordinator: Brain, inherits the depth=0 route
+  const coordinator = {
+    id: "coord-1",
+    depth: 1,
+    session: {
+      header: { delegationDepth: 1 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=1\nRole: Mission Coordinator for multiple independent fronts:\n- Front 1: parser\n- Front 2: validator",
+        },
+      ],
+    },
+  };
+  const coordinatorResolved = await requestRoute(ctx, coordinator);
+  assert.equal(coordinatorResolved.provider, "deepseek");
+  assert.equal(coordinatorResolved.model, "deepseek-v4.1");
+
+  // Without a captured brain route the coordinator keeps its own config
+  const freshCtx = createMockCtx();
+  apply(freshCtx);
+  const freshCoordinator = {
+    id: "coord-1-fresh",
+    depth: 1,
+    session: {
+      header: { delegationDepth: 1 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=1\nRole: Mission Coordinator for two independent fronts",
+        },
+      ],
+    },
+  };
+  const freshResolved = await freshCtx.emit(
+    "agent/request",
+    { agent: freshCoordinator },
+    async () => ({ provider: "acme", model: "acme-1" })
+  );
+  assert.equal(freshResolved.provider, "acme");
+  assert.equal(freshResolved.model, "acme-1");
+
+  // depth=1 direct executor: also a Brain, inherits the depth=0 route
+  const executor = createWorkerAgent("exec-1", 1);
+  const executorResolved = await requestRoute(ctx, executor);
+  assert.equal(executorResolved.provider, "deepseek");
+  assert.equal(executorResolved.model, "deepseek-v4.1");
+  assert.equal(shouldUseWorkerPool(1), false);
+
+  // depth=1 direct reviewer: also a Brain
+  const reviewer = {
+    id: "reviewer-1",
+    depth: 1,
+    session: {
+      header: { delegationDepth: 1 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=1\nRole: Independent Reviewer\nread-only reviewer of the frozen diff",
+        },
+      ],
+    },
+  };
+  const reviewerResolved = await requestRoute(ctx, reviewer);
+  assert.equal(reviewerResolved.provider, "deepseek");
+  assert.equal(reviewerResolved.model, "deepseek-v4.1");
+
+  // depth=2 front coordinator with multi-front cues: Worker -> opencode-go / Flash / max
+  const frontCoordinator = {
+    id: "front-coord-2",
+    depth: 2,
+    session: {
+      header: { delegationDepth: 2 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=2\nRole: Front Coordinator for multiple independent fronts:\n- Front 1: parser\n- Front 2: validator",
+        },
+      ],
+    },
+  };
+  const frontResolved = await requestRoute(ctx, frontCoordinator);
+  assert.equal(frontResolved.provider, "opencode-go");
+  assert.equal(frontResolved.model, "deepseek-v4.1-flash");
+  assert.equal(frontResolved.reasoningEffort, "max");
+  assert.equal(state.agents.get("front-coord-2").currentProvider, "opencode-go");
+  assert.equal(state.agents.get("front-coord-2").isMultiFront, true);
+  assert.equal(state.agents.get("front-coord-2").isCoordinator, true);
+
+  // depth=3 sub-coordinator: still a Worker
+  const subCoordinator = {
+    id: "sub-coord-3",
+    depth: 3,
+    session: {
+      header: { delegationDepth: 3 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=3\nRole: Sub-coordinator for duas frentes independentes",
+        },
+      ],
+    },
+  };
+  const subResolved = await requestRoute(ctx, subCoordinator);
+  assert.equal(subResolved.provider, "opencode-go");
+  assert.equal(subResolved.model, "deepseek-v4.1-flash");
+
+  // depth=4 terminal executor: Worker
+  const terminal = createWorkerAgent("term-4", 4);
+  const terminalResolved = await requestRoute(ctx, terminal);
+  assert.equal(terminalResolved.provider, "opencode-go");
+  assert.equal(terminalResolved.model, "deepseek-v4.1-flash");
+});
+
+test("17. Sequential provider rotation on request errors: opencode-go -> command-code -> open-design with { kind: 'retry' }, then total exhaustion stops workers and steers depth=0", async () => {
+  const registry = new AgentRegistry();
+  const cancelCalls = [];
+  const interruptByParentCalls = [];
+  const ctx = createMockCtx({
+    agents: registry,
+    subagents: {
+      interruptByParent(childSessionId, parentSessionId, mode) {
+        interruptByParentCalls.push([childSessionId, parentSessionId, mode]);
+        return Promise.resolve({ accepted: true });
+      },
+    },
+  });
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+  assert.equal(typeof state.handlers["agent/request"], "function");
+  assert.equal(typeof state.handlers["agent/request-error"], "function");
+
+  const rootSteers = [];
+  const rootAgent = {
+    id: "root-0",
+    depth: 0,
+    session: { messages: [{ role: "user", content: "$workflows mode=DELIVER" }] },
+    steer(payload) {
+      rootSteers.push(payload);
+    },
+  };
+  registry.register(rootAgent);
+  await requestRoute(ctx, rootAgent);
+  assert.equal(state.rootBrainRoute.provider, "deepseek");
+
+  const interrupted = [];
+  const worker = createWorkerAgent("exec-2", 2, {
+    parentId: rootAgent.id,
+    interrupt() {
+      interrupted.push("exec-2");
+    },
+    cancel(cause, options) {
+      cancelCalls.push([cause, options]);
+    },
+  });
+  registry.register(worker);
+
+  assert.equal((await requestRoute(ctx, worker)).provider, "opencode-go");
+
+  // An aborted turn never rotates: the failure is delegated downstream
+  const abortedController = new AbortController();
+  abortedController.abort();
+  let delegatedDownstream = false;
+  const abortedOutcome = await ctx.emit(
+    "agent/request-error",
+    {
+      agent: worker,
+      turn: 1,
+      step: 1,
+      provider: "opencode-go",
+      failure: { message: "cancelled", code: "ABORTED" },
+      signal: abortedController.signal,
+    },
+    async () => {
+      delegatedDownstream = true;
+      return { kind: "fail" };
+    }
+  );
+  assert.deepEqual(abortedOutcome, { kind: "fail" });
+  assert.equal(delegatedDownstream, true);
+  assert.equal(state.rotations.length, 0);
+  assert.equal(state.providerHealth.get("opencode-go").failures, 0);
+
+  // Failure 1: opencode-go -> command-code
+  const retryOne = await failProvider(ctx, worker, "opencode-go");
+  assert.deepEqual(retryOne, { kind: "retry" });
+  assert.equal(state.agents.get("exec-2").currentProvider, "command-code");
+  assert.equal(
+    state.agents.get("exec-2").currentModel,
+    "deepseek/deepseek-v4.1-flash-fast"
+  );
+  assert.equal(state.rotations.length, 1);
+  assert.equal(state.rotations[0].fromProvider, "opencode-go");
+  assert.equal(state.rotations[0].toProvider, "command-code");
+  assert.equal(
+    state.rotations[0].model,
+    "deepseek/deepseek-v4.1-flash-fast"
+  );
+  assert.equal(state.rotations[0].reasoningEffort, "max");
+  assert.equal(state.rotations[0].code, "QUOTA_EXCEEDED");
+  assert.equal(state.rotations[0].depth, 2);
+  assert.equal(state.providerHealth.get("opencode-go").status, "cooldown");
+  assert.equal(state.providerHealth.get("opencode-go").failures, 1);
+  assert.match(
+    state.providerHealth.get("opencode-go").lastError,
+    /quota exceeded/
+  );
+  assert.equal((await requestRoute(ctx, worker)).provider, "command-code");
+  assert.equal(interrupted.length, 0);
+
+  // subagent/start records the LLM route, never the spawn mechanism "local"
+  const localStart = await ctx.emit("subagent/start", {
+    runId: "run-local-1",
+    parentId: "exec-2",
+    childId: "exec-3-local",
+    depth: 3,
+    provider: "local",
+  });
+  assert.equal(localStart.provider, "command-code");
+  assert.equal(localStart.model, "deepseek/deepseek-v4.1-flash-fast");
+  await ctx.emit("subagent/end", {
+    childId: "exec-3-local",
+    stopReason: "completed",
+  });
+
+  // Failure 2: command-code -> open-design
+  const retryTwo = await failProvider(ctx, worker, "command-code");
+  assert.deepEqual(retryTwo, { kind: "retry" });
+  assert.equal(state.agents.get("exec-2").currentProvider, "open-design");
+  assert.equal(state.rotations.length, 2);
+  assert.equal(state.rotations[1].fromProvider, "command-code");
+  assert.equal(state.rotations[1].toProvider, "open-design");
+  assert.equal((await requestRoute(ctx, worker)).provider, "open-design");
+
+  // Failure 3: all three are gone -> stop every worker, steer depth=0, no retry
+  const exhausted = await failProvider(ctx, worker, "open-design");
+  assert.equal(exhausted, undefined);
+  assert.equal(state.allWorkersExhausted, true);
+  assert.match(state.exhaustedReason, /out of quota or unavailable/);
+  assert.equal(state.rotations.length, 2);
+  assert.equal(interrupted.length, 1);
+  assert.deepEqual(cancelCalls, [
+    [{ kind: "parent" }, { keepInbox: false }],
+  ]);
+  assert.deepEqual(interruptByParentCalls, [
+    ["exec-2", "root-0", "continuable"],
+  ]);
+  assert.equal(rootSteers.length, 1);
+  assert.equal(
+    rootSteers[0].source.code,
+    "ALL_WORKER_PROVIDERS_EXHAUSTED"
+  );
+  assert.match(
+    rootSteers[0].content[0].text,
+    /ALL_WORKER_PROVIDERS_EXHAUSTED: All worker providers/
+  );
+  assert.match(rootSteers[0].content[0].text, /stop delegation/);
+  assert.equal(state.steers.at(-1).code, "ALL_WORKER_PROVIDERS_EXHAUSTED");
+
+  // A later worker failure cannot steer the root twice
+  await failProvider(ctx, worker, "open-design");
+  assert.equal(rootSteers.length, 1);
+
+  // agent/request for a worker now throws ALL_WORKER_PROVIDERS_EXHAUSTED
+  await assert.rejects(
+    () => requestRoute(ctx, worker),
+    (error) => error?.code === "ALL_WORKER_PROVIDERS_EXHAUSTED"
+  );
+});
+
+test("18. Cooldown recovery: an expired provider cooldown becomes available again and is selected first", async () => {
+  const state = createRouteState();
+  state.providerHealth.get("opencode-go").status = "cooldown";
+  state.providerHealth.get("opencode-go").cooldownUntil = 1_000;
+  state.providerHealth.get("opencode-go").failures = 1;
+
+  assert.equal(selectWorkerRoute(state, { now: 500 }).provider, "command-code");
+  assert.equal(
+    selectWorkerRoute(state, { now: 1_000 }).provider,
+    "opencode-go"
+  );
+  assert.equal(state.providerHealth.get("opencode-go").status, "available");
+  assert.equal(state.providerHealth.get("opencode-go").cooldownUntil, 0);
+
+  // Integration: with providerCooldownMs=0 the pool recovers and delegation resumes
+  const ctx = createMockCtx();
+  apply(ctx, { providerCooldownMs: 0 });
+  const liveState = getEnforcementState(ctx);
+  assert.equal(liveState.config.providerCooldownMs, 0);
+
+  const worker = createWorkerAgent("exec-2", 2);
+  await requestRoute(ctx, worker);
+  for (const provider of ["opencode-go", "command-code", "open-design"]) {
+    await failProvider(ctx, worker, provider);
+  }
+  assert.equal(liveState.allWorkersExhausted, true);
+
+  const spawner = createWorkerAgent("exec-1", 1);
+  const decision = await ctx.emit(
+    "tools/pre-execute",
+    {
+      agent: spawner,
+      name: "subagent_fork",
+      arguments: { description: "recovered child", prompt: "mode=DELIVER depth=2" },
+    },
+    async () => ({ kind: "allow" })
+  );
+  assert.equal(decision.kind, "allow");
+  assert.equal(liveState.allWorkersExhausted, false);
+  assert.equal(liveState.exhaustedReason, null);
+  assert.equal(
+    liveState.providerHealth.get("opencode-go").status,
+    "available"
+  );
+});
+
+test("19. tools/pre-execute routing and total-exhaustion block: worker children get the Flash route, depth=1 coordinators inherit the brain route, and new subagent calls are denied with ALL_WORKER_PROVIDERS_EXHAUSTED", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const brain = {
+    id: "brain-0",
+    depth: 0,
+    session: { messages: [{ role: "user", content: "$workflows mode=DELIVER" }] },
+  };
+  const workerExec = {
+    agent: brain,
+    name: "subagent",
+    arguments: { description: "front", prompt: "mode=DELIVER depth=1" },
+  };
+  const workerDecision = await ctx.emit("tools/pre-execute", workerExec, async () => ({
+    kind: "allow",
+  }));
+  assert.equal(workerDecision.kind, "allow");
+  // depth=1 is a Brain: with no recorded depth=0 route nothing is overridden
+  assert.equal(workerExec.arguments.provider, undefined);
+  assert.equal(workerExec.arguments.model, undefined);
+
+  // Frozen argument objects cannot be mutated, so the exec container is replaced
+  const depth1Spawner = createWorkerAgent("spawner-1", 1);
+  const frozenArgs = Object.freeze({
+    description: "frozen front",
+    prompt: "mode=DELIVER depth=2",
+  });
+  const frozenExec = { agent: depth1Spawner, name: "subagent", arguments: frozenArgs };
+  await ctx.emit("tools/pre-execute", frozenExec, async () => ({ kind: "allow" }));
+  assert.equal(frozenArgs.provider, undefined);
+  assert.equal(frozenExec.arguments.provider, "opencode-go");
+  assert.equal(frozenExec.arguments.model, "deepseek-v4.1-flash");
+
+  // depth=1 is a Brain and inherits the recorded depth=0 route
+  state.rootBrainRoute = {
+    provider: "deepseek",
+    model: "deepseek-v4.1",
+    reasoningEffort: "high",
+  };
+  const coordinatorExec = {
+    agent: brain,
+    name: "subagent_fork",
+    arguments: {
+      description: "mission",
+      prompt:
+        "mode=DELIVER depth=1\nRole: Mission Coordinator for multiple independent fronts",
+    },
+  };
+  await ctx.emit("tools/pre-execute", coordinatorExec, async () => ({
+    kind: "allow",
+  }));
+  assert.equal(coordinatorExec.arguments.provider, "deepseek");
+  assert.equal(coordinatorExec.arguments.model, "deepseek-v4.1");
+  assert.equal(coordinatorExec.arguments.reasoning_effort, "high");
+
+  // A depth=1 direct executor is also a Brain and inherits the same route
+  const executorExec = {
+    agent: brain,
+    name: "subagent",
+    arguments: {
+      description: "executor child",
+      prompt: "mode=DELIVER depth=1\nRole: Executor for Front alpha",
+    },
+  };
+  await ctx.emit("tools/pre-execute", executorExec, async () => ({ kind: "allow" }));
+  assert.equal(executorExec.arguments.provider, "deepseek");
+  assert.equal(executorExec.arguments.model, "deepseek-v4.1");
+
+  // Both delegation tools route a childDepth>=2 worker to the same active Flash
+  // provider, so parent and child share the provider prefix cache.
+  for (const toolName of ["subagent", "subagent_fork"]) {
+    const nestedExec = {
+      agent: depth1Spawner,
+      name: toolName,
+      arguments: {
+        description: `${toolName} child`,
+        prompt: "mode=DELIVER depth=2\nRole: Executor for Front cache_child",
+      },
+    };
+    const nestedDecision = await ctx.emit(
+      "tools/pre-execute",
+      nestedExec,
+      async () => ({ kind: "allow" })
+    );
+    assert.equal(nestedDecision.kind, "allow");
+    assert.equal(nestedExec.arguments.provider, "opencode-go");
+    assert.equal(nestedExec.arguments.model, "deepseek-v4.1-flash");
+    assert.equal(nestedExec.arguments.reasoning_effort, "max");
+  }
+
+  // subagent_fork keeps the parent's active provider (prefix-cache reuse);
+  // plain subagent still uses sequential selection
+  const forkParent = createWorkerAgent("fork-parent-2", 2);
+  await requestRoute(ctx, forkParent);
+  state.agents.get("fork-parent-2").currentProvider = "open-design";
+  const forkAffinityExec = {
+    agent: forkParent,
+    name: "subagent_fork",
+    arguments: { description: "fork child", prompt: "mode=DELIVER depth=3" },
+  };
+  await ctx.emit("tools/pre-execute", forkAffinityExec, async () => ({
+    kind: "allow",
+  }));
+  assert.equal(forkAffinityExec.arguments.provider, "open-design");
+  assert.equal(forkAffinityExec.arguments.model, "deepseek-v4.1-flash");
+  const plainChildExec = {
+    agent: forkParent,
+    name: "subagent",
+    arguments: { description: "plain child", prompt: "mode=DELIVER depth=3" },
+  };
+  await ctx.emit("tools/pre-execute", plainChildExec, async () => ({
+    kind: "allow",
+  }));
+  assert.equal(plainChildExec.arguments.provider, "opencode-go");
+
+  // Non-delegation tools are never blocked by the exhausted pool
+  state.allWorkersExhausted = true;
+  for (const health of state.providerHealth.values()) {
+    health.status = "cooldown";
+    health.cooldownUntil = Date.now() + 600_000;
+  }
+  const allowRead = await ctx.emit(
+    "tools/pre-execute",
+    { agent: brain, name: "read", arguments: { file_path: "src/a.js" } },
+    async () => ({ kind: "allow" })
+  );
+  assert.equal(allowRead.kind, "allow");
+
+  const blocked = await ctx.emit("tools/pre-execute", {
+    agent: brain,
+    name: "subagent",
+    arguments: { description: "after exhaustion", prompt: "mode=DELIVER depth=1" },
+  });
+  assert.equal(blocked.kind, "deny");
+  assert.equal(blocked.info.name, "WorkerQuotaExhaustedError");
+  assert.equal(blocked.info.code, "ALL_WORKER_PROVIDERS_EXHAUSTED");
+  assert.match(blocked.reason, /Returning control to depth=0/);
+  assert.equal(
+    state.toolBlocks.at(-1).code,
+    "ALL_WORKER_PROVIDERS_EXHAUSTED"
+  );
+
+  const blockedWorkflow = await ctx.emit("tools/pre-execute", {
+    agent: brain,
+    name: "workflow",
+    arguments: {
+      meta: { name: "wf", description: "fronts" },
+      script: "return await parallel([() => agent('a'), () => agent('b')]);",
+    },
+  });
+  assert.equal(blockedWorkflow.info.code, "ALL_WORKER_PROVIDERS_EXHAUSTED");
+});
+
+test("20. Automatic recursive division guidance at depth=0..3, split Brain/Worker routes enforced by the session model-selection allowlist", async () => {
+  const selectionPolicy = [{ provider: "deepseek", model: "deepseek-v4.1" }];
+  const projections = {
+    stateOf(session, key) {
+      if (key !== "subagentModelSelectionPolicy") return undefined;
+      return session?.id === "session-allowlist" ? selectionPolicy : undefined;
+    },
+  };
+  const ctx = createMockCtx({ sessionProjections: projections });
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const guidanceFor = async (agent, step = 0) => {
+    const captured = [];
+    await ctx.emit("agent/pre-step", {
+      agent,
+      step,
+      deferContext: (text) => captured.push(text),
+    });
+    return captured.join("\n");
+  };
+
+  const depth1 = createWorkerAgent("guid-1", 1);
+  const guidance1 = await guidanceFor(depth1);
+  assert.match(guidance1, /MANDATORY RECURSIVE DIVISION/);
+  assert.match(guidance1, /delegate them in parallel to depth=2 \(up to depth=4\)/);
+  assert.match(guidance1, /Emit one topologia receipt per stage/);
+
+  const depth2 = {
+    id: "guid-2",
+    depth: 2,
+    session: {
+      header: { delegationDepth: 2 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=2\nRole: Front Coordinator for two independent fronts:\n- Front 1: parser\n- Front 2: validator",
+        },
+      ],
+    },
+  };
+  const guidance2 = await guidanceFor(depth2);
+  assert.match(guidance2, /to depth=3 \(up to depth=4\)/);
+  assert.equal(state.agents.get("guid-2").isMultiFront, true);
+  assert.equal(state.agents.get("guid-2").isCoordinator, true);
+
+  const depth3 = {
+    id: "guid-3",
+    depth: 3,
+    session: {
+      header: { delegationDepth: 3 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=3\nRole: Sub-coordinator for Front 1 and Front 2",
+        },
+      ],
+    },
+  };
+  const guidance3 = await guidanceFor(depth3);
+  assert.match(guidance3, /to depth=4 \(up to depth=4\)/);
+
+  const depth4 = createWorkerAgent("guid-4", 4);
+  const guidance4 = await guidanceFor(depth4);
+  assert.doesNotMatch(guidance4, /MANDATORY RECURSIVE DIVISION/);
+
+  const planningAgent = {
+    id: "guid-plan-1",
+    depth: 1,
+    session: {
+      header: { delegationDepth: 1 },
+      messages: [
+        { role: "user", content: "mode=PLANNING depth=1\nRole: Executor" },
+      ],
+    },
+  };
+  const planningGuidance = await guidanceFor(planningAgent);
+  assert.doesNotMatch(planningGuidance, /MANDATORY RECURSIVE DIVISION/);
+
+  // failedProvidersInStep is cleared whenever a new step starts
+  const resetAgent = createWorkerAgent("guid-reset-1", 1);
+  await guidanceFor(resetAgent);
+  state.agents.get("guid-reset-1").failedProvidersInStep = new Set([
+    "opencode-go",
+  ]);
+  await guidanceFor(resetAgent, 1);
+  assert.equal(state.agents.get("guid-reset-1").failedProvidersInStep.size, 0);
+
+  // Allowlist session: args stay clean so dsh-tool-subagent lets the child spawn
+  const allowlistBrain = {
+    id: "brain-allowlist",
+    depth: 0,
+    session: {
+      id: "session-allowlist",
+      messages: [{ role: "user", content: "$workflows mode=DELIVER" }],
+    },
+  };
+  // depth=1 spawner in an allowlist session: args stay clean for childDepth=2
+  // so dsh-tool-subagent lets the child spawn
+  const allowlistSpawner = {
+    id: "allowlist-spawner-1",
+    depth: 1,
+    session: {
+      id: "session-allowlist",
+      header: { id: "allowlist-spawner-1", delegationDepth: 1 },
+      messages: [
+        {
+          role: "user",
+          content: "mode=DELIVER depth=1\nRole: Executor for Front alpha",
+        },
+      ],
+    },
+  };
+  const restrictedExec = {
+    agent: allowlistSpawner,
+    name: "subagent",
+    arguments: { description: "restricted", prompt: "mode=DELIVER depth=2" },
+  };
+  const restrictedDecision = await ctx.emit(
+    "tools/pre-execute",
+    restrictedExec,
+    async () => ({ kind: "allow" })
+  );
+  assert.equal(restrictedDecision.kind, "allow");
+  assert.equal(restrictedExec.arguments.provider, undefined);
+  assert.equal(restrictedExec.arguments.model, undefined);
+  assert.equal(restrictedExec.arguments.reasoning_effort, undefined);
+
+  // agent/request still applies the exact worker route on the first call
+  const restrictedChild = {
+    id: "restricted-exec-2",
+    depth: 2,
+    parentId: "brain-allowlist",
+    session: {
+      header: { delegationDepth: 2, parentSession: "brain-allowlist" },
+      messages: [{ role: "user", content: "mode=DELIVER depth=2" }],
+    },
+  };
+  const restrictedRoute = await requestRoute(ctx, restrictedChild);
+  assert.equal(restrictedRoute.provider, "opencode-go");
+  assert.equal(restrictedRoute.model, "deepseek-v4.1-flash");
+  assert.equal(restrictedRoute.reasoningEffort, "max");
+
+  // When the allowlist lists the worker route, args carry it directly
+  selectionPolicy.splice(0, selectionPolicy.length, {
+    provider: "opencode-go",
+    model: "deepseek-v4.1-flash",
+  });
+  const allowedExec = {
+    agent: allowlistSpawner,
+    name: "subagent",
+    arguments: { description: "allowed", prompt: "mode=DELIVER depth=2" },
+  };
+  await ctx.emit("tools/pre-execute", allowedExec, async () => ({
+    kind: "allow",
+  }));
+  assert.equal(allowedExec.arguments.provider, "opencode-go");
+  assert.equal(allowedExec.arguments.model, "deepseek-v4.1-flash");
+});
+
+test("21. depth=2 and depth=3 workers keep coordinator enforcement: >=2 fronts with 0 dispatches steers OMITTED_MANDATORY_DELEGATION, dispatching to depth=3/depth=4 clears it", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  // depth=2 front coordinator (Worker for model routing) is still enforced
+  const steers2 = [];
+  const front2 = {
+    id: "front-2",
+    depth: 2,
+    session: {
+      header: { delegationDepth: 2 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=2\nRole: Front Coordinator for multiple independent fronts:\n- Front 1: parser\n- Front 2: validator",
+        },
+      ],
+    },
+    steer(payload) {
+      steers2.push(payload);
+    },
+  };
+  await ctx.emit("agent/created", { agent: front2 });
+  await ctx.emit("agent/pre-step", { agent: front2, step: 0 });
+  await ctx.emit("agent/turn-stopping", {
+    agent: front2,
+    turn: { text: "Executed both fronts locally." },
+  });
+  assert.equal(steers2.length, 1);
+  assert.equal(steers2[0].source.code, "OMITTED_MANDATORY_DELEGATION");
+  assert.equal(state.agents.get("front-2").isMultiFront, true);
+  assert.equal(state.agents.get("front-2").isCoordinator, true);
+
+  // Dispatching two depth=3 children clears the violation and routes them
+  await ctx.emit("agent/pre-step", { agent: front2, step: 0 });
+  for (const frontName of ["parser", "validator"]) {
+    const forkExec = {
+      agent: front2,
+      name: "subagent_fork",
+      arguments: {
+        description: `child ${frontName}`,
+        prompt: `mode=DELIVER depth=3\nRole: Executor for Front ${frontName}`,
+      },
+    };
+    const decision = await ctx.emit("tools/pre-execute", forkExec, async () => ({
+      kind: "allow",
+    }));
+    assert.equal(decision.kind, "allow");
+    assert.equal(forkExec.arguments.provider, "opencode-go");
+    assert.equal(forkExec.arguments.model, "deepseek-v4.1-flash");
+    await ctx.emit("subagent/start", {
+      parentId: "front-2",
+      childId: `front-3-${frontName}`,
+      depth: 3,
+    });
+  }
+  for (const frontName of ["parser", "validator"]) {
+    await ctx.emit("subagent/end", {
+      childId: `front-3-${frontName}`,
+      stopReason: "completed",
+    });
+  }
+  await ctx.emit("agent/turn-stopping", {
+    agent: front2,
+    turn: {
+      text: "topologia etapa=2 frentes=parser,validator paralelas=2 despachados=2 profundidade=3 nao_divididas=nenhuma",
+    },
+  });
+  assert.equal(steers2.length, 1);
+
+  // depth=3 sub-coordinator with 2 fronts and 0 dispatches is also enforced
+  const steers3 = [];
+  const sub3 = {
+    id: "sub-3",
+    depth: 3,
+    session: {
+      header: { delegationDepth: 3 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=3\nRole: Sub-coordinator for multiple independent fronts:\n- Front 1: alpha\n- Front 2: beta",
+        },
+      ],
+    },
+    steer(payload) {
+      steers3.push(payload);
+    },
+  };
+  await ctx.emit("agent/created", { agent: sub3 });
+  await ctx.emit("agent/pre-step", { agent: sub3, step: 0 });
+  await ctx.emit("agent/turn-stopping", {
+    agent: sub3,
+    turn: { text: "Did alpha and beta myself." },
+  });
+  assert.equal(steers3.length, 1);
+  assert.equal(steers3[0].source.code, "OMITTED_MANDATORY_DELEGATION");
+
+  // Its children go to depth=4 and it becomes compliant
+  await ctx.emit("agent/pre-step", { agent: sub3, step: 0 });
+  for (const frontName of ["alpha", "beta"]) {
+    const forkExec = {
+      agent: sub3,
+      name: "subagent",
+      arguments: {
+        description: `leaf ${frontName}`,
+        prompt: `mode=DELIVER depth=4\nRole: Terminal Executor`,
+      },
+    };
+    const decision = await ctx.emit("tools/pre-execute", forkExec, async () => ({
+      kind: "allow",
+    }));
+    assert.equal(decision.kind, "allow");
+    assert.equal(forkExec.arguments.provider, "opencode-go");
+    await ctx.emit("subagent/start", {
+      parentId: "sub-3",
+      childId: `leaf-4-${frontName}`,
+      depth: 4,
+    });
+    await ctx.emit("subagent/end", {
+      childId: `leaf-4-${frontName}`,
+      stopReason: "completed",
+    });
+  }
+  await ctx.emit("agent/turn-stopping", {
+    agent: sub3,
+    turn: {
+      text: "topologia etapa=2 frentes=alpha,beta paralelas=2 despachados=2 profundidade=4 nao_divididas=nenhuma",
+    },
+  });
+  assert.equal(steers3.length, 1);
+});
+
+test("22. Real host contracts: AgentRegistry.list(), agent.cancel(), positional interruptByParent(), fabricated profundidade detection, and a single depth=0 exhaustion steer", async () => {
+  const registry = new AgentRegistry();
+  const interruptCalls = [];
+  const ctx = createMockCtx({
+    agents: registry,
+    subagents: {
+      interruptByParent(childSessionId, parentSessionId, mode) {
+        interruptCalls.push([childSessionId, parentSessionId, mode]);
+        return Promise.resolve({ accepted: true });
+      },
+    },
+  });
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const rootSteers = [];
+  const root = {
+    id: "svc-root",
+    depth: 0,
+    session: { messages: [{ role: "user", content: "$workflows mode=DELIVER" }] },
+    steer(payload) {
+      rootSteers.push(payload);
+    },
+  };
+  registry.register(root);
+  await requestRoute(ctx, root);
+
+  const worker = {
+    id: "svc-worker",
+    depth: 2,
+    parentId: "svc-root",
+    session: {
+      header: { delegationDepth: 2, parentSession: "svc-root" },
+      messages: [{ role: "user", content: "mode=DELIVER depth=2" }],
+    },
+  };
+  registry.register(worker);
+  await requestRoute(ctx, worker);
+
+  for (const provider of ["opencode-go", "command-code", "open-design"]) {
+    await failProvider(ctx, worker, provider);
+  }
+
+  assert.equal(state.allWorkersExhausted, true);
+  assert.equal(interruptCalls.length, 1);
+  assert.deepEqual(interruptCalls[0], ["svc-worker", "svc-root", "continuable"]);
+  assert.equal(rootSteers.length, 1);
+  assert.match(
+    rootSteers[0].content[0].text,
+    /ALL_WORKER_PROVIDERS_EXHAUSTED/
+  );
+
+  // Fabricated profundidade: receipt claims depth 4, runtime observed only 2
+  const fabricatedSteers = [];
+  const fabricator = {
+    id: "depth-fabricator-2",
+    depth: 2,
+    session: {
+      header: { delegationDepth: 2 },
+      messages: [
+        {
+          role: "user",
+          content: "mode=DELIVER depth=2\nRole: Executor for Front alpha",
+        },
+      ],
+    },
+    steer(payload) {
+      fabricatedSteers.push(payload);
+    },
+  };
+  registry.register(fabricator);
+  await ctx.emit("agent/created", { agent: fabricator });
+  await ctx.emit("agent/pre-step", { agent: fabricator, step: 0 });
+  await ctx.emit("agent/turn-stopping", {
+    agent: fabricator,
+    turn: {
+      text: "topologia etapa=2 frentes=alpha paralelas=1 despachados=0 profundidade=4 nao_divididas=alpha:unica",
+    },
+  });
+  assert.equal(fabricatedSteers.length, 1);
+  assert.equal(
+    fabricatedSteers[0].source.code,
+    "FABRICATED_RECEIPT_PROFUNDIDADE"
+  );
+  assert.match(
+    fabricatedSteers[0].content[0].text,
+    /FABRICATED_RECEIPT_PROFUNDIDADE/
+  );
+  assert.match(
+    fabricatedSteers[0].content[0].text,
+    /profundidade=4.*max subtree depth 2/
+  );
+});
+
+test("23. Prefix-cache stability: guidance goes to turn context, never dirties payload.systemPrompt, and its text is deterministic per (depth, maxDepth, mode)", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+
+  const capture = async (agent, payloadExtras = {}) => {
+    const deferred = [];
+    const appended = [];
+    const systemPrompt = "[system] stable prefix";
+    const messages = [];
+    const payload = {
+      agent,
+      step: 0,
+      deferContext: (text) => deferred.push(text),
+      appendSystemPrompt: (text) => appended.push(text),
+      systemPrompt,
+      messages,
+      ...payloadExtras,
+    };
+    await ctx.emit("agent/pre-step", payload);
+    return { deferred, appended, systemPrompt, messages, payload };
+  };
+
+  const workerA = createWorkerAgent("cache-a-1", 1);
+  const first = await capture(workerA);
+  assert.equal(first.deferred.length, 1);
+  assert.match(first.deferred[0], /\[dsh-delegation-enforcement\] depth=1\/4/);
+  assert.match(first.deferred[0], /MANDATORY RECURSIVE DIVISION/);
+  assert.equal(first.systemPrompt, "[system] stable prefix");
+  assert.equal(first.payload.systemPrompt, "[system] stable prefix");
+  assert.equal(first.appended.length, 0);
+  assert.equal(first.messages.length, 0);
+
+  // Deterministic text for the same (depth, maxDepth, mode), across agents
+  const workerB = createWorkerAgent("cache-b-1", 1);
+  const second = await capture(workerB);
+  assert.equal(second.deferred[0], first.deferred[0]);
+  assert.doesNotMatch(first.deferred[0], /\d{13}/);
+  assert.doesNotMatch(first.deferred[0], /\d{4}-\d{2}-\d{2}T/);
+
+  const frontCoordinatorA = {
+    id: "cache-coord-a-2",
+    depth: 2,
+    session: {
+      header: { delegationDepth: 2 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=2\nRole: Front Coordinator for two independent fronts",
+        },
+      ],
+    },
+  };
+  const frontCoordinatorB = {
+    id: "cache-coord-b-2",
+    depth: 2,
+    session: {
+      header: { delegationDepth: 2 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=2\nRole: Front Coordinator for two independent fronts",
+        },
+      ],
+    },
+  };
+  const coordFirst = await capture(frontCoordinatorA);
+  const coordSecond = await capture(frontCoordinatorB);
+  assert.equal(coordFirst.deferred[0], coordSecond.deferred[0]);
+  assert.match(coordFirst.deferred[0], /to depth=3 \(up to depth=4\)/);
+
+  // Legacy payload without deferContext: messages is the preferred sink and the
+  // system prompt still stays untouched.
+  const messagesOnly = await capture(createWorkerAgent("cache-msg-1", 1), {
+    deferContext: undefined,
+  });
+  assert.equal(messagesOnly.deferred.length, 0);
+  assert.equal(messagesOnly.payload.systemPrompt, "[system] stable prefix");
+  assert.equal(messagesOnly.messages.length, 1);
+  assert.match(
+    messagesOnly.messages[0].content[0].text,
+    /MANDATORY RECURSIVE DIVISION/
+  );
+
+  // Last-resort legacy payload: no deferContext and no messages array
+  const legacyPayload = {
+    agent: createWorkerAgent("cache-legacy-1", 1),
+    step: 0,
+    systemPrompt: "[system] stable prefix",
+  };
+  await ctx.emit("agent/pre-step", legacyPayload);
+  assert.match(legacyPayload.systemPrompt, /\[dsh-delegation-enforcement\]/);
+  // Re-running the same payload never appends the guidance twice
+  await ctx.emit("agent/pre-step", legacyPayload);
+  assert.equal(
+    legacyPayload.systemPrompt.match(/\[dsh-delegation-enforcement\]/g).length,
+    1
+  );
+});
+
+

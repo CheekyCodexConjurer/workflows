@@ -31,6 +31,22 @@ function requireMatch(text, pattern, scenario) {
   assert.ok(pattern.test(text), `${scenario}: expected ${pattern}`);
 }
 
+function countOccurrences(text, pattern) {
+  return [...text.matchAll(pattern)].length;
+}
+
+function lineContaining(text, ...patterns) {
+  const line = text.split('\n').find((entry) => patterns.every((pattern) => pattern.test(entry)));
+  assert.ok(line, `receipt setup: no line matches ${patterns.map(String).join(' + ')}`);
+  return line;
+}
+
+const workerProviders = [
+  ['opencode-go', 'deepseek-v4.1-flash'],
+  ['command-code', 'deepseek/deepseek-v4.1-flash-fast'],
+  ['open-design', 'deepseek-v4.1-flash'],
+];
+
 test('scenario 1: simple work stays flat', () => {
   requireMatch(delegation, /简单或不可分直接执行/, 'simple work stays direct');
   requireMatch(delegation, /不插入(?:使命)?协调者/, 'simple work has no empty coordinator');
@@ -53,7 +69,7 @@ test('scenario 4: discovery requires recursive delegation of eligible fronts', (
   requireMatch(delegation, /子代理接任务后重复此评估/, 'delegation recurses at every level');
   requireMatch(delegation, /未证实的共同原因不单独作不拆理由/, 'an unproven shared cause does not block parallel diagnosis');
   requireMatch(delegation, /文件、测试或症状只是候选/, 'file and test counts alone do not trigger artificial splits');
-  requireMatch(delegation, /不得为保留预算绕过应分派/, 'available budget is not hoarded to avoid delegation');
+  requireMatch(delegation, /不得为保留容量绕过应分派/, 'available capacity is not hoarded to avoid delegation');
   requireMatch(delegation, /有两条以上候选线却单干须在 `?nao_divididas`? 写出被评估线与闭集原因/, 'skipping a multi-front split requires a reason');
 });
 
@@ -72,9 +88,9 @@ test('scenario 7: independent review and global resource limits remain', () => {
   requireMatch(review, /最终集成结果必须由独立审查者审查/, 'final integration receives independent review');
   requireMatch(review, /至少两条真实独立.{0,60}须按.{0,30}分派/, 'independent review fronts are split when eligible');
   requireMatch(review, /协调审查者仍须覆盖.{0,24}完整集成结果/, 'split reviews retain integrated coverage');
-  requireMatch(agents, /DeepSeek\s*子代理≤9/, 'DeepSeek global cap remains');
-  requireMatch(agents, /Gemini\s*子代理≤10/, 'Gemini global cap remains');
-  requireMatch(agents, /预留审查与修正余量/, 'review and correction capacity is reserved');
+  requireMatch(agents, /全树活动子代理≤19/, 'global active-subagent cap remains');
+  requireMatch(agents, /单池≤10/, 'single-pool cap remains');
+  requireMatch(delegation, /须留审查与修正余量/, 'review and correction capacity is reserved');
 });
 
 test('scenario 8: the principal receives evidence summaries, not operation logs', () => {
@@ -82,20 +98,20 @@ test('scenario 8: the principal receives evidence summaries, not operation logs'
   requireMatch(delegation, /不转发.{0,16}(全文|历史|日志)/, 'operational logs are not copied upward');
 });
 
-test('zero budget, sequential dependencies, and insufficient capacity stay bounded', () => {
-  requireMatch(delegation, /两项额度都耗尽时不派子代理/, 'zero budget is honored');
+test('sequential dependencies and insufficient capacity stay bounded', () => {
   requireMatch(delegation, /依赖按序/, 'sequential dependencies remain ordered');
   requireMatch(delegation, /容量不足.{0,32}(不排队|报告)/, 'insufficient capacity is reported without a queue');
+  requireMatch(agents, /超额拒绝不排队/, 'the runtime rejects overflow without queueing');
 });
 
 test('inactive agents can be safely reused within the inherited scope', () => {
   requireMatch(delegation, /inactive.{0,32}(复用|重用)/, 'inactive agents may be reused');
-  requireMatch(delegation, /复用.{0,32}(权限|范围|上下文)/, 'reuse stays within existing scope');
+  requireMatch(delegation, /相符权限与范围下复用/, 'reuse stays within existing scope');
 });
 
 test('the principal reserves strategic decisions and final acceptance', () => {
   requireMatch(agents, /主代理.{0,40}(战略|重大).{0,40}(最终验收|最终接收)/, 'principal retains final acceptance');
-  requireMatch(delegation, /重大.{0,24}(范围|验收|预算).{0,24}(上报|主代理)/, 'material decisions are escalated');
+  requireMatch(delegation, /重大.{0,24}(范围|验收).{0,24}(上报|主代理)/, 'material decisions are escalated');
 });
 
 test('mission and execution delegation remain separate contracts', () => {
@@ -111,17 +127,105 @@ test('PLANNING and RESEARCH permissions remain unchanged', () => {
   requireMatch(agents, /\| DELIVER \|/, 'DELIVER mode remains available');
 });
 
-// --- Topology receipt contract (rewritten delegation and review rules) ---
+// --- Canonical delegation header and removal of manual budget bookkeeping ---
 
-function countOccurrences(text, pattern) {
-  return [...text.matchAll(pattern)].length;
-}
+test('canonical delegation header is only mode=<MODE> depth=<1..4>', () => {
+  requireMatch(agents, /委派首行仅 `mode=<MODE> depth=<1\.\.4>`/, 'AGENTS.md: short canonical header');
+  requireMatch(agents, /委派\/续接（subagent\/send_message）首行 `mode=<MODE> depth=<1\.\.4>`/, 'AGENTS.md: header on first line of subagent/send_message');
+  requireMatch(delegation, /派工\/续接首行写 `mode=<MODE> depth=<1\.\.4>`/, 'RULES-delegate.md: short canonical header');
+  requireMatch(delegation, /不附带额度字段/, 'RULES-delegate.md: no quota fields in the header');
+});
 
-function lineContaining(text, ...patterns) {
-  const line = text.split('\n').find((entry) => patterns.every((pattern) => pattern.test(entry)));
-  assert.ok(line, `receipt setup: no line matches ${patterns.map(String).join(' + ')}`);
-  return line;
-}
+test('manual budget, extra budget, dual-pool billing and quota reasons are gone', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation], ['RULES-review.md', review]]) {
+    assert.doesNotMatch(text, /budget/i, `${name}: no budget token remains`);
+    assert.doesNotMatch(text, /预算/, `${name}: no manual budget remains`);
+    assert.doesNotMatch(text, /双池|账单|实派/, `${name}: no dual-pool billing remains`);
+  }
+  assert.doesNotMatch(delegation, /budget=0/, 'RULES-delegate.md: no budget=0 motive remains');
+  assert.doesNotMatch(review, /预算|额度/, 'RULES-review.md: no budget-based scope rule remains');
+});
+
+// --- Brain vs Worker routing and provider rotation ---
+
+test('Brain and Worker routing follows depth only', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
+    requireMatch(text, /Brain/, `${name}: names the Brain role`);
+    requireMatch(text, /Worker/, `${name}: names the Worker role`);
+    requireMatch(text, /DeepSeek V4\.1 Flash/, `${name}: Workers run DeepSeek V4.1 Flash`);
+    requireMatch(text, /reasoning_effort="max"/, `${name}: Workers use reasoning_effort=max`);
+  }
+  requireMatch(agents, /`depth=0` 与 `depth=1` 一律为 Brain/, 'AGENTS.md: depth=0 and depth=1 are always Brains');
+  requireMatch(agents, /`depth=1` 继承 `depth=0` 模型，含审查协调\/审查者/, 'AGENTS.md: every depth=1 agent, including review, inherits the depth=0 model');
+  requireMatch(agents, /`depth=2\.\.4` 一律为 Worker/, 'AGENTS.md: depth=2..4 are always Workers');
+  requireMatch(agents, /含 `depth=2` 前线协调、`depth=3` 子协调、`depth=4` 终端执行/, 'AGENTS.md: every level at depth>=2 is a Worker');
+  requireMatch(delegation, /`depth=0` 与 `depth=1` 一律为 Brain/, 'RULES-delegate.md: depth=0 and depth=1 are always Brains');
+  requireMatch(delegation, /`depth=1` 继承 `depth=0` 模型（含审查协调\/审查者），故 Brain 不参与轮换/, 'RULES-delegate.md: every depth=1 agent inherits the Brain route and never rotates');
+  requireMatch(delegation, /`depth=2\.\.4` 一律为 Worker/, 'RULES-delegate.md: depth=2..4 are always Workers');
+  requireMatch(delegation, /含 `depth=2` 前线协调者、`depth=3` 子协调者、`depth=4` 终端执行者/, 'RULES-delegate.md: every worker level is named');
+  requireMatch(review, /`depth=1` 审查协调者属 Brain，继承 `depth=0` 模型/, 'RULES-review.md: the depth=1 review coordinator is a Brain');
+  requireMatch(review, /把审查线派生到 `depth=2` Worker 并保留集成审查/, 'RULES-review.md: review fronts are delegated to depth=2 Workers');
+});
+
+test('prefix cache reuse: clean subagent across models, fork or inactive reuse within a provider', () => {
+  requireMatch(agents, /前缀缓存/, 'AGENTS.md: names prefix cache reuse');
+  requireMatch(agents, /跨模型 Brain→Worker 用干净 `subagent` 与封闭简报/, 'AGENTS.md: cross-model handoff uses a clean subagent and closed brief');
+  requireMatch(agents, /同提供方 Worker 间可 `subagent_fork` 或复用 `inactive` 代理/, 'AGENTS.md: same-provider workers may fork or reuse an inactive agent');
+  requireMatch(delegation, /前缀缓存/, 'RULES-delegate.md: names prefix cache reuse');
+  requireMatch(delegation, /Brain 到 `depth=2` Worker 跨模型\/提供方/, 'cache: the cross-model boundary is Brain to depth=2');
+  requireMatch(delegation, /干净 `subagent` 与封闭简报（前缀缓存不共享）/, 'cache: different models do not share the prefix cache');
+  requireMatch(delegation, /同提供方 Worker 间（`depth=2 -> 3`、`depth=3 -> 4`）/, 'cache: same-provider worker boundaries include depth=2->3 and depth=3->4');
+  requireMatch(delegation, /需父已读上下文时，用 `subagent_fork` 或复用 `inactive` 代理 `send_message`/, 'cache: a child that needs the parent context forks or reuses an inactive agent');
+  requireMatch(delegation, /运行时注入只进回合上下文，不改固定系统提示/, 'cache: runtime guidance enters the turn context without touching the fixed system prompt');
+});
+
+test('worker provider rotation is sequential and model-exact', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
+    const positions = workerProviders.map(([provider]) => text.indexOf(provider));
+    assert.ok(positions.every((position) => position >= 0), `${name}: every provider is present`);
+    assert.deepEqual(positions, [...positions].sort((a, b) => a - b), `${name}: providers follow opencode-go -> command-code -> open-design`);
+  }
+  for (const [provider, model] of workerProviders) {
+    requireMatch(delegation, new RegExp('`' + provider.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`（`' + model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`）'), `RULES-delegate.md: ${provider} maps to ${model}`);
+  }
+  requireMatch(delegation, /配额耗尽、并发上限或任何请求错误时/, 'RULES-delegate.md: rotation triggers');
+  requireMatch(delegation, /立即切到下一可用提供方/, 'RULES-delegate.md: the next provider is selected immediately');
+  requireMatch(delegation, /临时冷却/, 'RULES-delegate.md: the failing provider cools down');
+  requireMatch(delegation, /窗口恢复后可重新入选/, 'RULES-delegate.md: a recovered provider can be selected again');
+});
+
+test('all three worker providers exhausted stops every worker and returns control to depth=0', () => {
+  requireMatch(delegation, /三方同时耗尽或不可用时/, 'RULES-delegate.md: all-three exhaustion condition');
+  requireMatch(delegation, /运行时停止全部 Worker/, 'RULES-delegate.md: the runtime stops all workers');
+  requireMatch(delegation, /交回 `depth=0`/, 'RULES-delegate.md: control returns to depth=0');
+  requireMatch(delegation, /报告全部 Worker 配额耗尽/, 'RULES-delegate.md: depth=0 reports worker quota exhaustion');
+  requireMatch(delegation, /不得据此单干、手工计费或改写提供方/, 'RULES-delegate.md: exhaustion does not authorize solo work or manual billing');
+  requireMatch(agents, /三方全尽则停全部 Worker，交回 `depth=0` 报告/, 'AGENTS.md: same full-stop rule');
+  requireMatch(agents, /提供方配额耗尽不授权单干/, 'AGENTS.md: provider quota exhaustion does not authorize solo work');
+});
+
+// --- Automatic recursive division injection ---
+
+test('the runtime injects recursive division at depth=0..3 and depth=2/3 workers must split first', () => {
+  requireMatch(agents, /`depth=0\.\.3` 的 `agent\/pre-step` 自动注入递归分派规则/, 'AGENTS.md: injection range and hook are explicit');
+  requireMatch(agents, /`depth=2`、`depth=3` 的 Worker 须先向 `depth=3`、`depth=4` 分出≥2条独立并行子前线/, 'AGENTS.md: depth=2 and depth=3 split before local work');
+  requireMatch(agents, /再本地执行/, 'AGENTS.md: local execution comes after the split');
+  requireMatch(delegation, /`depth=0\.\.3` 的 `agent\/pre-step` 自动注入递归分派规则/, 'RULES-delegate.md: injection range and hook are explicit');
+  requireMatch(delegation, /`depth=2` 与 `depth=3` Worker 在本地执行前/, 'RULES-delegate.md: depth=2 and depth=3 act before local work');
+  requireMatch(delegation, /必须把≥2条真实独立、无未解依赖、写区可隔离的子前线分派到 `depth=3`、`depth=4`/, 'RULES-delegate.md: sub-fronts go to depth=3 and depth=4');
+  requireMatch(delegation, /禁止先做本地实现再补派/, 'RULES-delegate.md: local work first is forbidden');
+});
+
+test('children are not required to read rule files manually or report rule paths', () => {
+  assert.doesNotMatch(delegation, /实读项目与安装根/, 'RULES-delegate.md: no manual rule-read obligation');
+  assert.doesNotMatch(delegation, /并回报(?:实读)?路径/, 'RULES-delegate.md: no path report-back obligation');
+  assert.doesNotMatch(review, /要求实读项目与安装根/, 'RULES-review.md: no manual rule-read obligation');
+  assert.doesNotMatch(review, /并回报(?:实读)?路径/, 'RULES-review.md: no path report-back obligation');
+  requireMatch(delegation, /规则由宿主自动加载，下级无需手工读取/, 'RULES-delegate.md: rules load automatically');
+  requireMatch(review, /规则由宿主自动加载，审查者无需手工读取/, 'RULES-review.md: rules load automatically for reviewers');
+});
+
+// --- Topology receipt contract ---
 
 const canonicalReceipt = /topologia etapa=<1-6> frentes=<a,b,c> paralelas=<n> despachados=<n> profundidade=<0-4> nao_divididas=<frente:motivo,\.\.\.\|nenhuma>/;
 
@@ -158,15 +262,16 @@ test('stage mapping: etapa 1..6 map literally onto the six-phase loop', () => {
   );
 });
 
-test('closed vocabulary: exactly eight non-split motives, out-of-set is invalid', () => {
+test('closed vocabulary: exactly seven non-split motives, out-of-set is invalid', () => {
   const motiveLine = lineContaining(delegation, /原因闭集/);
-  const motives = ['unica', 'dependente', 'escrita_compartilhada', 'sequenciada', 'capacidade', 'budget=0', 'limite_profundidade', 'instrucao_usuario'];
+  const motives = ['unica', 'dependente', 'escrita_compartilhada', 'sequenciada', 'capacidade', 'limite_profundidade', 'instrucao_usuario'];
   for (const motive of motives) {
     assert.ok(motiveLine.includes(`\`${motive}\``), `closed vocabulary: motive ${motive} missing from the closed list`);
   }
-  const motiveTokens = /`(?:unica|dependente|escrita_compartilhada|sequenciada|capacidade|budget=0|limite_profundidade|instrucao_usuario)`/g;
-  assert.equal(countOccurrences(motiveLine, motiveTokens), 8, 'closed vocabulary: exactly eight motives are enumerated');
-  requireMatch(motiveLine, /仅此八个/, 'closed vocabulary: the list is explicitly closed');
+  const motiveTokens = /`(?:unica|dependente|escrita_compartilhada|sequenciada|capacidade|limite_profundidade|instrucao_usuario)`/g;
+  assert.equal(countOccurrences(motiveLine, motiveTokens), 7, 'closed vocabulary: exactly seven motives are enumerated');
+  assert.ok(!motiveLine.includes('`budget=0`'), 'closed vocabulary: budget=0 is no longer a motive');
+  requireMatch(motiveLine, /仅此七个/, 'closed vocabulary: the list is explicitly closed');
   requireMatch(motiveLine, /闭集外一律无效/, 'closed vocabulary: a motive outside the set is invalid');
   requireMatch(delegation, /原因越界/, 'closed vocabulary: an out-of-set motive is a violation');
 });
@@ -192,19 +297,17 @@ test('escape 2: a no-parallel-load prompt only postpones and orders, never merge
   requireMatch(postpone, /(记|记录).{0,4}sequenciada.{0,6}capacidade/, 'escape: the postponement is recorded with a closed-set motive');
 });
 
-test('escape 3: undeclared user budget does not authorize going solo', () => {
-  requireMatch(agents, /未声明预算不授权单干/, 'escape: an undeclared budget is not permission to work alone');
-  requireMatch(agents, /主代理按容量自定配额/, 'escape: the principal sets its own quota');
-  requireMatch(delegation, /未声明预算.{0,12}不等于.{0,12}budget=0/, 'escape: no declared budget is not zero budget');
-  requireMatch(delegation, /不得据此单干/, 'escape: solo work is forbidden on that basis');
-  requireMatch(delegation, /主代理按自身预算与容量定可派上限/, 'escape: the principal defines the dispatch quota');
+test('escape 3: provider quota exhaustion never authorizes solo work', () => {
+  requireMatch(agents, /提供方配额耗尽不授权单干/, 'escape: AGENTS.md rejects solo work on provider exhaustion');
+  requireMatch(agents, /运行时轮换，三方全尽才停并交回报告/, 'escape: the runtime rotates before stopping');
+  requireMatch(delegation, /不得据此单干、手工计费或改写提供方/, 'escape: RULES-delegate.md rejects solo work on exhaustion');
 });
 
 test('stage 1 reading: at most three product reads, excess goes to read-only readers in the receipt', () => {
   const capLine = lineContaining(agents, /派前产品读取最多 ?3 ?次/);
   const readLine = lineContaining(delegation, /阶段1读取/);
   requireMatch(capLine, /超出交只读读取子代理/, 'stage 1: excess reads go to read-only subagents');
-  requireMatch(readLine, /超限的只读分派/, 'stage 1: the excess route stays explicitly read-only');
+  requireMatch(readLine, /超限只读分派/, 'stage 1: the excess route stays explicitly read-only');
   requireMatch(readLine, /(?<!不)计入 `etapa=1` 的 `despachados`/, 'stage 1: dispatched readers are counted in the etapa=1 receipt');
   requireMatch(capLine, /超出/, 'stage 1: excess reads are redirected, not absorbed');
 });
@@ -265,9 +368,9 @@ test('review checks stage 1 and 2 receipts, stage 5 rechecks, gate line comes fr
 });
 
 test('closing: six receipt lines reach the report and the gate registers a checked one', () => {
-  requireMatch(delegation, /六行全部复制进最终报告/, 'closing: all six receipt lines are copied into the final report');
+  requireMatch(delegation, /六个阶段各发一行并复制进最终报告/, 'closing: all six receipt lines are copied into the final report');
   requireMatch(delegation, /提交门登记行须取自已核对行/, 'closing: the gate line comes from a checked receipt');
-  requireMatch(delegation, /且为其中最新签发的一行/, 'closing: the gate line is the newest issued receipt');
+  requireMatch(delegation, /且为最新签发行/, 'closing: the gate line is the newest issued receipt');
 });
 
 test('single-front work still emits a receipt with nao_divididas=<a>:unica and no children', () => {
@@ -281,12 +384,16 @@ test('single-front work still emits a receipt with nao_divididas=<a>:unica and n
   requireMatch(delegation, /不可分.{0,24}不制造.{0,12}(子任务|中间人)/, 'single front: no artificial children');
 });
 
-test('budget=0 means own quota exhausted and broad briefs cannot go to it', () => {
-  requireMatch(delegation, /`budget=0` 本人额度已耗尽/, 'budget=0: it means the holder quota is exhausted');
-  requireMatch(delegation, /不得用于父代理保留配额/, 'budget=0: it is not a parent reserve');
-  requireMatch(delegation, /两条以上前线的简报不得发给 `?budget=0`? 子代理/, 'budget=0: a multi-front brief cannot be sent to it');
-  requireMatch(delegation, /简报写明子代理的 `budget`、`extra_budget` 实际数/, 'budget=0: the briefing records the actual allocation');
-  requireMatch(delegation, /资源上限与预算分配/, 'budget=0: the mission brief carries the allocation');
+test('runtime validates despachados and profundidade in memory; no manual draft or first-line package', () => {
+  const whoChecks = lineContaining(delegation, /谁发谁核/);
+  requireMatch(whoChecks, /运行时以 `subagent\/start` 记录实际启动数与最深深度/, 'validation: runtime records actual starts and depth');
+  requireMatch(whoChecks, /并在内存校验 `despachados`、`profundidade`/, 'validation: the runtime checks counts in memory');
+  requireMatch(whoChecks, /不再要求抄录子代理回报首行或另建六行草稿/, 'validation: manual copying is removed');
+  assert.doesNotMatch(delegation, /并附每个子代理的回报首行/, 'validation: child first-report lines are no longer a package requirement');
+  assert.doesNotMatch(delegation, /主代理交含六行的最终报告草稿/, 'validation: the six-line draft handoff is gone');
+  const stage5 = lineContaining(review, /阶段⑤/);
+  requireMatch(stage5, /运行时遥测（`subagent\/start`、`subagent\/end`、`listDescendants`）/, 'validation: review uses runtime telemetry');
+  requireMatch(stage5, /不要求主代理附六行草稿或子代理首行/, 'validation: review no longer demands the manual package');
 });
 
 test('sequenciada covers one stage and must be dispatched later or graded P2 at etapa=6', () => {
@@ -301,26 +408,11 @@ test('small-change shortcut still emits receipts', () => {
   requireMatch(agents, /小改捷径.{0,60}回执照发/, 'shortcut: the small-change path still emits a receipt');
 });
 
-test('review package: stage five receives the six-line draft and every child first-report line', () => {
-  const packageLine = lineContaining(delegation, /阶段⑤核对六行/);
-  requireMatch(packageLine, /主代理交含六行的最终报告草稿/, 'package: the six-line draft is handed to the reviewer');
-  requireMatch(packageLine, /`etapa=5`、`etapa=6` 标拟稿/, 'package: the stage five and six lines are marked as drafts');
-  requireMatch(packageLine, /并附每个子代理的回报首行/, 'package: every child first-report line is attached');
-  requireMatch(packageLine, /(?<!不)供审计 `despachados` 与 `profundidade`/, 'package: the attachment exists to audit dispatch counts and depth');
-  requireMatch(packageLine, /按 transcript 与子回执核对这六行/, 'package: the reviewer checks the six lines against the transcript and child receipts');
-  const reviewLine = lineContaining(review, /阶段⑤/);
-  requireMatch(reviewLine, /最终报告草稿的六行/, 'package: review checks the six draft lines');
-  requireMatch(reviewLine, /`etapa=5`、`etapa=6` 为拟稿/, 'package: review sees stage five and six as drafts');
-  requireMatch(reviewLine, /对照 transcript、各子代理回报的首行与子回执/, 'package: review compares against transcript, child first lines and child receipts');
-  requireMatch(reviewLine, /(?<!不)确认字段及 `despachados`、`profundidade`/, 'package: review confirms the fields including dispatch counts and depth');
-});
-
 test('closing: stage six topology is frozen and each commit registers an already-checked line', () => {
   const closing = lineContaining(delegation, /阶段⑤核对六行/);
-  requireMatch(closing, /`etapa=6` 收尾不改拓扑/, 'closing: stage six does not change the topology');
+  requireMatch(closing, /`etapa=6` 不改拓扑/, 'closing: stage six does not change the topology');
   requireMatch(closing, /其行即阶段⑤已核对行/, 'closing: the stage six line is the one checked at stage five');
-  requireMatch(closing, /收尾提交即该 `etapa=6` 行/, 'closing: the closing commit registers that stage six line');
-  requireMatch(closing, /中间提交取最近已核对行/, 'closing: intermediate commits register the most recent checked line');
+  requireMatch(closing, /提交门登记行须取自已核对行且为最新签发行/, 'closing: the gate line is a checked and newest receipt');
   const reviewClosing = lineContaining(review, /收尾提交登记/);
   requireMatch(reviewClosing, /收尾提交登记阶段⑤已核对的 `etapa=6` 行/, 'closing: review pins the closing commit to the checked stage six line');
   requireMatch(reviewClosing, /中间提交登记最近一行已核对行/, 'closing: review pins intermediate commits to the latest checked line');
@@ -341,25 +433,6 @@ test('traceable evidence: the report to the parent cites a path, a test or anoth
     /可核验证据引用（路径、测试或可核位置）/,
     'evidence: a path, a test or another verifiable location is required',
   );
-});
-
-test('budget=0: both quotas zero or exhausted, and never a parent reserve', () => {
-  const motiveLine = lineContaining(delegation, /原因闭集/);
-  requireMatch(
-    motiveLine,
-    /`budget=0` 本人额度已耗尽，即 `budget` 与 `extra_budget` 均为 0 或已耗尽/,
-    'budget=0: the precise condition is both quotas at zero or exhausted',
-  );
-  requireMatch(motiveLine, /不得用于父代理保留配额/, 'budget=0: it cannot stand for a quota the parent withheld');
-});
-
-test('quota ledger: the review and correction reserve is recorded in the quota ledger, not in a receipt', () => {
-  requireMatch(
-    agents,
-    /主代理按容量自定配额、预留审查与修正余量并记入配额账单/,
-    'quota: the reserved capacity is recorded in the quota ledger',
-  );
-  requireMatch(agents, /(?<!不)记入配额账单/, 'quota: the ledger entry is not negatable');
 });
 
 test('instrucao_usuario quote: stage three compares the quote with the current-turn sentence word by word', () => {

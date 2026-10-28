@@ -6,7 +6,6 @@ export const CLOSED_SET_REASONS = Object.freeze([
   "escrita_compartilhada",
   "sequenciada",
   "capacidade",
-  "budget=0",
   "limite_profundidade",
   "instrucao_usuario",
 ]);
@@ -27,6 +26,125 @@ export const RULE_FILE_BASENAMES = Object.freeze([
   "RULES-delegate.md",
 ]);
 
+/**
+ * Sequential worker provider pool. Depth>=1 workers (and every agent at depth>=2)
+ * run on these Flash routes; the depth=0 Brain keeps its own route.
+ */
+export const DEFAULT_WORKER_PROVIDERS = Object.freeze([
+  Object.freeze({
+    provider: "opencode-go",
+    model: "deepseek-v4.1-flash",
+    reasoningEffort: "max",
+  }),
+  Object.freeze({
+    provider: "command-code",
+    model: "deepseek/deepseek-v4.1-flash-fast",
+    reasoningEffort: "max",
+  }),
+  Object.freeze({
+    provider: "open-design",
+    model: "deepseek-v4.1-flash",
+    reasoningEffort: "max",
+  }),
+]);
+
+const DEFAULT_PROVIDER_COOLDOWN_MS = 600_000;
+const DEFAULT_WORKER_REASONING_EFFORT = "max";
+
+const WORKER_EXHAUSTED_MESSAGE =
+  "All worker providers (opencode-go, command-code, open-design) are out of quota or unavailable.";
+const WORKER_EXHAUSTED_RETURN_REASON =
+  "All worker providers (opencode-go, command-code, open-design) are out of quota or unavailable. Returning control to depth=0.";
+const WORKER_EXHAUSTED_STEER_MESSAGE = `[DSH Delegation Enforcement] ALL_WORKER_PROVIDERS_EXHAUSTED: ${WORKER_EXHAUSTED_MESSAGE} All active workers have been stopped; stop delegation and report to the user that all worker providers are out of quota.`;
+
+/**
+ * Brain vs Worker routing by depth alone: depth=0 and depth=1 are always Brains
+ * (depth=1 inherits the depth=0 route, whether coordinator, reviewer, or
+ * executor), depth>=2 is always a Worker on the Flash pool with
+ * reasoningEffort "max".
+ */
+export function shouldUseWorkerPool(depth) {
+  const numericDepth = Number(depth);
+  return Number.isFinite(numericDepth) && numericDepth >= 2;
+}
+
+/**
+ * Sequential provider selection with cooldown recovery. Expired cooldowns flip
+ * back to "available" in place, then the first usable provider wins.
+ */
+export function selectWorkerRoute(
+  state,
+  { now = Date.now(), excludeProviders = null } = {}
+) {
+  if (!state || typeof state !== "object") return null;
+  const configured = state.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
+  const roster = Array.isArray(configured) ? configured : DEFAULT_WORKER_PROVIDERS;
+  const healthMap =
+    state.providerHealth instanceof Map ? state.providerHealth : null;
+  const excluded = excludeProviders instanceof Set ? excludeProviders : null;
+
+  for (const route of roster) {
+    if (!route || typeof route.provider !== "string") continue;
+
+    const health = healthMap?.get(route.provider) ?? null;
+    if (health) {
+      if (health.status === "cooldown" && now >= health.cooldownUntil) {
+        health.status = "available";
+        health.cooldownUntil = 0;
+      }
+      if (health.status === "exhausted") continue;
+      if (health.status === "cooldown" && now < health.cooldownUntil) continue;
+    }
+    if (excluded && excluded.has(route.provider)) continue;
+
+    return {
+      provider: route.provider,
+      model: route.model,
+      reasoningEffort: route.reasoningEffort ?? DEFAULT_WORKER_REASONING_EFFORT,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Seeds the provider health registry from the active worker pool without
+ * discarding cooldowns already observed by a previous apply().
+ */
+function initProviderHealth(state, workerProviders) {
+  const healthMap =
+    state.providerHealth instanceof Map ? state.providerHealth : new Map();
+  const roster = Array.isArray(workerProviders)
+    ? workerProviders
+    : DEFAULT_WORKER_PROVIDERS;
+  for (const route of roster) {
+    if (!route || typeof route.provider !== "string") continue;
+    const prior = healthMap.get(route.provider) ?? {};
+    healthMap.set(route.provider, {
+      provider: route.provider,
+      model: route.model ?? prior.model ?? "",
+      reasoningEffort:
+        route.reasoningEffort ??
+        prior.reasoningEffort ??
+        DEFAULT_WORKER_REASONING_EFFORT,
+      status: prior.status ?? "available",
+      cooldownUntil: prior.cooldownUntil ?? 0,
+      failures: prior.failures ?? 0,
+      lastError: prior.lastError ?? null,
+    });
+  }
+  state.providerHealth = healthMap;
+  return healthMap;
+}
+
+function buildRecursiveDivisionDirective(depth, maxDepth) {
+  return (
+    "MANDATORY RECURSIVE DIVISION: Before executing locally, evaluate whether your scope has >=2 genuinely independent parallel fronts with no unresolved dependencies. " +
+    `If >=2 independent fronts exist, you MUST delegate them in parallel to depth=${depth + 1} (up to depth=${maxDepth}) and integrate their results. ` +
+    "Emit one topologia receipt per stage."
+  );
+}
+
 const STATE_SYMBOL = Symbol.for("dsh.delegation.enforcement.state");
 const STATE_WEAKMAP = new WeakMap();
 let lastCreatedState = null;
@@ -38,7 +156,7 @@ const PARALLEL_COMPOSITION =
 const LOOP_WITH_AWAITED_AGENT =
   /\b(?:for|while|do)\b[\s\S]{0,800}?\bawait\s+agent\s*\(/;
 const DELEGATION_HEADER_TEST =
-  /\bmode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\s+depth\s*=\s*(\d+)\s+budget\s*=\s*(\d+)\s+extra_budget\s*=\s*(\d+)/i;
+  /\bmode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\s+depth\s*=\s*(\d+)(?:\s+budget\s*=\s*\d+)?(?:\s+extra_budget\s*=\s*\d+)?/i;
 const TOPOLOGY_LINE = /\btopologia\s+etapa=\d+[^\n]*/gi;
 
 /**
@@ -519,14 +637,12 @@ export function parseTopologyReceipts(input) {
 }
 
 /**
- * Detects Workflows mode, depth, budgets, coordinator/multi-front cues, and permissions
+ * Detects Workflows mode, depth, coordinator/multi-front cues, and permissions
  * from session messages, prompt strings, or agent objects.
  */
 export function detectWorkflowsContext(messagesOrText) {
   let mode = null;
   let depth = null;
-  let budget = null;
-  let extraBudget = null;
   let isWorkflows = false;
   let isMultiFront = false;
   let isCoordinator = false;
@@ -558,12 +674,6 @@ export function detectWorkflowsContext(messagesOrText) {
     if (Number.isFinite(Number(obj.depth))) {
       depth = Number(obj.depth);
     }
-    if (Number.isFinite(Number(obj.budget))) {
-      budget = Number(obj.budget);
-    }
-    if (Number.isFinite(Number(obj.extraBudget ?? obj.extra_budget))) {
-      extraBudget = Number(obj.extraBudget ?? obj.extra_budget);
-    }
     if (typeof obj.readOnly === "boolean") {
       readOnly = obj.readOnly;
     }
@@ -583,8 +693,6 @@ export function detectWorkflowsContext(messagesOrText) {
       const sub = detectWorkflowsContext(obj.messages);
       if (sub.mode) mode = sub.mode;
       if (sub.depth !== null && depth === null) depth = sub.depth;
-      if (sub.budget !== null && budget === null) budget = sub.budget;
-      if (sub.extraBudget !== null && extraBudget === null) extraBudget = sub.extraBudget;
       if (sub.isWorkflows) isWorkflows = true;
       if (sub.isMultiFront) isMultiFront = true;
       if (sub.isCoordinator) isCoordinator = true;
@@ -595,8 +703,6 @@ export function detectWorkflowsContext(messagesOrText) {
       const sub = detectWorkflowsContext(obj.session.messages);
       if (sub.mode) mode = sub.mode;
       if (sub.depth !== null && depth === null) depth = sub.depth;
-      if (sub.budget !== null && budget === null) budget = sub.budget;
-      if (sub.extraBudget !== null && extraBudget === null) extraBudget = sub.extraBudget;
       if (sub.isWorkflows) isWorkflows = true;
       if (sub.isMultiFront) isMultiFront = true;
       if (sub.isCoordinator) isCoordinator = true;
@@ -621,13 +727,11 @@ export function detectWorkflowsContext(messagesOrText) {
     const chunkForRoleCues = chunk.replace(TOPOLOGY_LINE, " ");
 
     const delegationHeaderRe =
-      /\bmode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\s+depth\s*=\s*(\d+)\s+budget\s*=\s*(\d+)\s+extra_budget\s*=\s*(\d+)/gi;
+      /\bmode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\s+depth\s*=\s*(\d+)(?:\s+budget\s*=\s*\d+)?(?:\s+extra_budget\s*=\s*\d+)?/gi;
     let m;
     while ((m = delegationHeaderRe.exec(chunk)) !== null) {
       mode = m[1].toUpperCase();
       depth = Number(m[2]);
-      budget = Number(m[3]);
-      extraBudget = Number(m[4]);
       isWorkflows = true;
     }
 
@@ -655,14 +759,6 @@ export function detectWorkflowsContext(messagesOrText) {
     const depthMatch = chunk.match(/\bdepth\s*=\s*(\d+)\b/i);
     if (depthMatch) {
       depth = Number(depthMatch[1]);
-    }
-    const budgetMatch = chunk.match(/(?:^|\s)budget\s*=\s*(\d+)\b/i);
-    if (budgetMatch) {
-      budget = Number(budgetMatch[1]);
-    }
-    const extraBudgetMatch = chunk.match(/\bextra_budget\s*=\s*(\d+)\b/i);
-    if (extraBudgetMatch) {
-      extraBudget = Number(extraBudgetMatch[1]);
     }
 
     // Check explicit user instruction not to delegate
@@ -744,8 +840,6 @@ export function detectWorkflowsContext(messagesOrText) {
   return {
     mode,
     depth: resolvedDepth,
-    budget,
-    extraBudget,
     isWorkflows,
     isMultiFront,
     isCoordinator,
@@ -757,7 +851,7 @@ export function detectWorkflowsContext(messagesOrText) {
 }
 
 function createFreshState() {
-  return {
+  const state = {
     agents: new Map(),
     delegations: [],
     activeChildIdsByParent: new Map(),
@@ -768,7 +862,14 @@ function createFreshState() {
     violations: [],
     toolBlocks: [],
     handlers: {},
+    providerHealth: new Map(),
+    rotations: [],
+    allWorkersExhausted: false,
+    exhaustedReason: null,
+    rootBrainRoute: null,
   };
+  initProviderHealth(state, DEFAULT_WORKER_PROVIDERS);
+  return state;
 }
 
 /**
@@ -838,8 +939,6 @@ function createAgentState(agentId, initial = {}) {
     parentId: initial.parentId ?? null,
     depth: initial.depth ?? 0,
     mode: initial.mode ?? null,
-    budget: initial.budget ?? null,
-    extraBudget: initial.extraBudget ?? null,
     isWorkflows: Boolean(initial.isWorkflows),
     isMultiFront: Boolean(initial.isMultiFront),
     isCoordinator: Boolean(initial.isCoordinator),
@@ -865,6 +964,11 @@ function createAgentState(agentId, initial = {}) {
     waitingForChildren: false,
     receipts: [],
     runtimeGuidance: "",
+    failedProvidersInStep: new Set(),
+    currentProvider: null,
+    currentModel: null,
+    currentReasoningEffort: null,
+    _exhaustionSteered: false,
   };
 }
 
@@ -907,14 +1011,6 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
   if (typeof agentObj?.readOnly === "boolean") {
     agentState.readOnly = agentObj.readOnly;
   }
-  if (Number.isFinite(Number(agentObj?.budget))) {
-    agentState.budget = Number(agentObj.budget);
-  }
-  if (Number.isFinite(Number(agentObj?.extraBudget ?? agentObj?.extra_budget))) {
-    agentState.extraBudget = Number(
-      agentObj.extraBudget ?? agentObj.extra_budget
-    );
-  }
   if (typeof agentObj?.isCoordinator === "boolean") {
     agentState.isCoordinator = agentObj.isCoordinator;
   }
@@ -951,12 +1047,6 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
     if (Number.isFinite(detected.depth) && detected.depth > 0) {
       agentState.depth = Math.max(agentState.depth, detected.depth);
     }
-    if (detected.budget !== null) {
-      agentState.budget = detected.budget;
-    }
-    if (detected.extraBudget !== null) {
-      agentState.extraBudget = detected.extraBudget;
-    }
     if (detected.isWorkflows) {
       agentState.isWorkflows = true;
     }
@@ -992,6 +1082,404 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
   );
 
   return agentState;
+}
+
+function isAgentLike(candidate) {
+  if (!candidate || typeof candidate !== "object") return false;
+  try {
+    const id = candidate.id ?? candidate.session?.header?.id;
+    return typeof id === "string" && id.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Collects live agent objects from the real `AgentRegistry` (`list()`), from
+ * Map/iterable registries, and from tracked agent states. Only real agent-like
+ * objects are returned: the registry is a Cordis `Service`, so probing its
+ * internal fields as agents must never happen.
+ */
+function listLiveAgents(ctx, state = null) {
+  const agents = [];
+  const seen = new Set();
+
+  const push = (candidate) => {
+    try {
+      if (!isAgentLike(candidate)) return;
+      const id = String(candidate.id ?? candidate.session.header.id ?? "");
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      agents.push(candidate);
+    } catch {
+      // Ignore hostile or half-constructed registry entries
+    }
+  };
+
+  try {
+    const agentsSvc = ctx?.get?.("agents") ?? ctx?.agents ?? null;
+    let rawList = null;
+    if (typeof agentsSvc?.list === "function") {
+      rawList = agentsSvc.list();
+    } else if (
+      agentsSvc instanceof Map ||
+      typeof agentsSvc?.values === "function"
+    ) {
+      rawList = Array.from(agentsSvc.values());
+    } else if (Array.isArray(agentsSvc)) {
+      rawList = agentsSvc;
+    } else if (
+      agentsSvc &&
+      typeof agentsSvc === "object" &&
+      agentsSvc.constructor === Object
+    ) {
+      // Plain objects only: class instances (Cordis services) are never agents.
+      rawList = Object.values(agentsSvc);
+    }
+    if (Array.isArray(rawList)) {
+      for (const candidate of rawList) push(candidate);
+    }
+  } catch {
+    // Ignore AgentRegistry/context lookup failures
+  }
+
+  if (state?.agents instanceof Map) {
+    for (const entry of state.agents.values()) {
+      try {
+        push(entry?.agent ?? null);
+      } catch {
+        // Ignore one malformed tracked entry
+      }
+    }
+  }
+
+  return agents;
+}
+
+function resolveAgentDepth(agent, agentState = null) {
+  const readers = [
+    () => agentState?.depth,
+    () => agent?.session?.header?.delegationDepth,
+    () => agent?.options?.subagentDepth,
+    () => agent?.depth,
+  ];
+  for (const read of readers) {
+    try {
+      const numericValue = Number(read());
+      if (Number.isFinite(numericValue)) return numericValue;
+    } catch {
+      // Ignore hostile getters on non-agent objects
+    }
+  }
+  return 0;
+}
+
+/**
+ * Whether the agent sits below the depth=0 Brain (so a missing depth reading
+ * must never promote a child into the Brain route).
+ */
+function isChildAgent(agent, agentState = null) {
+  try {
+    if (agentState?.parentId) return true;
+    return Boolean(
+      agent?.parentId ??
+        agent?.parentSessionId ??
+        agent?.session?.header?.parentSession ??
+        agent?.options?.parentSessionId
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Effective routing depth: a child whose depth was not detected still counts as
+ * depth>=1 so it can never masquerade as the Brain.
+ */
+function effectiveAgentDepth(agent, agentState) {
+  const depth = resolveAgentDepth(agent, agentState);
+  return isChildAgent(agent, agentState) ? Math.max(depth, 1) : depth;
+}
+
+/**
+ * Stops every live worker under depth 0. Best effort only: it can never throw
+ * into `agent/request-error` or `tools/pre-execute`.
+ */
+async function interruptActiveSubagents(ctx, state) {
+  const interrupted = [];
+  try {
+    let subagentsSvc = null;
+    try {
+      subagentsSvc = ctx?.get?.("subagents") ?? ctx?.subagents ?? null;
+    } catch {
+      subagentsSvc = null;
+    }
+
+    for (const candidate of listLiveAgents(ctx, state)) {
+      try {
+        const candidateState =
+          state.agents.get(String(candidate?.id ?? "")) ?? null;
+        if (!(resolveAgentDepth(candidate, candidateState) > 0)) continue;
+
+        const childId = String(
+          candidate.id ?? candidateState?.agentId ?? ""
+        );
+        const parentSessionId =
+          candidateState?.parentId ??
+          candidate?.parentId ??
+          candidate?.session?.header?.parentSession ??
+          null;
+
+        if (typeof candidate.interrupt === "function") {
+          try {
+            candidate.interrupt();
+            interrupted.push(childId);
+          } catch {
+            // Ignore one agent-level interrupt failure
+          }
+        }
+        if (typeof candidate.cancel === "function") {
+          try {
+            // Real ReactLoopAgent.cancel(cause, options)
+            candidate.cancel({ kind: "parent" }, { keepInbox: false });
+            if (!interrupted.includes(childId)) interrupted.push(childId);
+          } catch {
+            // Ignore one agent-level cancel failure
+          }
+        }
+
+        if (subagentsSvc && childId && parentSessionId) {
+          const interruptByParent = subagentsSvc.interruptByParent;
+          if (typeof interruptByParent === "function") {
+            try {
+              // Real SubagentRuntime.interruptByParent(childSessionId, parentSessionId, mode)
+              await interruptByParent.call(
+                subagentsSvc,
+                childId,
+                parentSessionId,
+                "continuable"
+              );
+            } catch {
+              // Ignore one service-level interrupt failure
+            }
+          }
+        }
+        if (subagentsSvc && childId) {
+          const interruptOne = subagentsSvc.interrupt;
+          if (typeof interruptOne === "function") {
+            try {
+              await interruptOne.call(subagentsSvc, childId, {
+                kind: "user",
+                parentSessionId,
+              });
+            } catch {
+              // Ignore one service-level interrupt failure
+            }
+          }
+        }
+      } catch {
+        // Ignore one candidate's control failure
+      }
+    }
+  } catch {
+    // Never let worker interruption break enforcement
+  }
+  return interrupted;
+}
+
+/**
+ * A recovered pool starts a new exhaustion episode, so the root can be steered
+ * again if every provider goes down later in the same session.
+ */
+function clearExhaustionSteerFlags(state) {
+  for (const agentState of state.agents.values()) {
+    agentState._exhaustionSteered = false;
+  }
+}
+
+/**
+ * Steers the depth=0 agent exactly once per exhaustion episode, walking every
+ * depth=0 candidate until one actually exposes `steer()`.
+ */
+async function steerRootOnExhaustion(
+  ctx,
+  state,
+  reason = state.exhaustedReason ?? WORKER_EXHAUSTED_MESSAGE
+) {
+  const candidates = [];
+  const seen = new Set();
+  const consider = (agent) => {
+    try {
+      if (!agent || typeof agent !== "object" || seen.has(agent)) return;
+      seen.add(agent);
+      const agentState = state.agents.get(String(agent.id ?? "")) ?? null;
+      if (isChildAgent(agent, agentState)) return;
+      if (resolveAgentDepth(agent, agentState) !== 0) return;
+      if (typeof agent.steer !== "function") return;
+      candidates.push({ agent, agentState });
+    } catch {
+      // Ignore one unusable candidate
+    }
+  };
+
+  for (const candidate of listLiveAgents(ctx, state)) consider(candidate);
+  for (const entry of state.agents.values()) consider(entry?.agent ?? null);
+
+  for (const { agent: rootAgent, agentState } of candidates) {
+    const rootState =
+      agentState ??
+      ensureAgentState(
+        state,
+        String(rootAgent.id ?? "default"),
+        rootAgent
+      );
+    if (rootState._exhaustionSteered) continue;
+    try {
+      await rootAgent.steer({
+        id: newInjectedMessageId(),
+        role: "user",
+        content: [{ type: "text", text: WORKER_EXHAUSTED_STEER_MESSAGE }],
+        source: {
+          kind: "delegation-enforcement",
+          form: "correction",
+          code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+        },
+      });
+    } catch {
+      continue;
+    }
+    rootState._exhaustionSteered = true;
+    state.steers.push({
+      agentId: String(rootAgent.id ?? "default"),
+      turnIndex: rootState.turnIndex,
+      correctionCount: rootState.correctionCount,
+      reason,
+      code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+      timestamp: Date.now(),
+      message: WORKER_EXHAUSTED_STEER_MESSAGE,
+    });
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Forked children stay on the parent's active provider to reuse its prefix
+ * cache; every other delegation uses sequential provider selection.
+ */
+function resolveWorkerRouteForChild(state, agentState, toolName) {
+  if (toolName === "subagent_fork" && agentState.depth >= 2) {
+    const preferredProvider = agentState.currentProvider;
+    const health = preferredProvider
+      ? state.providerHealth instanceof Map
+        ? state.providerHealth.get(preferredProvider)
+        : null
+      : null;
+    if (health?.status === "available") {
+      const roster = state.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
+      const preferredRoute = Array.isArray(roster)
+        ? roster.find((route) => route?.provider === preferredProvider)
+        : null;
+      const model = preferredRoute?.model ?? health.model;
+      if (model) {
+        return {
+          provider: preferredProvider,
+          model,
+          reasoningEffort:
+            preferredRoute?.reasoningEffort ??
+            health.reasoningEffort ??
+            DEFAULT_WORKER_REASONING_EFFORT,
+        };
+      }
+    }
+  }
+  return selectWorkerRoute(state);
+}
+
+/**
+ * Applies a resolved route to the tool call arguments, replacing frozen or
+ * read-only argument containers on the exec object when they cannot be mutated.
+ */
+function applyRouteToToolArguments(exec, args, rawArgs, route) {
+  if (!route || !route.provider || !route.model) return;
+  const fields = {
+    provider: route.provider,
+    model: route.model,
+    reasoning_effort: route.reasoningEffort ?? DEFAULT_WORKER_REASONING_EFFORT,
+  };
+
+  const tryAssign = (target) => {
+    if (!target || typeof target !== "object") return;
+    try {
+      Object.assign(target, fields);
+    } catch {
+      // Frozen or non-writable target: the exec replacement below carries the route
+    }
+  };
+
+  tryAssign(args);
+  if (rawArgs !== args) {
+    tryAssign(rawArgs);
+  }
+
+  const merged = { ...args, ...fields };
+  try {
+    if (exec && typeof exec === "object") {
+      if (exec.arguments !== undefined) {
+        exec.arguments = { ...merged };
+      }
+      if (exec.args !== undefined) {
+        exec.args = { ...merged };
+      }
+    }
+  } catch {
+    // Frozen exec: the mutated args object still carries the route
+  }
+}
+
+/**
+ * Reads the durable `subagentModelSelectionPolicy` projection for a session.
+ * Returns undefined for the fixed-route definition (no allowlist in force).
+ */
+function readSubagentModelSelectionPolicy(ctx, agent) {
+  try {
+    const projections = ctx?.sessionProjections;
+    const session = agent?.session;
+    if (
+      !projections ||
+      typeof projections.stateOf !== "function" ||
+      !session
+    ) {
+      return undefined;
+    }
+    const routes = projections.stateOf(session, "subagentModelSelectionPolicy");
+    return Array.isArray(routes) ? routes : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `dsh-tool-subagent` rejects a spawn whose explicit provider/model is outside
+ * the session's selection allowlist. When that happens the tool arguments stay
+ * clean and `agent/request` applies the exact worker route on the first call.
+ */
+function routeAllowedByModelSelectionPolicy(ctx, agent, route) {
+  if (!route?.provider || !route?.model) return false;
+  const policy = readSubagentModelSelectionPolicy(ctx, agent);
+  if (!policy) return true;
+  return policy.some((entry) => {
+    if (!entry) return false;
+    if (typeof entry === "string") {
+      return (
+        entry === route.provider ||
+        entry === route.model ||
+        entry === `${route.provider}/${route.model}`
+      );
+    }
+    return entry.provider === route.provider && entry.model === route.model;
+  });
 }
 
 function appendSessionRecord(agent, recordType, data) {
@@ -1050,18 +1538,29 @@ function checkToolsAllowSubagent(agent) {
   return true;
 }
 
-function hasRunningChildren(ctx, state, agentId) {
+async function hasRunningChildren(ctx, state, agentId) {
   const activeSet = state.activeChildIdsByParent.get(agentId);
   if (activeSet && activeSet.size > 0) {
     return true;
   }
 
   try {
-    const agentsMap = ctx?.get?.("agents") ?? ctx?.agents;
-    if (agentsMap && typeof agentsMap.values === "function") {
-      for (const candidate of agentsMap.values()) {
-        const parentSessionId =
-          candidate?.parentId ?? candidate?.session?.header?.parentSession;
+    const agentsSvc = ctx?.get?.("agents") ?? ctx?.agents;
+    let liveAgents = [];
+    if (typeof agentsSvc?.list === "function") {
+      liveAgents = agentsSvc.list() ?? [];
+    } else if (typeof agentsSvc?.values === "function") {
+      liveAgents = Array.from(agentsSvc.values());
+    }
+    if (Array.isArray(liveAgents)) {
+      for (const candidate of liveAgents) {
+        let parentSessionId = null;
+        try {
+          parentSessionId =
+            candidate?.parentId ?? candidate?.session?.header?.parentSession;
+        } catch {
+          parentSessionId = null;
+        }
         if (
           parentSessionId === agentId &&
           (candidate?.status === "running" || candidate?.state === "running")
@@ -1071,8 +1570,12 @@ function hasRunningChildren(ctx, state, agentId) {
       }
     }
 
-    const subagentsSvc = ctx?.get?.("subagents");
-    const children = subagentsSvc?.listChildren?.(agentId);
+    const subagentsSvc = ctx?.get?.("subagents") ?? ctx?.subagents;
+    const listing = subagentsSvc?.listChildren?.(agentId);
+    const children =
+      listing && typeof listing.then === "function"
+        ? await Promise.resolve(listing).catch(() => null)
+        : listing;
     if (Array.isArray(children)) {
       for (const child of children) {
         if (child?.status === "running" || child?.state === "running") {
@@ -1080,7 +1583,12 @@ function hasRunningChildren(ctx, state, agentId) {
         }
         const childId = child?.id ?? child?.agentId ?? child?.childId;
         if (childId) {
-          const agentObj = ctx?.get?.("agents")?.get?.(childId);
+          let agentObj = null;
+          try {
+            agentObj = agentsSvc?.get?.(childId) ?? null;
+          } catch {
+            agentObj = null;
+          }
           if (agentObj?.status === "running" || agentObj?.state === "running") {
             return true;
           }
@@ -1136,13 +1644,22 @@ function extractTurnAssistantText(turn, agent) {
  */
 export function apply(ctx, config = {}) {
   const state = getEnforcementState(ctx);
+  const workerProviders =
+    Array.isArray(config.workerProviders) && config.workerProviders.length > 0
+      ? config.workerProviders
+      : DEFAULT_WORKER_PROVIDERS;
   state.config = {
     maxDepth: config.maxDepth ?? 4,
     maxActiveSubagents: config.maxActiveSubagents ?? 19,
     maxCorrectionsPerTurn: config.maxCorrectionsPerTurn ?? 2,
     maxPreDelegationProductReads: config.maxPreDelegationProductReads ?? 3,
     ...config,
+    workerProviders,
+    providerCooldownMs: Number.isFinite(Number(config.providerCooldownMs))
+      ? Number(config.providerCooldownMs)
+      : DEFAULT_PROVIDER_COOLDOWN_MS,
   };
+  initProviderHealth(state, workerProviders);
 
   const onAgentCreated = (payload = {}) => {
     const agent = payload?.agent ?? payload;
@@ -1209,6 +1726,9 @@ export function apply(ctx, config = {}) {
     const agentState = ensureAgentState(state, agentId, agent);
     syncAgentMetadata(agentState, agent, extraContext);
 
+    // A retried step keeps its failed-provider exclusions; a fresh step resets them.
+    agentState.failedProvidersInStep = new Set();
+
     const step = payload?.step ?? 0;
     const isTurnStartStep =
       step === 0 || (step === 1 && agentState._lastStep !== 0);
@@ -1244,20 +1764,43 @@ export function apply(ctx, config = {}) {
           : agentState.depth === 0
           ? "Principal Coordinator"
           : "Coordinator / Executor";
-      const guidance = `[dsh-delegation-enforcement] depth=${agentState.depth}/${maxDepth} (${roleDesc}) mode=${agentState.mode ?? "PLANNING"} maxActiveSubagents=${maxActive}`;
+      const baseGuidance = `[dsh-delegation-enforcement] depth=${agentState.depth}/${maxDepth} (${roleDesc}) mode=${agentState.mode ?? "PLANNING"} maxActiveSubagents=${maxActive}`;
+      const needsRecursiveDivision =
+        agentState.depth < maxDepth &&
+        (agentState.mode ?? "PLANNING") !== "PLANNING";
+      const guidance = needsRecursiveDivision
+        ? `${baseGuidance}\n${buildRecursiveDivisionDirective(
+            agentState.depth,
+            maxDepth
+          )}`
+        : baseGuidance;
 
       agentState.runtimeGuidance = guidance;
-      if (typeof payload?.deferContext === "function") {
+
+      // Keep the system prompt byte-stable so the provider prefix cache survives.
+      // Guidance travels in turn context first; system-prompt sinks are only a
+      // legacy fallback for payloads without deferContext and without messages.
+      const hasDeferContext = typeof payload?.deferContext === "function";
+      const hasMessageSink = Array.isArray(payload?.messages);
+      if (hasDeferContext) {
         payload.deferContext(guidance);
-      }
-      if (typeof payload?.appendSystemPrompt === "function") {
-        payload.appendSystemPrompt(guidance);
-      }
-      if (
-        typeof payload?.systemPrompt === "string" &&
-        !payload.systemPrompt.includes("[dsh-delegation-enforcement]")
-      ) {
-        payload.systemPrompt = `${payload.systemPrompt}\n${guidance}`;
+      } else if (hasMessageSink) {
+        payload.messages.push({
+          id: newInjectedMessageId(),
+          role: "user",
+          content: [{ type: "text", text: guidance }],
+          source: { kind: "delegation-enforcement", form: "guidance" },
+        });
+      } else {
+        if (typeof payload?.appendSystemPrompt === "function") {
+          payload.appendSystemPrompt(guidance);
+        }
+        if (
+          typeof payload?.systemPrompt === "string" &&
+          !payload.systemPrompt.includes("[dsh-delegation-enforcement]")
+        ) {
+          payload.systemPrompt = `${payload.systemPrompt}\n${guidance}`;
+        }
       }
       if (agent && typeof agent === "object") {
         agent.runtimeDelegationContext = {
@@ -1437,8 +1980,72 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    // 6. Track delegations, pre-delegation product reads, and sequential execution
+    // 6. Worker brain routing: block exhausted pools, then route the child model
     if (isDelegationTool) {
+      if (state.allWorkersExhausted) {
+        const recoveredRoute = selectWorkerRoute(state);
+        if (!recoveredRoute) {
+          state.toolBlocks.push({
+            agentId,
+            toolName,
+            code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+            reason: WORKER_EXHAUSTED_RETURN_REASON,
+            timestamp: Date.now(),
+          });
+          return {
+            kind: "deny",
+            reason: WORKER_EXHAUSTED_RETURN_REASON,
+            info: {
+              name: "WorkerQuotaExhaustedError",
+              code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+            },
+          };
+        }
+        state.allWorkersExhausted = false;
+        state.exhaustedReason = null;
+        clearExhaustionSteerFlags(state);
+      }
+
+      if (toolName === "subagent" || toolName === "subagent_fork") {
+        const childDepth = agentState.depth + 1;
+        const childIsWorker = shouldUseWorkerPool(childDepth);
+
+        if (childIsWorker) {
+          const route = resolveWorkerRouteForChild(state, agentState, toolName);
+          if (!route) {
+            state.allWorkersExhausted = true;
+            state.exhaustedReason = WORKER_EXHAUSTED_MESSAGE;
+            await interruptActiveSubagents(ctx, state);
+            await steerRootOnExhaustion(ctx, state, WORKER_EXHAUSTED_MESSAGE);
+            state.toolBlocks.push({
+              agentId,
+              toolName,
+              code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+              reason: WORKER_EXHAUSTED_RETURN_REASON,
+              timestamp: Date.now(),
+            });
+            return {
+              kind: "deny",
+              reason: WORKER_EXHAUSTED_RETURN_REASON,
+              info: {
+                name: "WorkerQuotaExhaustedError",
+                code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+              },
+            };
+          }
+          if (routeAllowedByModelSelectionPolicy(ctx, agent, route)) {
+            applyRouteToToolArguments(exec, args, rawArgs, route);
+          }
+        } else if (
+          state.rootBrainRoute?.provider &&
+          state.rootBrainRoute?.model &&
+          routeAllowedByModelSelectionPolicy(ctx, agent, state.rootBrainRoute)
+        ) {
+          // depth=1 is a Brain: it inherits the depth=0 route.
+          applyRouteToToolArguments(exec, args, rawArgs, state.rootBrainRoute);
+        }
+      }
+
       agentState.toolDelegationCalls += 1;
       agentState.turnDelegations += 1;
       agentState.preDelegationReadCapExceeded = false;
@@ -1466,15 +2073,10 @@ export function apply(ctx, config = {}) {
           agentState.writtenFrontDirs.add(extractFrontBucket(filePath));
         }
       }
-      const hasBudget = !(
-        agentState.budget === 0 &&
-        (agentState.extraBudget === 0 || agentState.extraBudget === null)
-      );
       if (
         agentState.depth < maxDepth &&
         activeMode !== "PLANNING" &&
         activeMode !== "RESEARCH" &&
-        hasBudget &&
         !agentState.hasUserNoDelegateInstruction &&
         agentState.turnDelegations === 0 &&
         agentState.actualDispatchedInStage === 0
@@ -1579,13 +2181,44 @@ export function apply(ctx, config = {}) {
       ancestorId = ancestorState.parentId;
     }
 
+    // Record the LLM route, never the spawn mechanism ("local"/"fork").
+    const eventProvider = event?.provider;
+    const needsResolvedRoute =
+      eventProvider === undefined ||
+      eventProvider === null ||
+      eventProvider === "local" ||
+      eventProvider === "fork";
+    let routeForRecord = null;
+    const resolveRecordedRoute = () => {
+      if (routeForRecord === null) {
+        routeForRecord = depth >= 2 ? selectWorkerRoute(state) : null;
+      }
+      return routeForRecord;
+    };
+    const recordProvider = needsResolvedRoute
+      ? childObj?.options?.provider ??
+        childState.currentProvider ??
+        (depth >= 2
+          ? resolveRecordedRoute()?.provider
+          : state.rootBrainRoute?.provider) ??
+        "deepseek"
+      : eventProvider;
+    const recordModel = needsResolvedRoute
+      ? childObj?.options?.model ??
+        childState.currentModel ??
+        (depth >= 2
+          ? resolveRecordedRoute()?.model
+          : state.rootBrainRoute?.model) ??
+        ""
+      : event?.model ?? "";
+
     const record = {
       runId,
       childId,
       parentId,
       depth,
-      provider: event?.provider ?? "deepseek",
-      model: event?.model ?? "",
+      provider: recordProvider,
+      model: recordModel,
       startedAt: event?.startedAt ?? Date.now(),
       endedAt: null,
       stopReason: null,
@@ -1657,7 +2290,7 @@ export function apply(ctx, config = {}) {
     syncAgentMetadata(agentState, agent);
 
     // CRITICAL RULE 1: Never block or steer when children are still running
-    if (hasRunningChildren(ctx, state, agentId)) {
+    if (await hasRunningChildren(ctx, state, agentId)) {
       agentState.waitingForChildren = true;
       return;
     }
@@ -1692,7 +2325,22 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    // 2. Check for invalid closed-set reason in `nao_divididas`
+    // 2. Check for a fabricated `profundidade` in any emitted `topologia` receipt
+    if (!violationCode) {
+      const maxObservedDepth = Math.max(
+        agentState.depth,
+        agentState.maxObservedSubtreeDepth
+      );
+      for (const receipt of receipts) {
+        if (receipt.profundidade > maxObservedDepth) {
+          violationCode = "FABRICATED_RECEIPT_PROFUNDIDADE";
+          violationReason = `Receipt claims profundidade=${receipt.profundidade} in etapa=${receipt.etapa}, but runtime observed max subtree depth ${maxObservedDepth}.`;
+          break;
+        }
+      }
+    }
+
+    // 3. Check for invalid closed-set reason in `nao_divididas`
     if (!violationCode) {
       for (const receipt of receipts) {
         if (!receipt.validReasons) {
@@ -1703,16 +2351,11 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    // 3. Check coordinator eligibility and omitted mandatory delegation / pre-delegation read cap / sequential execution
-    const hasBudget = !(
-      agentState.budget === 0 &&
-      (agentState.extraBudget === 0 || agentState.extraBudget === null)
-    );
+    // 4. Check coordinator eligibility and omitted mandatory delegation / pre-delegation read cap / sequential execution
     const toolsAllowSubagent = checkToolsAllowSubagent(agent);
     const isEligibleForDelegation =
       agentState.depth < maxDepth &&
       agentState.mode !== "PLANNING" &&
-      hasBudget &&
       !agentState.hasUserNoDelegateInstruction &&
       toolsAllowSubagent;
 
@@ -1831,10 +2474,166 @@ export function apply(ctx, config = {}) {
     }
   };
 
+  const onAgentRequest = async (payload = {}, next) => {
+    const resolved =
+      typeof next === "function" ? (await next()) ?? {} : payload?.config ?? {};
+    const agent = payload?.agent ?? null;
+    const agentId = agent?.id ?? payload?.agentId ?? "default";
+    const agentState = ensureAgentState(state, agentId, agent);
+    syncAgentMetadata(agentState, agent);
+
+    if (effectiveAgentDepth(agent, agentState) === 0) {
+      const provider = resolved?.provider ?? agent?.options?.provider;
+      const model = resolved?.model ?? agent?.options?.model;
+      if (provider && model) {
+        const reasoningEffort =
+          resolved?.reasoningEffort ?? agent?.options?.reasoningEffort;
+        state.rootBrainRoute = {
+          provider,
+          model,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+        };
+      }
+      return resolved;
+    }
+
+    const isWorker = shouldUseWorkerPool(
+      effectiveAgentDepth(agent, agentState)
+    );
+
+    if (!isWorker) {
+      // depth=1 is a Brain and inherits the depth=0 route.
+      if (state.rootBrainRoute?.provider && state.rootBrainRoute?.model) {
+        return {
+          ...resolved,
+          provider: state.rootBrainRoute.provider,
+          model: state.rootBrainRoute.model,
+          ...(state.rootBrainRoute.reasoningEffort
+            ? { reasoningEffort: state.rootBrainRoute.reasoningEffort }
+            : {}),
+        };
+      }
+      return resolved;
+    }
+
+    const route = selectWorkerRoute(state, {
+      excludeProviders: agentState.failedProvidersInStep,
+    });
+    if (!route) {
+      state.allWorkersExhausted = true;
+      state.exhaustedReason = WORKER_EXHAUSTED_MESSAGE;
+      await interruptActiveSubagents(ctx, state);
+      await steerRootOnExhaustion(ctx, state, WORKER_EXHAUSTED_MESSAGE);
+      const error = new Error(WORKER_EXHAUSTED_MESSAGE);
+      error.code = "ALL_WORKER_PROVIDERS_EXHAUSTED";
+      throw error;
+    }
+
+    if (state.allWorkersExhausted) {
+      state.allWorkersExhausted = false;
+      state.exhaustedReason = null;
+      clearExhaustionSteerFlags(state);
+    }
+    agentState.currentProvider = route.provider;
+    agentState.currentModel = route.model;
+    agentState.currentReasoningEffort = route.reasoningEffort;
+
+    return {
+      ...resolved,
+      provider: route.provider,
+      model: route.model,
+      reasoningEffort: route.reasoningEffort,
+    };
+  };
+
+  const onAgentRequestError = async (payload = {}, next) => {
+    const delegate = () =>
+      typeof next === "function" ? next() : undefined;
+
+    if (payload?.signal?.aborted) {
+      return await delegate();
+    }
+
+    const agent = payload?.agent ?? null;
+    const agentId = agent?.id ?? payload?.agentId ?? "default";
+    const agentState = ensureAgentState(state, agentId, agent);
+    syncAgentMetadata(agentState, agent);
+
+    const isWorker = shouldUseWorkerPool(
+      effectiveAgentDepth(agent, agentState)
+    );
+    if (!isWorker) {
+      return await delegate();
+    }
+
+    const failedProvider =
+      payload?.provider ??
+      agentState.currentProvider ??
+      state.config?.workerProviders?.[0]?.provider ??
+      null;
+    if (!(agentState.failedProvidersInStep instanceof Set)) {
+      agentState.failedProvidersInStep = new Set();
+    }
+    if (failedProvider) {
+      agentState.failedProvidersInStep.add(failedProvider);
+    }
+
+    const failureMessage =
+      payload?.failure?.message ??
+      String(payload?.failure ?? "unknown error");
+    const cooldownMs =
+      state.config?.providerCooldownMs ?? DEFAULT_PROVIDER_COOLDOWN_MS;
+    const health = failedProvider
+      ? state.providerHealth instanceof Map
+        ? state.providerHealth.get(failedProvider)
+        : null
+      : null;
+
+    if (health) {
+      health.failures = (health.failures ?? 0) + 1;
+      health.lastError = failureMessage;
+      health.status = "cooldown";
+      health.cooldownUntil = Date.now() + cooldownMs;
+    }
+
+    const nextRoute = selectWorkerRoute(state, {
+      excludeProviders: agentState.failedProvidersInStep,
+    });
+
+    if (nextRoute) {
+      state.rotations.push({
+        agentId,
+        depth: agentState.depth,
+        turn: payload?.turn ?? agentState.turnIndex,
+        step: payload?.step ?? 0,
+        fromProvider: failedProvider,
+        toProvider: nextRoute.provider,
+        model: nextRoute.model,
+        reasoningEffort: nextRoute.reasoningEffort,
+        code: payload?.failure?.code ?? "ERROR",
+        reason: health?.lastError ?? failureMessage,
+        timestamp: Date.now(),
+      });
+      agentState.currentProvider = nextRoute.provider;
+      agentState.currentModel = nextRoute.model;
+      agentState.currentReasoningEffort = nextRoute.reasoningEffort;
+      // Retry the same step immediately; agent/request then routes it to nextRoute.
+      return { kind: "retry" };
+    }
+
+    state.allWorkersExhausted = true;
+    state.exhaustedReason = WORKER_EXHAUSTED_MESSAGE;
+    await interruptActiveSubagents(ctx, state);
+    await steerRootOnExhaustion(ctx, state, WORKER_EXHAUSTED_MESSAGE);
+    return undefined;
+  };
+
   state.handlers = {
     "agent/created": onAgentCreated,
     "agent/pre-step": onAgentPreStep,
     "tools/pre-execute": onToolsPreExecute,
+    "agent/request": onAgentRequest,
+    "agent/request-error": onAgentRequestError,
     "subagent/start": onSubagentStart,
     "subagent/end": onSubagentEnd,
     "agent/turn-stopping": onAgentTurnStopping,
@@ -1844,6 +2643,8 @@ export function apply(ctx, config = {}) {
     ctx.on("agent/created", onAgentCreated);
     ctx.on("agent/pre-step", onAgentPreStep);
     ctx.on("tools/pre-execute", onToolsPreExecute);
+    ctx.on("agent/request", onAgentRequest);
+    ctx.on("agent/request-error", onAgentRequestError, { prepend: true });
     ctx.on("subagent/start", onSubagentStart);
     ctx.on("subagent/end", onSubagentEnd);
     ctx.on("agent/turn-stopping", onAgentTurnStopping);
@@ -1857,6 +2658,9 @@ export default {
   CLOSED_SET_REASONS,
   WORKFLOWS_MODES,
   RULE_FILE_BASENAMES,
+  DEFAULT_WORKER_PROVIDERS,
+  shouldUseWorkerPool,
+  selectWorkerRoute,
   isRuleFilePath,
   stripNonExecutableJs,
   inspectWorkflow,

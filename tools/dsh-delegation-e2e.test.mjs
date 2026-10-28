@@ -16,6 +16,9 @@ import { zstdDecompressSync } from "node:zlib";
 import {
   name as pluginName,
   CLOSED_SET_REASONS,
+  DEFAULT_WORKER_PROVIDERS,
+  shouldUseWorkerPool,
+  selectWorkerRoute,
   WORKFLOWS_MODES,
   RULE_FILE_BASENAMES,
   isRuleFilePath,
@@ -24,6 +27,12 @@ import {
   getEnforcementState,
   apply as applyDelegationEnforcement,
 } from "../plugins/dsh-delegation-enforcement/index.mjs";
+
+const EXPECTED_WORKER_PROVIDERS = Object.freeze([
+  { provider: "opencode-go", model: "deepseek-v4.1-flash", reasoningEffort: "max" },
+  { provider: "command-code", model: "deepseek/deepseek-v4.1-flash-fast", reasoningEffort: "max" },
+  { provider: "open-design", model: "deepseek-v4.1-flash", reasoningEffort: "max" },
+]);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..");
@@ -59,7 +68,12 @@ function createDshRuntimeHarness(options = {}) {
   };
 
   const listeners = new Map();
-  const agents = new Map();
+  const agentRecords = [];
+  const agentRegistry = {
+    get: (id) => agentRecords.find((entry) => entry.id === id) ?? null,
+    list: () => [...agentRecords],
+    roots: () => agentRecords.filter((entry) => !entry.parentId),
+  };
   const childrenByParent = new Map();
   let activePoolCount = 0;
   let peakPoolConcurrency = 0;
@@ -72,6 +86,25 @@ function createDshRuntimeHarness(options = {}) {
     },
     resolveMaxDepth: () => maxDepth,
     listChildren: (parentId) => childrenByParent.get(parentId) ?? [],
+    interruptByParentCalls: [],
+    async interruptByParent(childSessionId, parentSessionId, mode = "continuable") {
+      this.interruptByParentCalls.push({
+        childSessionId,
+        parentSessionId,
+        mode,
+      });
+      const child = agentRegistry.get(childSessionId);
+      if (!child) return false;
+      if (typeof child.cancel === "function") {
+        await child.cancel(
+          { code: "ALL_WORKER_PROVIDERS_EXHAUSTED", message: "worker pool exhausted" },
+          { parentSessionId, mode }
+        );
+      } else if (typeof child.interrupt === "function") {
+        child.interrupt();
+      }
+      return true;
+    },
     listDescendants: (rootId) => {
       const result = [];
       const queue = [...(childrenByParent.get(rootId) ?? [])];
@@ -102,7 +135,7 @@ function createDshRuntimeHarness(options = {}) {
     },
     get(serviceName) {
       if (serviceName === "subagents") return subagentsService;
-      if (serviceName === "agents") return agents;
+      if (serviceName === "agents") return agentRegistry;
       return undefined;
     },
   };
@@ -120,8 +153,6 @@ function createDshRuntimeHarness(options = {}) {
     depth = 0,
     prompt = "",
     mode = undefined,
-    budget = undefined,
-    extraBudget = undefined,
     readOnly = undefined,
     cwd = REPO_ROOT,
     source = "create",
@@ -132,14 +163,14 @@ function createDshRuntimeHarness(options = {}) {
       parentId,
       depth,
       mode,
-      budget,
-      extraBudget,
       readOnly,
       cwd,
       status: "running",
       state: "running",
       steeredMessages: [],
       interrupted: false,
+      cancelled: false,
+      cancelCalls: [],
       session: {
         header: {
           type: "session",
@@ -168,22 +199,29 @@ function createDshRuntimeHarness(options = {}) {
         this.status = "inactive";
         this.state = "inactive";
       },
+      async cancel(cause, options) {
+        this.cancelled = true;
+        this.cancelCalls.push({ cause, options });
+        this.status = "inactive";
+        this.state = "inactive";
+      },
     };
 
-    agents.set(id, agent);
+    agentRecords.push(agent);
     await ctx.emit("agent/created", { agent, source });
     return agent;
   }
 
   async function executeTool(agent, toolName, args = {}, impl = async () => ({ ok: true })) {
+    const execPayload = {
+      agent,
+      agentId: agent.id,
+      name: toolName,
+      arguments: args,
+    };
     const decision = await ctx.emit(
       "tools/pre-execute",
-      {
-        agent,
-        agentId: agent.id,
-        name: toolName,
-        arguments: args,
-      },
+      execPayload,
       async () => ({ kind: "allow" })
     );
     if (decision && decision.kind === "deny") {
@@ -193,7 +231,8 @@ function createDshRuntimeHarness(options = {}) {
       err.decision = decision;
       throw err;
     }
-    return await impl(args);
+    const effectiveArgs = execPayload.arguments ?? args;
+    return await impl(effectiveArgs);
   }
 
   async function spawnSubagent(
@@ -300,7 +339,7 @@ function createDshRuntimeHarness(options = {}) {
     ctx,
     enforcementState,
     subagentsService,
-    agents,
+    agents: agentRegistry,
     createSessionAgent,
     executeTool,
     spawnSubagent,
@@ -391,25 +430,25 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     const chain = [root];
     await harness.spawnSubagent(root, {
       childId: "chain-depth-1",
-      prompt: "mode=DELIVER depth=1 budget=3 extra_budget=1\nRole: Coordinator",
+      prompt: "mode=DELIVER depth=1\nRole: Coordinator",
       workFn: async (d1) => {
         chain.push(d1);
         await harness.spawnSubagent(d1, {
           childId: "chain-depth-2",
           prompt:
-            "mode=DELIVER depth=2 budget=2 extra_budget=1\nRole: Coordinator",
+            "mode=DELIVER depth=2\nRole: Coordinator",
           workFn: async (d2) => {
             chain.push(d2);
             await harness.spawnSubagent(d2, {
               childId: "chain-depth-3",
               prompt:
-                "mode=DELIVER depth=3 budget=1 extra_budget=1\nRole: Coordinator",
+                "mode=DELIVER depth=3\nRole: Coordinator",
               workFn: async (d3) => {
                 chain.push(d3);
                 await harness.spawnSubagent(d3, {
                   childId: "chain-depth-4",
                   prompt:
-                    "mode=DELIVER depth=4 budget=0 extra_budget=0\nRole: Terminal Executor",
+                    "mode=DELIVER depth=4\nRole: Terminal Executor",
                   workFn: async (d4) => {
                     chain.push(d4);
                     return "depth-4-terminal-ok";
@@ -491,7 +530,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       id: "coord-parallel-1",
       depth: 1,
       prompt:
-        "mode=DELIVER depth=1 budget=3 extra_budget=1\nRole: Mission Coordinator\nThree independent fronts: front_a, front_b, front_c.",
+        "mode=DELIVER depth=1\nRole: Mission Coordinator\nThree independent fronts: front_a, front_b, front_c.",
     });
     await harness.ctx.emit("agent/pre-step", { agent: coordinator, step: 0 });
 
@@ -505,7 +544,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     const launchFront = (id) =>
       harness.spawnSubagent(coordinator, {
         childId: id,
-        prompt: `mode=DELIVER depth=2 budget=0 extra_budget=0\nRole: Executor for Front ${id}`,
+        prompt: `mode=DELIVER depth=2\nRole: Executor for Front ${id}`,
         workFn: async () => {
           arrivedCount += 1;
           if (arrivedCount === 3) {
@@ -546,7 +585,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       id: "prog-discovery-d1",
       depth: 1,
       prompt:
-        "mode=DELIVER depth=1 budget=4 extra_budget=1\nRole: Mission Coordinator\nBroad mission: audit and modernize the telemetry pipeline.",
+        "mode=DELIVER depth=1\nRole: Mission Coordinator\nBroad mission: audit and modernize the telemetry pipeline.",
     });
 
     await harness.ctx.emit("agent/pre-step", { agent: d1Coordinator, step: 0 });
@@ -576,12 +615,12 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       harness.spawnSubagent(d1Coordinator, {
         childId: "prog-d2-parser",
         prompt:
-          "mode=DELIVER depth=2 budget=0 extra_budget=0\nRole: Executor for Front parser_subproblem",
+          "mode=DELIVER depth=2\nRole: Executor for Front parser_subproblem",
       }),
       harness.spawnSubagent(d1Coordinator, {
         childId: "prog-d2-exporter",
         prompt:
-          "mode=DELIVER depth=2 budget=0 extra_budget=0\nRole: Executor for Front exporter_subproblem",
+          "mode=DELIVER depth=2\nRole: Executor for Front exporter_subproblem",
       }),
     ]);
 
@@ -609,7 +648,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       id: "enf-coord-1",
       depth: 1,
       prompt:
-        "mode=DELIVER depth=1 budget=2 extra_budget=1\nRole: Mission Coordinator\nTwo independent fronts: Front 1 and Front 2.",
+        "mode=DELIVER depth=1\nRole: Mission Coordinator\nTwo independent fronts: Front 1 and Front 2.",
     });
     await harness.ctx.emit("agent/pre-step", { agent: coord, step: 0 });
 
@@ -635,12 +674,12 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       harness.spawnSubagent(coord, {
         childId: "enf-c1",
         prompt:
-          "mode=DELIVER depth=2 budget=0 extra_budget=0\nRole: Executor for Front front_1",
+          "mode=DELIVER depth=2\nRole: Executor for Front front_1",
       }),
       harness.spawnSubagent(coord, {
         childId: "enf-c2",
         prompt:
-          "mode=DELIVER depth=2 budget=0 extra_budget=0\nRole: Executor for Front front_2",
+          "mode=DELIVER depth=2\nRole: Executor for Front front_2",
       }),
     ]);
 
@@ -657,7 +696,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       id: "enf-stubborn",
       depth: 1,
       prompt:
-        "mode=DELIVER depth=1 budget=2 extra_budget=1\nRole: Mission Coordinator\nTwo independent fronts: Front A and Front B.",
+        "mode=DELIVER depth=1\nRole: Mission Coordinator\nTwo independent fronts: Front A and Front B.",
     });
     await harness.ctx.emit("agent/pre-step", { agent: stubborn, step: 0 });
 
@@ -695,7 +734,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       id: "enf-waiting-parent",
       depth: 1,
       prompt:
-        "mode=DELIVER depth=1 budget=2 extra_budget=1\nRole: Mission Coordinator\nMultiple independent fronts.",
+        "mode=DELIVER depth=1\nRole: Mission Coordinator\nMultiple independent fronts.",
     });
     await harness.ctx.emit("agent/pre-step", { agent: waitingParent, step: 0 });
     await harness.ctx.emit("subagent/start", {
@@ -722,7 +761,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       id: "atomic-agent-1",
       depth: 1,
       prompt:
-        "mode=DELIVER depth=1 budget=1 extra_budget=0\nRole: Executor for Front fix_typo\nFix a 1-line typo in README.md.",
+        "mode=DELIVER depth=1\nRole: Executor for Front fix_typo\nFix a 1-line typo in README.md.",
     });
 
     await harness.ctx.emit("agent/pre-step", { agent: atomicAgent, step: 0 });
@@ -749,7 +788,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(harness.enforcementState.violations.length, 0);
   });
 
-  it("Scenario G (Capacity and depth boundaries): enforces ActivationPool limit, budget=0 exception, depth=4 cutoff, and backend capability checks", async () => {
+  it("Scenario G (Capacity, depth=2 workers, and depth boundaries): enforces ActivationPool limit, rotates all three worker providers, stops a depth=2 worker and its active child through AgentRegistry/cancel/interruptByParent on total exhaustion, blocks depth=5, and checks backend capability", async () => {
     // 1. Exhausted ActivationPool capacity rejects immediately without queueing
     const capHarness = createDshRuntimeHarness({ maxActiveSubagents: 2 });
     const capRoot = await capHarness.createSessionAgent({
@@ -766,12 +805,12 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
 
     const p1 = capHarness.spawnSubagent(capRoot, {
       childId: "cap-c1",
-      prompt: "mode=DELIVER depth=1 budget=0 extra_budget=0",
+      prompt: "mode=DELIVER depth=1",
       workFn: () => holdPromise,
     });
     const p2 = capHarness.spawnSubagent(capRoot, {
       childId: "cap-c2",
-      prompt: "mode=DELIVER depth=1 budget=0 extra_budget=0",
+      prompt: "mode=DELIVER depth=1",
       workFn: () => holdPromise,
     });
 
@@ -780,44 +819,182 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       () =>
         capHarness.spawnSubagent(capRoot, {
           childId: "cap-c3-overflow",
-          prompt: "mode=DELIVER depth=1 budget=0 extra_budget=0",
+          prompt: "mode=DELIVER depth=1",
         }),
       (err) => err.code === "ACTIVATION_LIMIT_REACHED"
     );
     releaseSlots();
     await Promise.all([p1, p2]);
 
-    // 2. Zero budget recorded as nao_divididas=<frente>:budget=0 without spawning
-    const zeroBudgetAgent = await capHarness.createSessionAgent({
-      id: "zero-budget-agent",
-      depth: 2,
-      prompt:
-        "mode=DELIVER depth=2 budget=0 extra_budget=0\nTwo fronts: f1, f2 but budget is 0.",
+    // 2. Worker provider rotation: sequential chain, retry, full stop, and depth=0 steer
+    assert.deepEqual(DEFAULT_WORKER_PROVIDERS, EXPECTED_WORKER_PROVIDERS);
+    assert.equal(shouldUseWorkerPool(0, false, false), false);
+    assert.equal(shouldUseWorkerPool(1, true, true), false);
+    assert.equal(shouldUseWorkerPool(1, false, false), false);
+    assert.equal(shouldUseWorkerPool(2, false, false), true);
+    assert.equal(shouldUseWorkerPool(2, true, true), true);
+    assert.equal(shouldUseWorkerPool(3, false, false), true);
+    assert.equal(shouldUseWorkerPool(4, false, false), true);
+    assert.equal(typeof capHarness.agents.get, "function");
+    assert.equal(typeof capHarness.agents.list, "function");
+    assert.equal(typeof capHarness.agents.roots, "function");
+    assert.equal(capHarness.agents instanceof Map, false);
+    assert.deepEqual(capHarness.agents.roots().map((agent) => agent.id), ["cap-root"]);
+
+    const providerState = capHarness.enforcementState;
+    const firstRoute = selectWorkerRoute(providerState, { now: Date.now() });
+    assert.deepEqual(firstRoute, EXPECTED_WORKER_PROVIDERS[0]);
+
+    const brainSeed = {
+      provider: "brain-provider",
+      model: "brain-model",
+      reasoningEffort: "high",
+    };
+    const brainRoute = await capHarness.ctx.emit(
+      "agent/request",
+      { agent: capRoot, turn: null, step: 0 },
+      async () => brainSeed
+    );
+    assert.equal(brainRoute.provider, brainSeed.provider);
+    assert.equal(brainRoute.model, brainSeed.model);
+
+    const depthOneCoordinator = await capHarness.createSessionAgent({
+      id: "provider-depth1-coordinator",
+      depth: 1,
+      prompt: "mode=DELIVER depth=1\nRole: Mission Coordinator for two independent fronts",
     });
     await capHarness.ctx.emit("agent/pre-step", {
-      agent: zeroBudgetAgent,
+      agent: depthOneCoordinator,
       step: 0,
     });
-    await capHarness.ctx.emit("agent/turn-stopping", {
-      agent: zeroBudgetAgent,
-      turn: {
-        text: "topologia etapa=2 frentes=f1,f2 paralelas=1 despachados=0 profundidade=2 nao_divididas=f1:budget=0,f2:budget=0",
-      },
+    assert.equal(shouldUseWorkerPool(1, true, true), false);
+    const depthOneRoute = await capHarness.ctx.emit(
+      "agent/request",
+      { agent: depthOneCoordinator, turn: null, step: 0 },
+      async () => brainSeed
+    );
+    assert.equal(depthOneRoute.provider, brainSeed.provider);
+    assert.equal(depthOneRoute.model, brainSeed.model);
+
+    const providerWorker = await capHarness.createSessionAgent({
+      id: "provider-worker-2",
+      depth: 2,
+      prompt: "mode=DELIVER depth=2\nRole: Executor for Front provider_rotation",
     });
-    assert.equal(zeroBudgetAgent.steeredMessages.length, 0);
+    await capHarness.ctx.emit("agent/pre-step", {
+      agent: providerWorker,
+      step: 0,
+    });
+    const workerRoute = await capHarness.ctx.emit(
+      "agent/request",
+      { agent: providerWorker, turn: null, step: 0 },
+      async () => brainSeed
+    );
+    assert.deepEqual(workerRoute, EXPECTED_WORKER_PROVIDERS[0]);
+
+    const activeWorkerChild = await capHarness.createSessionAgent({
+      id: "provider-active-child",
+      parentId: providerWorker.id,
+      depth: 3,
+      prompt: "mode=DELIVER depth=3\nRole: Executor for Front active_child",
+    });
+    await capHarness.ctx.emit("subagent/start", {
+      runId: "run-provider-active-child",
+      childId: activeWorkerChild.id,
+      parentId: providerWorker.id,
+      depth: 3,
+      provider: "opencode-go",
+      model: "deepseek-v4.1-flash",
+      reasoningEffort: "max",
+    });
+
+    const failProvider = (provider) =>
+      capHarness.ctx.emit(
+        "agent/request-error",
+        {
+          agent: providerWorker,
+          turn: null,
+          step: 0,
+          provider,
+          failure: {
+            code: "QUOTA_EXHAUSTED",
+            message: `${provider} worker quota exhausted`,
+          },
+        },
+        async () => undefined
+      );
+
+    assert.deepEqual(await failProvider("opencode-go"), { kind: "retry" });
+    assert.deepEqual(await failProvider("command-code"), { kind: "retry" });
+    assert.notDeepEqual(await failProvider("open-design"), { kind: "retry" });
+
+    assert.equal(providerState.allWorkersExhausted, true);
+    assert.equal(typeof providerState.exhaustedReason, "string");
+    assert.ok(providerState.exhaustedReason.length > 0);
+    assert.ok(providerState.rotations.length >= 2);
+    for (const rotation of providerState.rotations) {
+      assert.ok(EXPECTED_WORKER_PROVIDERS.some((route) => route.provider === rotation.fromProvider));
+      assert.ok(
+        rotation.toProvider === null ||
+          EXPECTED_WORKER_PROVIDERS.some((route) => route.provider === rotation.toProvider)
+      );
+      assert.ok(typeof rotation.model === "string" && rotation.model.length > 0);
+      assert.equal(rotation.reasoningEffort, "max");
+    }
+    const healthValues =
+      providerState.providerHealth instanceof Map
+        ? [...providerState.providerHealth.values()]
+        : Object.values(providerState.providerHealth ?? {});
+    assert.ok(
+      healthValues.some(
+        (entry) =>
+          entry &&
+          (entry.status === "unavailable" ||
+            entry.status === "cooldown" ||
+            Number(entry.cooldownUntil) > Date.now())
+      ),
+      "at least one failed provider must be cooling down"
+    );
+    assert.equal(selectWorkerRoute(providerState, { now: Date.now() }), null);
+    assert.ok(capHarness.agents.list().some((agent) => agent.id === activeWorkerChild.id));
+    assert.equal(activeWorkerChild.interrupted || activeWorkerChild.cancelled, true);
+    const childControl = capHarness.subagentsService.interruptByParentCalls.find(
+      (call) => call.childSessionId === activeWorkerChild.id
+    );
+    assert.ok(childControl, "the child must be stopped through subagents.interruptByParent");
+    assert.equal(childControl.parentSessionId, providerWorker.id);
+    assert.equal(childControl.mode, "continuable");
+    assert.ok(
+      activeWorkerChild.cancelCalls.length > 0,
+      "the child must be cancelled through the host cancel(cause, options) surface"
+    );
+    assert.equal(activeWorkerChild.cancelCalls[0].cause.kind, "parent");
+    assert.ok(
+      capRoot.steeredMessages.some((message) =>
+        /quota|exhaust|esgot/i.test(JSON.stringify(message))
+      ),
+      "depth=0 must be steered with the worker quota exhaustion notice"
+    );
+    await assert.rejects(
+      () =>
+        capHarness.executeTool(providerWorker, "subagent", {
+          prompt: "mode=DELIVER depth=2",
+        }),
+      (err) => err.code === "ALL_WORKER_PROVIDERS_EXHAUSTED"
+    );
 
     // 3. Depth 4 cutoff blocks subagent tool with SubagentDepthError / DEPTH_LIMIT_REACHED
     const d4Agent = await capHarness.createSessionAgent({
       id: "d4-cutoff-agent",
       depth: 4,
       prompt:
-        "mode=DELIVER depth=4 budget=0 extra_budget=0\nRole: Terminal Executor",
+        "mode=DELIVER depth=4\nRole: Terminal Executor",
     });
     await capHarness.ctx.emit("agent/pre-step", { agent: d4Agent, step: 0 });
     await assert.rejects(
       () =>
         capHarness.executeTool(d4Agent, "subagent", {
-          prompt: "mode=DELIVER depth=5 budget=0 extra_budget=0",
+          prompt: "mode=DELIVER depth=5",
         }),
       (err) =>
         err.name === "SubagentDepthError" && err.code === "DEPTH_LIMIT_REACHED"
@@ -836,10 +1013,31 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       () =>
         unsupportedHarness.spawnSubagent(unsupRoot, {
           childId: "unsup-child",
-          prompt: "mode=DELIVER depth=1 budget=0 extra_budget=0",
+          prompt: "mode=DELIVER depth=1",
         }),
       (err) => err.code === "UNSUPPORTED_BACKEND_CAPABILITY"
     );
+
+    // 5. tools/pre-execute can replace exec.arguments and impl receives the effective args
+    const argsHarness = createDshRuntimeHarness();
+    const argsAgent = await argsHarness.createSessionAgent({
+      id: "args-agent",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER",
+    });
+    argsHarness.ctx.on("tools/pre-execute", async (payload) => {
+      if (payload.name === "echo") {
+        payload.arguments = { ...payload.arguments, rewritten: true };
+      }
+      return { kind: "allow" };
+    });
+    const effective = await argsHarness.executeTool(
+      argsAgent,
+      "echo",
+      { value: "original" },
+      async (args) => args
+    );
+    assert.deepEqual(effective, { value: "original", rewritten: true });
   });
 
   it("Scenario H (Quality and review): enforces independent read-only reviewer, rejects self-review, and requires fix + re-review on P0-P2 defects before APROVADA", async () => {
@@ -847,13 +1045,13 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     const coordinator = await harness.createSessionAgent({
       id: "review-coord",
       depth: 1,
-      prompt: "mode=DELIVER depth=1 budget=4 extra_budget=1\nRole: Coordinator",
+      prompt: "mode=DELIVER depth=1\nRole: Coordinator",
     });
 
     const implRun = await harness.spawnSubagent(coordinator, {
       childId: "author-impl-1",
       prompt:
-        "mode=DELIVER depth=2 budget=0 extra_budget=0\nRole: Executor for Front feature_x",
+        "mode=DELIVER depth=2\nRole: Executor for Front feature_x",
       workFn: async (implAgent) => {
         await harness.executeTool(implAgent, "write", {
           file_path: "src/feature-x.js",
@@ -893,7 +1091,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     const reviewRound1 = await harness.spawnSubagent(coordinator, {
       childId: "independent-reviewer-1",
       prompt:
-        "mode=DELIVER depth=2 budget=0 extra_budget=0\nRole: Independent Reviewer (read-only reviewer)",
+        "mode=DELIVER depth=2\nRole: Independent Reviewer (read-only reviewer)",
       workFn: async (revAgent) => {
         await assert.rejects(
           () =>
@@ -926,7 +1124,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     const reviewRound2 = await harness.spawnSubagent(coordinator, {
       childId: "independent-reviewer-2",
       prompt:
-        "mode=DELIVER depth=2 budget=0 extra_budget=0\nRole: Independent Reviewer (read-only reviewer)",
+        "mode=DELIVER depth=2\nRole: Independent Reviewer (read-only reviewer)",
       workFn: async () => ({ verdict: "APROVADA", openP0ToP2Count: 0 }),
     });
 
@@ -949,21 +1147,21 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         parentId: "persist-root-0",
         depth: 1,
         prompt:
-          "mode=DELIVER depth=1 budget=3 extra_budget=1\nRole: Mission Coordinator",
+          "mode=DELIVER depth=1\nRole: Mission Coordinator",
       });
       await harness1.ctx.emit("agent/pre-step", { agent: parent1, step: 0 });
       await harness1.spawnSubagent(parent1, {
         childId: "persist-child-2a",
-        prompt: "mode=DELIVER depth=2 budget=0 extra_budget=0",
+        prompt: "mode=DELIVER depth=2",
       });
       await harness1.spawnSubagent(parent1, {
         childId: "persist-child-2b",
         prompt:
-          "mode=DELIVER depth=2 budget=1 extra_budget=0\nRole: Coordinator",
+          "mode=DELIVER depth=2\nRole: Coordinator",
         workFn: async (c2b) => {
           await harness1.spawnSubagent(c2b, {
             childId: "persist-grandchild-3",
-            prompt: "mode=DELIVER depth=3 budget=0 extra_budget=0",
+            prompt: "mode=DELIVER depth=3",
           });
         },
       });
@@ -1011,7 +1209,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         parentId: persistedHeader.parentSession,
         depth: persistedHeader.delegationDepth,
         prompt:
-          "mode=DELIVER depth=1 budget=1 extra_budget=1\nRole: Mission Coordinator",
+          "mode=DELIVER depth=1\nRole: Mission Coordinator",
         source: "resume",
         persistedEvents,
       });
@@ -1056,7 +1254,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     await assert.rejects(
       () =>
         harness.executeTool(planningAgent, "subagent", {
-          prompt: "mode=PLANNING depth=1 budget=1 extra_budget=0",
+          prompt: "mode=PLANNING depth=1",
         }),
       (err) => err.code === "PLANNING_NO_DELEGATION"
     );
@@ -1102,7 +1300,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     });
     const interruptedRun = await harness.spawnSubagent(delivRoot, {
       childId: "reg-interrupted-child",
-      prompt: "mode=DELIVER depth=1 budget=0 extra_budget=0",
+      prompt: "mode=DELIVER depth=1",
       workFn: async (child) => {
         child.interrupt();
         return "cancelled";
@@ -1145,7 +1343,16 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       );
     }
 
-    assert.equal(CLOSED_SET_REASONS.length, 8);
+    assert.equal(CLOSED_SET_REASONS.length, 7);
+    assert.deepEqual(CLOSED_SET_REASONS, [
+      "unica",
+      "dependente",
+      "escrita_compartilhada",
+      "sequenciada",
+      "capacidade",
+      "limite_profundidade",
+      "instrucao_usuario",
+    ]);
     assert.equal(WORKFLOWS_MODES.length, 4);
     assert.equal(RULE_FILE_BASENAMES.length, 6);
     assert.equal(detectWorkflowsContext("$workflows mode=DELIVER").mode, "DELIVER");

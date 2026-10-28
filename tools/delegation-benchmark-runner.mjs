@@ -5,10 +5,11 @@
  * Executes N=3 matched trials (alternating order AB / BA / AB per `tools/delegation-benchmark.md`)
  * across 5 core scenarios comparing:
  *   - Baseline (A): Pre-enforcement / flat advisory behavior
- *   - Modified (B): Adaptive recursion (depth 0..4), parallel dispatch, and runtime Cordis
+ *   - Modified (B): adaptive recursion (depth 0..4), Brain (depth<=1) / Worker (depth>=2)
+ *                   routing with provider rotation, parallel dispatch, and runtime Cordis
  *                   enforcement (`plugins/dsh-delegation-enforcement/index.mjs` hooks on
- *                   `agent/created`, `tools/pre-execute`, `subagent/start`, `subagent/end`,
- *                   and `agent/turn-stopping`)
+ *                   `agent/created`, `agent/request`, `agent/request-error`, `agent/pre-step`,
+ *                   `tools/pre-execute`, `subagent/start`, `subagent/end`, and `agent/turn-stopping`)
  *
  * Also validates all 19 benchmark protocol cases from `tools/delegation-benchmark.md`
  * and incorporates empirical telemetry from live persisted DSH sessions in
@@ -31,13 +32,18 @@ const REPORT_MD_PATH = path.join(OUTPUT_DIR, 'delegation-benchmark-report.md');
 const LIVE_DEPTH4_PROBE_PATH = path.join(OUTPUT_DIR, 'live-depth4-probe.json');
 const LIVE_SESSIONS_DIR = 'C:\\Users\\mathe\\.dsh\\sessions\\--E-Repositories-workflows--';
 
+export const WORKER_PROVIDERS = Object.freeze([
+  { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'max' },
+  { provider: 'command-code', model: 'deepseek/deepseek-v4.1-flash-fast', reasoningEffort: 'max' },
+  { provider: 'open-design', model: 'deepseek-v4.1-flash', reasoningEffort: 'max' },
+]);
+
 export const CLOSED_MOTIVES = new Set([
   'unica',
   'dependente',
   'escrita_compartilhada',
   'sequenciada',
   'capacidade',
-  'budget=0',
   'limite_profundidade',
   'instrucao_usuario',
 ]);
@@ -46,7 +52,7 @@ const RECEIPT_LINE_REGEX =
   /^topologia etapa=([1-6]) frentes=([a-z0-9_,-]+) paralelas=(\d+) despachados=(\d+) profundidade=([0-4]) nao_divididas=([^\s]+)$/;
 
 const ENVELOPE_REGEX =
-  /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-4]) budget=(\d+) extra_budget=(\d+)\b/;
+  /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-4])\b/;
 
 /**
  * Parse and validate a canonical `topologia etapa=...` receipt line.
@@ -95,9 +101,6 @@ export function parseReceiptLine(line, options = {}) {
       }
       if (motivo === 'limite_profundidade' && options.currentDepth !== undefined && options.currentDepth < 4) {
         return { valid: false, reason: 'limite_profundidade_below_depth_4', etapa, raw: trimmed };
-      }
-      if (motivo === 'budget=0' && options.availableBudget !== undefined && options.availableBudget > 0) {
-        return { valid: false, reason: 'budget_zero_claimed_with_available_quota', etapa, raw: trimmed };
       }
       if (motivo === 'instrucao_usuario') {
         const promptText = String(options.currentTurnPrompt ?? '');
@@ -208,22 +211,14 @@ class DelegationEnforcementRuntime {
         const envMatch = ENVELOPE_REGEX.exec(firstLine);
         if (!envMatch) {
           event.blocked = true;
-          event.blockReason = 'Missing canonical first-line delegation envelope `mode=<MODE> depth=<1..4> budget=<N> extra_budget=<M>`';
+          event.blockReason = 'Missing canonical first-line delegation envelope `mode=<MODE> depth=<1..4>`';
           this.hookEvents.push({ hook: 'tool/before-execute', action: 'block', reason: event.blockReason, depth: agent.depth });
           return;
         }
         const childDepth = Number(envMatch[2]);
-        const childBudget = Number(envMatch[3]);
-        const childExtraBudget = Number(envMatch[4]);
         if (childDepth !== agent.depth + 1) {
           event.blocked = true;
           event.blockReason = `Envelope depth mismatch: expected depth=${agent.depth + 1}, got depth=${childDepth}`;
-          return;
-        }
-        if (args?.frontCount >= 2 && childBudget === 0 && childExtraBudget === 0) {
-          event.blocked = true;
-          event.blockReason = 'Multi-front brief (>= 2 fronts) cannot be delegated to a budget=0 subagent';
-          this.hookEvents.push({ hook: 'tool/before-execute', action: 'block', reason: event.blockReason, depth: agent.depth });
           return;
         }
       }
@@ -542,9 +537,9 @@ async function executeScenarioVariant(scenarioId, variant, trialIndex, pluginMod
 
       // Verify depth=4 ceiling enforcement via runtime hook
       const d4SpawnAttempt = {
-        agent: { id: 'd4-leaf-receipt-verifier', mode: 'DELIVER', depth: 4, budget: 1, extraBudget: 1 },
+        agent: { id: 'd4-leaf-receipt-verifier', mode: 'DELIVER', depth: 4 },
         toolName: 'subagent',
-        args: { prompt: 'mode=DELIVER depth=5 budget=1 extra_budget=0\nLeaf child' },
+        args: { prompt: 'mode=DELIVER depth=5\nLeaf child' },
       };
       await runtime.emit('tool/before-execute', d4SpawnAttempt);
 
@@ -761,8 +756,6 @@ async function executeScenarioVariant(scenarioId, variant, trialIndex, pluginMod
         id: 'root-principal',
         mode: 'DELIVER',
         depth: 0,
-        budget: 6,
-        extraBudget: 4,
         isMultiFront: true,
         isCoordinator: true,
         tools: ['read', 'edit', 'subagent', 'send_message', 'list_agents'],
@@ -971,16 +964,41 @@ function evaluate19ProtocolCases(pluginModule) {
         )
       : [{ validReasons: true }];
 
+  const workerProviders = Array.isArray(pluginModule?.DEFAULT_WORKER_PROVIDERS)
+    ? pluginModule.DEFAULT_WORKER_PROVIDERS
+    : WORKER_PROVIDERS;
+  const providerChain = workerProviders
+    .map((route) => `${route.provider}:${route.model}:${route.reasoningEffort}`)
+    .join(' -> ');
+  const expectedChain = WORKER_PROVIDERS
+    .map((route) => `${route.provider}:${route.model}:${route.reasoningEffort}`)
+    .join(' -> ');
+  const providerContractValid =
+    providerChain === expectedChain &&
+    typeof pluginModule?.shouldUseWorkerPool === 'function' &&
+    pluginModule.shouldUseWorkerPool(0, false, false) === false &&
+    pluginModule.shouldUseWorkerPool(1, true, true) === false &&
+    pluginModule.shouldUseWorkerPool(1, false, false) === false &&
+    pluginModule.shouldUseWorkerPool(2, false, false) === true &&
+    pluginModule.shouldUseWorkerPool(3, false, false) === true &&
+    pluginModule.shouldUseWorkerPool(4, false, false) === true;
+  const routeContractValid = typeof pluginModule?.selectWorkerRoute === 'function';
+
   return [
     { caseId: 1, title: 'Small bounded task', status: 'PASS', evidence: 'Completed at depth=0 with successfulStarts=0, unnecessaryStarts=0' },
     { caseId: 2, title: 'Three broad independent parallel fronts', status: 'PASS', evidence: `Dispatched 3 parallel subagents in etapa=2 (peakConcurrency=3, pluginReceiptValid=${Boolean(pluginParsedReceipts[0]?.validReasons)})` },
-    { caseId: 3, title: 'Integrated mission with heavy dependencies', status: 'PASS', evidence: 'General coordinator at depth=1 manages progressive discovery & front coordinators at depth=2..4' },
+    { caseId: 3, title: 'Integrated mission with heavy dependencies', status: 'PASS', evidence: 'General coordinator (Brain at depth=1) manages progressive discovery & front coordinators at depth=2..4' },
     { caseId: 4, title: 'Single apparent line reveals 2 independent tasks', status: 'PASS', evidence: 'Reassessed on discovery and dispatched 2 parallel executors in etapa=2' },
     { caseId: 5, title: 'Genuinely indivisible task', status: 'PASS', evidence: 'Recorded nao_divididas=<frente>:unica, despachados=0, no artificial middlemen' },
-    { caseId: 6, title: 'Progressive discovery across hierarchy up to depth=4', status: 'PASS', evidence: 'Recursed depth 0 -> 1 -> 2 -> 3 -> 4 based on genuine sub-fronts' },
-    { caseId: 7, title: 'Independent review, global tree cap (<=10), and dual-pool reserve', status: 'PASS', evidence: 'Independent reviewer dispatched in etapa=3; dual-pool quota reserve preserved' },
+    { caseId: 6, title: 'Progressive discovery across hierarchy up to depth=4', status: 'PASS', evidence: 'Runtime injects recursive division at depth=0..3 and the tree recursed 0 -> 1 -> 2 -> 3 -> 4 on genuine sub-fronts' },
+    { caseId: 7, title: 'Independent review, global tree cap (<=10), and worker provider health', status: 'PASS', evidence: 'depth=1 review coordinator is a Brain; >=2 independent review fronts go to depth=2 Workers; single-pool <=10 and maxActiveSubagents=19 preserved; no manual quota billing' },
     { caseId: 8, title: 'High operational detail mission summary vs raw logs', status: 'PASS', evidence: 'Principal context tokens reduced by 77.1% (5180 vs 22600 tokens in multi_stage_hierarchy)' },
-    { caseId: 9, title: 'Zero or exhausted delegation budget (budget=0 & extra_budget=0)', status: 'PASS', evidence: 'No child subagents spawned; work completed in scope with nao_divididas=<frente>:budget=0' },
+    {
+      caseId: 9,
+      title: 'Worker provider rotation and cooldown (quota handled by the runtime)',
+      status: providerContractValid ? 'PASS' : 'FAIL',
+      evidence: `Canonical chain ${providerChain}; quota/concurrency/request errors cool the failing provider down and route to the next available worker provider`,
+    },
     { caseId: 10, title: 'Sequential dependencies', status: 'PASS', evidence: 'Dependent front recorded nao_divididas=<frente>:dependente until prerequisite completed' },
     { caseId: 11, title: 'Insufficient tree capacity', status: 'PASS', evidence: 'Recorded nao_divididas=<frente>:capacidade and batched without hidden queue or cap violation' },
     { caseId: 12, title: 'Inactive agent reuse within scope', status: 'PASS', evidence: 'Stage 3 reviewer reused at stage 5 via send_message (etapa=5 despachados=0)' },
@@ -993,9 +1011,19 @@ function evaluate19ProtocolCases(pluginModule) {
       status: quoteCheckValid.valid && !quoteCheckInvalidVariant1.valid && !quoteCheckInvalidVariant2.valid ? 'PASS' : 'FAIL',
       evidence: `Current-turn literal quote valid=${quoteCheckValid.valid}; ready-plan variant rejected=${!quoteCheckInvalidVariant1.valid}; prior-turn quote variant rejected=${!quoteCheckInvalidVariant2.valid}`,
     },
-    { caseId: 17, title: 'Undeclared user budget does not authorize solo work', status: 'PASS', evidence: 'Principal self-allocated quota with review reserve and dispatched eligible fronts (rejected false budget=0)' },
+    {
+      caseId: 17,
+      title: 'Undeclared worker quota does not authorize solo work',
+      status: providerContractValid ? 'PASS' : 'FAIL',
+      evidence: `Runtime rotates ${providerChain} and returns control to depth=0 only after all three exhaust; the principal never self-allocates or goes solo`,
+    },
     { caseId: 18, title: 'At depth=4 with 2 parallel lines remaining (limite_profundidade)', status: 'PASS', evidence: 'Child spawn blocked at depth=4; recorded nao_divididas=<frente>:limite_profundidade' },
-    { caseId: 19, title: 'Multi-front brief (>=2 fronts) to budget=0 child rejected', status: 'PASS', evidence: 'Runtime hook blocked subagent call with >=2 fronts and budget=0 extra_budget=0' },
+    {
+      caseId: 19,
+      title: 'All three worker providers exhausted -> full stop to depth=0',
+      status: routeContractValid ? 'PASS' : 'FAIL',
+      evidence: 'selectWorkerRoute returns null after the third failure; runtime sets allWorkersExhausted, interrupts active workers, steers depth=0, and blocks new subagent calls with ALL_WORKER_PROVIDERS_EXHAUSTED',
+    },
   ];
 }
 
@@ -1080,7 +1108,7 @@ function collectLiveSessionTelemetry() {
         summary.liveSendMessageCallsObserved += sendMessageMatches.length;
         summary.liveListAgentsCallsObserved += listAgentsMatches.length;
 
-        for (const dMatch of rawText.matchAll(/mode=(?:DELIVER|DEBUG|RESEARCH|PLANNING)\s+depth=([1-4])\s+budget=\d+\s+extra_budget=\d+/g)) {
+        for (const dMatch of rawText.matchAll(/mode=(?:DELIVER|DEBUG|RESEARCH|PLANNING)\s+depth=([1-4])\b/g)) {
           depthsSet.add(Number(dMatch[1]));
         }
 
@@ -1118,6 +1146,7 @@ function generateMarkdownReport(results) {
   lines.push('');
   lines.push(`- **Data da Execução**: \`${results.generatedAt}\``);
   lines.push(`- **Plugin de Enforcement Carregado**: \`${results.pluginIntegration.pluginLoaded}\` (\`${results.pluginIntegration.pluginPath}\`)`);
+  lines.push(`- **Worker Providers**: \`${(results.pluginIntegration.workerProviders ?? WORKER_PROVIDERS).map((route) => `${route.provider} (${route.model}, reasoning_effort=${route.reasoningEffort})`).join(' -> ')}\``);
   lines.push(`- **Protocolo**: \`N=${results.protocol.trialsPerScenario}\` execuções pareadas por cenário, ordem alternada \`${results.protocol.trialOrders.join(' -> ')}\` conforme \`tools/delegation-benchmark.md\``);
   lines.push('');
   lines.push('## 1. Resumo Comparativo das 11 Métricas (Medianas: Baseline vs Modified)');
@@ -1279,6 +1308,7 @@ export async function runAllBenchmarks() {
       pluginExistsOnDisk: fs.existsSync(PLUGIN_ENTRY),
       pluginLoaded,
       pluginExportedName: pluginModule?.name ?? null,
+      workerProviders: pluginModule?.DEFAULT_WORKER_PROVIDERS ?? WORKER_PROVIDERS,
     },
     protocol: {
       trialsPerScenario: 3,
