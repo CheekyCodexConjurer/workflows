@@ -32,6 +32,7 @@ const EXPECTED_WORKER_PROVIDERS = Object.freeze([
   { provider: "opencode-go", model: "deepseek-v4.1-flash", reasoningEffort: "max" },
   { provider: "command-code", model: "deepseek/deepseek-v4.1-flash-fast", reasoningEffort: "max" },
   { provider: "open-design", model: "deepseek-v4.1-flash", reasoningEffort: "max" },
+  { provider: "openai-codex", model: "gpt-6-luna", reasoningEffort: "max" },
 ]);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -926,7 +927,8 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
 
     assert.deepEqual(await failProvider("opencode-go"), { kind: "retry" });
     assert.deepEqual(await failProvider("command-code"), { kind: "retry" });
-    assert.notDeepEqual(await failProvider("open-design"), { kind: "retry" });
+    assert.deepEqual(await failProvider("open-design"), { kind: "retry" });
+    assert.notDeepEqual(await failProvider("openai-codex"), { kind: "retry" });
 
     assert.equal(providerState.allWorkersExhausted, true);
     assert.equal(typeof providerState.exhaustedReason, "string");

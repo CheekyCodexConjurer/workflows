@@ -9,7 +9,7 @@
 - 集成和依赖重大时可把整个使命交给总协调者，即使子任务未发现；不可分工作不制造子任务或中间人，禁纯转发提示。
 - 简单或不可分直接执行；少量独立线平面委派；多条宽广前线设协调者。数量与层级按收益和容量定，禁绕过强制分派。
 - **运行时与策略边界**：DSH Runtime（`dsh-delegation-enforcement` 与原生 `subagents`）负责生命周期、`maxDepth=4`、准入并发（`ActivationPool`、`maxActiveSubagents=19`、单池≤10）、实际执行、遥测（`subagent/start`、`subagent/end`、`listDescendants`）、权限强制、`agent.steer()` 停轮、`depth=0..3` 递归规则注入、Worker 提供方轮换及完成/取消；Workflows 策略负责使命/执行委派、层级协调职责（`depth=0` 主代理、`depth=1` 使命协调者、`depth=2` 前线协调/执行者、`depth=3` 子协调/执行者、`depth=4` 终端执行者）、战略决策边界、独立性判定、并行优先级、独审与 P0–P2 闭环及 `topologia` 回执。任何层级均可递归委派，`depth=4` 是上限而非目标；依赖按序。
-- **Brain/Worker 路由**：`depth=0` 与 `depth=1` 一律为 Brain；`depth=1` 继承 `depth=0` 模型（含审查协调/审查者），故 Brain 不参与轮换。`depth=2..4` 一律为 Worker（含 `depth=2` 前线协调者、`depth=3` 子协调者、`depth=4` 终端执行者），统一 `DeepSeek V4.1 Flash`、`reasoning_effort="max"`。Worker 提供方按 `opencode-go`（`deepseek-v4.1-flash`）→ `command-code`（`deepseek/deepseek-v4.1-flash-fast`）→ `open-design`（`deepseek-v4.1-flash`）顺序轮换；配额耗尽、并发上限或任何请求错误时，`dsh-delegation-enforcement` 立即切到下一可用提供方，并给故障方临时冷却，窗口恢复后可重新入选。三方同时耗尽或不可用时，运行时停止全部 Worker，把控制权交回 `depth=0`，由其报告全部 Worker 配额耗尽；不得据此单干、手工计费或改写提供方。委派首行只写 `mode=<MODE> depth=<1..4>`，不附带额度字段。
+- **Brain/Worker 路由**：`depth=0` 与 `depth=1` 一律为 Brain；`depth=1` 继承 `depth=0` 模型（含审查协调/审查者），故 Brain 不参与轮换。`depth=2..4` 一律为 Worker（含 `depth=2` 前线协调者、`depth=3` 子协调者、`depth=4` 终端执行者），统一 `DeepSeek V4.1 Flash`、`reasoning_effort="max"`。Worker 提供方按 `opencode-go`（`deepseek-v4.1-flash`）→ `command-code`（`deepseek/deepseek-v4.1-flash-fast`）→ `open-design`（`deepseek-v4.1-flash`）→ `openai-codex`（`gpt-6-luna`）顺序轮换；配额耗尽、并发上限或任何请求错误时，`dsh-delegation-enforcement` 立即切到下一可用提供方，并给故障方临时冷却，窗口恢复后可重新入选。四方同时耗尽或不可用时，运行时停止全部 Worker，把控制权交回 `depth=0`，由其报告全部 Worker 配额耗尽；不得据此单干、手工计费或改写提供方。委派首行只写 `mode=<MODE> depth=<1..4>`，不附带额度字段。
 
 ## 递归分派与拓扑回执
 
@@ -35,7 +35,7 @@
 
 ## 容量、提供方与复用
 
-- 提供方轮换、冷却与三方全停由运行时负责，策略层不手工分配额度或记账。全树活动≤19、单池≤10（主占 1 槽，子代理≤9），容量不足不排队，依赖按序；不得因配额耗尽改走单干。
+- 提供方轮换、冷却与四方全停由运行时负责，策略层不手工分配额度或记账。全树活动≤19、单池≤10（主占 1 槽，子代理≤9），容量不足不排队，依赖按序；不得因配额耗尽改走单干。
 - **前缀缓存复用**：Brain 到 `depth=2` Worker 跨模型/提供方，用干净 `subagent` 与封闭简报（前缀缓存不共享）；同提供方 Worker 间（`depth=2 -> 3`、`depth=3 -> 4`）需父已读上下文时，用 `subagent_fork` 或复用 `inactive` 代理 `send_message` 以复用前缀缓存；运行时注入只进回合上下文，不改固定系统提示。
 - 新波/阶段、依赖解除、容量或提供方错误、中断后，只调一次 `list_agents({ scope: "descendants" })` 核全树；有效 `running` 占槽，无效先结束，`inactive=0` 可在相符权限与范围下复用。等待期遵 `AGENTS.md` 禁轮询与探委派区。
 

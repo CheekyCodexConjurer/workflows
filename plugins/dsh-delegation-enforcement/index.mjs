@@ -46,10 +46,16 @@ export const DEFAULT_WORKER_PROVIDERS = Object.freeze([
     model: "deepseek-v4.1-flash",
     reasoningEffort: "max",
   }),
+  Object.freeze({
+    provider: "openai-codex",
+    model: "gpt-6-luna",
+    reasoningEffort: "max",
+  }),
 ]);
 
 const DEFAULT_PROVIDER_COOLDOWN_MS = 600_000;
 export const DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS = 15_000;
+export const DEFAULT_MAX_CONCURRENT_PER_PROVIDER = 10;
 const DEFAULT_WORKER_REASONING_EFFORT = "max";
 
 const TRANSIENT_PROVIDER_ERROR_CODES = new Set([
@@ -84,6 +90,9 @@ const HARD_PROVIDER_ERROR_CODES = new Set([
 const TRANSIENT_PROVIDER_MESSAGE_RE =
   /^(?:HTTP\s*)?50[0234]\b\s*[:{]|\bHTTP\s+50[0234]\b|HTTP\/[\d.]+\s+50[0234]\b|\b(?:status|code|error|http_code|response_code)[\s:="']*50[0234]\b|workspace_billing_scope_unavailable|ttft_admission_refused|context deadline exceeded|Client\.Timeout|ECONNRESET|ETIMEDOUT/i;
 
+const CONCURRENCY_LIMIT_MESSAGE_RE =
+  /\btier_limit_exceeded\b|\bconcurrency[_\s]+limit[_\s]+exceeded\b|\bmembership\s+concurrency\s+limit\b|\btoo[_\s]+many[_\s]+concurrent\b/i;
+
 const RETRY_AFTER_HINT_RE =
   /retry(?:\s+shortly)?\s*(?:\(\s*)?(?:after|in)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|seconds?|m|min|minutes?)\b/i;
 
@@ -109,7 +118,10 @@ export function isTransientProviderFailure(failure, failureMessage = "") {
   if (code && HARD_PROVIDER_ERROR_CODES.has(code)) {
     return false;
   }
-  if (code && TRANSIENT_PROVIDER_ERROR_CODES.has(code)) {
+  if (
+    code === "TIER_LIMIT_EXCEEDED" ||
+    (code && TRANSIENT_PROVIDER_ERROR_CODES.has(code))
+  ) {
     return true;
   }
   const msg =
@@ -122,7 +134,10 @@ export function isTransientProviderFailure(failure, failureMessage = "") {
       : typeof actualFailure === "string"
       ? actualFailure
       : "";
-  return TRANSIENT_PROVIDER_MESSAGE_RE.test(msg);
+  return (
+    TRANSIENT_PROVIDER_MESSAGE_RE.test(msg) ||
+    CONCURRENCY_LIMIT_MESSAGE_RE.test(msg)
+  );
 }
 
 /**
@@ -219,9 +234,9 @@ export function resolveProviderCooldownMs(
 }
 
 const WORKER_EXHAUSTED_MESSAGE =
-  "All worker providers (opencode-go, command-code, open-design) are out of quota or unavailable.";
+  "All worker providers (opencode-go, command-code, open-design, openai-codex) are out of quota or unavailable.";
 const WORKER_EXHAUSTED_RETURN_REASON =
-  "All worker providers (opencode-go, command-code, open-design) are out of quota or unavailable. Returning control to depth=0.";
+  "All worker providers (opencode-go, command-code, open-design, openai-codex) are out of quota or unavailable. Returning control to depth=0.";
 const WORKER_EXHAUSTED_STEER_MESSAGE = `[DSH Delegation Enforcement] ALL_WORKER_PROVIDERS_EXHAUSTED: ${WORKER_EXHAUSTED_MESSAGE} All active workers have been stopped; stop delegation and report to the user that all worker providers are out of quota.`;
 
 /**
@@ -236,12 +251,104 @@ export function shouldUseWorkerPool(depth) {
 }
 
 /**
- * Sequential provider selection with cooldown recovery. Expired cooldowns flip
- * back to "available" in place, then the first usable provider wins.
+ * Returns the active worker count for a provider, optionally excluding a
+ * requesting agent that is already counted in `health.activeAgents` so an
+ * in-flight worker does not block its own subsequent steps at the cap.
+ */
+export function getProviderActiveCount(
+  state,
+  provider,
+  requestingAgentId = null
+) {
+  const health =
+    state?.providerHealth instanceof Map
+      ? state.providerHealth.get(provider)
+      : null;
+  if (!health) return 0;
+  const hasActiveSet = health.activeAgents instanceof Set;
+  const isSelfActive = Boolean(
+    hasActiveSet &&
+      requestingAgentId !== null &&
+      requestingAgentId !== undefined &&
+      health.activeAgents.has(String(requestingAgentId))
+  );
+  const setSize = hasActiveSet ? health.activeAgents.size : 0;
+  const inFlight =
+    typeof health.inFlightCount === "number" &&
+    Number.isFinite(health.inFlightCount)
+      ? health.inFlightCount
+      : 0;
+  const activeCount =
+    typeof health.activeCount === "number" &&
+    Number.isFinite(health.activeCount)
+      ? health.activeCount
+      : 0;
+  const rawCount = Math.max(setSize, inFlight, activeCount);
+  return isSelfActive ? Math.max(0, rawCount - 1) : rawCount;
+}
+
+/**
+ * Assigns an active worker slot on `provider` for `agentId`, releasing any slot
+ * previously held on another provider when the worker rotates.
+ */
+export function acquireProviderSlot(state, provider, agentId) {
+  if (!state || !provider || !agentId) return;
+  const id = String(agentId);
+  const healthMap =
+    state.providerHealth instanceof Map ? state.providerHealth : null;
+  if (!healthMap) return;
+  for (const [prov, entry] of healthMap.entries()) {
+    if (prov !== provider && entry?.activeAgents instanceof Set) {
+      entry.activeAgents.delete(id);
+    }
+  }
+  const health = healthMap.get(provider);
+  if (health) {
+    if (!(health.activeAgents instanceof Set)) {
+      health.activeAgents = new Set();
+    }
+    health.activeAgents.add(id);
+  }
+}
+
+/**
+ * Releases `agentId` from `provider`'s active worker set (and from all other
+ * providers' `activeAgents` sets so rotated workers never leak slots).
+ */
+export function releaseProviderSlot(state, provider, agentId) {
+  if (!state) return;
+  const healthMap =
+    state.providerHealth instanceof Map ? state.providerHealth : null;
+  if (!healthMap) return;
+  const targetAgentId =
+    agentId !== undefined && agentId !== null
+      ? String(agentId)
+      : typeof provider === "string" && !healthMap.has(provider)
+      ? provider
+      : null;
+  if (!targetAgentId) return;
+  if (provider && healthMap.has(provider)) {
+    const health = healthMap.get(provider);
+    if (health?.activeAgents instanceof Set) {
+      health.activeAgents.delete(targetAgentId);
+    }
+  }
+  for (const entry of healthMap.values()) {
+    if (entry?.activeAgents instanceof Set) {
+      entry.activeAgents.delete(targetAgentId);
+    }
+  }
+}
+
+/**
+ * Sequential provider selection with cooldown recovery and per-provider
+ * concurrency overflow. Expired cooldowns flip back to "available" in place,
+ * providers at `>= maxConcurrentPerProvider` are skipped without entering
+ * cooldown, and the first usable provider wins.
  */
 export function selectWorkerRoute(
   state,
-  { now = Date.now(), excludeProviders = null } = {}
+  { now = Date.now(), excludeProviders = null, requestingAgentId = null } = {}
 ) {
   if (!state || typeof state !== "object") return null;
   const configured = state.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
@@ -249,6 +356,10 @@ export function selectWorkerRoute(
   const healthMap =
     state.providerHealth instanceof Map ? state.providerHealth : null;
   const excluded = excludeProviders instanceof Set ? excludeProviders : null;
+  const maxConcurrent = Number(
+    state.config?.maxConcurrentPerProvider ??
+      DEFAULT_MAX_CONCURRENT_PER_PROVIDER
+  );
 
   for (const route of roster) {
     if (!route || typeof route.provider !== "string") continue;
@@ -263,6 +374,15 @@ export function selectWorkerRoute(
       if (health.status === "cooldown" && now < health.cooldownUntil) continue;
     }
     if (excluded && excluded.has(route.provider)) continue;
+
+    if (Number.isFinite(maxConcurrent) && maxConcurrent > 0) {
+      const activeCount = getProviderActiveCount(
+        state,
+        route.provider,
+        requestingAgentId
+      );
+      if (activeCount >= maxConcurrent) continue;
+    }
 
     return {
       provider: route.provider,
@@ -298,6 +418,10 @@ function initProviderHealth(state, workerProviders) {
       cooldownUntil: prior.cooldownUntil ?? 0,
       failures: prior.failures ?? 0,
       lastError: prior.lastError ?? null,
+      activeAgents:
+        prior.activeAgents instanceof Set ? prior.activeAgents : new Set(),
+      inFlightCount:
+        typeof prior.inFlightCount === "number" ? prior.inFlightCount : 0,
     });
   }
   state.providerHealth = healthMap;
@@ -812,10 +936,10 @@ const NON_USER_MESSAGE_SOURCE_KINDS = new Set([
 ]);
 
 const RELAY_OR_SYSTEM_TEXT_PREFIX =
-  /^\s*(?:Agent\s+\S+\s+sent a message:|Background subagent\s+\S+\s+(?:finished|was stopped|ran out of room|declined|failed|ended abnormally)|\[dsh-delegation-enforcement\]|\[DSH Delegation Enforcement\]|\[model changed:)/i;
+  /^\s*(?:Agent\s+\S+\s+sent a message:|Background subagent\s+\S+\s+(?:finished|was stopped|ran out of room|declined|failed|ended abnormally)|\[dsh-delegation-enforcement\]|\[DSH Delegation Enforcement\]|MANDATORY RECURSIVE DIVISION:|\[model changed:)/i;
 
 const RELAY_OR_SYSTEM_SEGMENT_TAIL =
-  /(?:^|\n)\s*(?:Agent\s+\S+\s+sent a message:|Background subagent\s+\S+\s+(?:finished|was stopped|ran out of room|declined|failed|ended abnormally)|\[dsh-delegation-enforcement\]|\[DSH Delegation Enforcement\]|\[model changed:)[\s\S]*$/i;
+  /(?:^|\n)\s*(?:Agent\s+\S+\s+sent a message:|Background subagent\s+\S+\s+(?:finished|was stopped|ran out of room|declined|failed|ended abnormally)|\[dsh-delegation-enforcement\]|\[DSH Delegation Enforcement\]|MANDATORY RECURSIVE DIVISION:|\[model changed:)[\s\S]*$/i;
 
 /**
  * Returns true when a message or text chunk is a subagent relay (`send_message`),
@@ -964,9 +1088,11 @@ export function detectWorkflowsContext(messagesOrText) {
     const chunk = stripChildRelayAndSystemSegments(rawChunk);
     if (!chunk.trim()) continue;
 
+    const isRootTriggerChunk = /^\s*\$workflows\b/i.test(chunk);
+
     // A chunk carrying a delegation header is the agent's own brief: it decides the
     // role, so inherited parent history and quoted topology receipts must not leak in.
-    if (DELEGATION_HEADER_TEST.test(chunk)) {
+    if (!isRootTriggerChunk && DELEGATION_HEADER_TEST.test(chunk)) {
       hasDelegationHeader = true;
       isMultiFront = false;
       isCoordinator = false;
@@ -975,13 +1101,15 @@ export function detectWorkflowsContext(messagesOrText) {
     }
     const chunkForRoleCues = chunk.replace(TOPOLOGY_LINE, " ");
 
-    const delegationHeaderRe =
-      /\bmode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\s+depth\s*=\s*(\d+)(?:\s+budget\s*=\s*\d+)?(?:\s+extra_budget\s*=\s*\d+)?/gi;
     let m;
-    while ((m = delegationHeaderRe.exec(chunk)) !== null) {
-      mode = m[1].toUpperCase();
-      depth = Number(m[2]);
-      isWorkflows = true;
+    if (!isRootTriggerChunk) {
+      const delegationHeaderRe =
+        /\bmode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\s+depth\s*=\s*(\d+)(?:\s+budget\s*=\s*\d+)?(?:\s+extra_budget\s*=\s*\d+)?/gi;
+      while ((m = delegationHeaderRe.exec(chunk)) !== null) {
+        mode = m[1].toUpperCase();
+        depth = Number(m[2]);
+        isWorkflows = true;
+      }
     }
 
     const workflowsTriggerRe =
@@ -993,7 +1121,7 @@ export function detectWorkflowsContext(messagesOrText) {
       } else if (!mode) {
         mode = "PLANNING";
       }
-      if (depth === null) {
+      if (depth === null || isRootTriggerChunk) {
         depth = 0;
       }
     }
@@ -1005,9 +1133,11 @@ export function detectWorkflowsContext(messagesOrText) {
       isWorkflows = true;
     }
 
-    const depthMatch = chunk.match(/\bdepth\s*=\s*(\d+)\b/i);
-    if (depthMatch) {
-      depth = Number(depthMatch[1]);
+    if (!isRootTriggerChunk) {
+      const depthMatch = chunk.match(/\bdepth\s*=\s*(\d+)\b/i);
+      if (depthMatch) {
+        depth = Number(depthMatch[1]);
+      }
     }
 
     // Check explicit user instruction not to delegate
@@ -1223,6 +1353,20 @@ function createAgentState(agentId, initial = {}) {
   };
 }
 
+function isAuthoritativeRootAgent(agentObj) {
+  if (!agentObj || typeof agentObj !== "object") return false;
+  const header = agentObj?.session?.header;
+  const headerDepth = Number(header?.delegationDepth ?? NaN);
+  if (headerDepth === 0) return true;
+  if (Number.isFinite(headerDepth) && headerDepth > 0) return false;
+  const propDepth = Number(
+    agentObj?.options?.subagentDepth ?? agentObj?.depth ?? NaN
+  );
+  if (Number.isFinite(propDepth) && propDepth > 0) return false;
+  if (header?.origin === "user") return true;
+  return false;
+}
+
 function ensureAgentState(state, agentId, agentObj = null) {
   const id = String(agentId || agentObj?.id || "default");
   let agentState = state.agents.get(id);
@@ -1231,6 +1375,11 @@ function ensureAgentState(state, agentId, agentObj = null) {
     state.agents.set(id, agentState);
   } else if (agentObj && !agentState.agent) {
     agentState.agent = agentObj;
+  }
+  if (isAuthoritativeRootAgent(agentObj)) {
+    agentState.depth = 0;
+    agentState._hasAuthoritativeDepth = true;
+    agentState.parentId = null;
   }
   if (agentObj) {
     syncAgentMetadata(agentState, agentObj);
@@ -1241,10 +1390,19 @@ function ensureAgentState(state, agentId, agentObj = null) {
 function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
   if (!agentObj && !extraMessagesOrPrompt) return agentState;
 
-  const authDepth = authoritativeHeaderDepth(agentObj);
-  if (authDepth !== null) {
-    agentState.depth = authDepth;
+  if (isAuthoritativeRootAgent(agentObj)) {
+    agentState.depth = 0;
     agentState._hasAuthoritativeDepth = true;
+    agentState.parentId = null;
+  } else {
+    const authDepth = authoritativeHeaderDepth(agentObj);
+    if (authDepth !== null) {
+      agentState.depth = authDepth;
+      agentState._hasAuthoritativeDepth = true;
+      if (authDepth === 0) {
+        agentState.parentId = null;
+      }
+    }
   }
 
   if (
@@ -1312,6 +1470,13 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
       detected.depth > 0
     ) {
       agentState.depth = Math.max(agentState.depth, detected.depth);
+    } else if (
+      !agentState._hasAuthoritativeDepth &&
+      agentObj &&
+      !isChildAgent(agentObj, agentState) &&
+      agentState.depth === 0
+    ) {
+      agentState._hasAuthoritativeDepth = true;
     }
     if (detected.isWorkflows) {
       agentState.isWorkflows = true;
@@ -1334,6 +1499,13 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
     if (detected.readOnly) {
       agentState.readOnly = true;
     }
+  } else if (
+    !agentState._hasAuthoritativeDepth &&
+    agentObj &&
+    !isChildAgent(agentObj, agentState) &&
+    agentState.depth === 0
+  ) {
+    agentState._hasAuthoritativeDepth = true;
   }
 
   if (agentState.mode === "PLANNING" || agentState.mode === "RESEARCH") {
@@ -1446,12 +1618,24 @@ function resolveAgentDepth(agent, agentState = null) {
  */
 function isChildAgent(agent, agentState = null) {
   try {
+    const effAgent = agent ?? agentState?.agent ?? null;
+    if (isAuthoritativeRootAgent(effAgent)) {
+      return false;
+    }
+    const header = effAgent?.session?.header;
+    if (
+      agentState?._hasAuthoritativeDepth &&
+      Number(agentState.depth) === 0 &&
+      !agentState.parentId
+    ) {
+      return false;
+    }
     if (agentState?.parentId) return true;
     return Boolean(
-      agent?.parentId ??
-        agent?.parentSessionId ??
-        agent?.session?.header?.parentSession ??
-        agent?.options?.parentSessionId
+      effAgent?.parentId ??
+        effAgent?.parentSessionId ??
+        header?.parentSession ??
+        effAgent?.options?.parentSessionId
     );
   } catch {
     return false;
@@ -1589,6 +1773,13 @@ async function interruptActiveSubagents(ctx, state, originAgent = null) {
         const childId = String(
           candidate.id ?? candidateState?.agentId ?? ""
         );
+        if (childId) {
+          releaseProviderSlot(
+            state,
+            candidateState?.currentProvider ?? null,
+            childId
+          );
+        }
         const parentSessionId =
           candidateState?.parentId ??
           candidate?.parentId ??
@@ -1742,16 +1933,32 @@ async function steerRootOnExhaustion(
 
 /**
  * Forked children stay on the parent's active provider to reuse its prefix
- * cache; every other delegation uses sequential provider selection.
+ * cache when that provider is healthy and under the concurrency cap; every
+ * other delegation (or concurrency overflow) uses sequential provider selection.
  */
-function resolveWorkerRouteForChild(state, agentState, toolName) {
-  if (toolName === "subagent_fork" && agentState.depth >= 2) {
+function resolveWorkerRouteForChild(
+  state,
+  agentState,
+  toolName,
+  { excludeProviders = null, requestingAgentId = null } = {}
+) {
+  const maxConcurrent = Number(
+    state?.config?.maxConcurrentPerProvider ??
+      DEFAULT_MAX_CONCURRENT_PER_PROVIDER
+  );
+  const excluded = excludeProviders instanceof Set ? excludeProviders : null;
+
+  if (toolName === "subagent_fork" && agentState?.depth >= 2) {
     const preferredProvider = agentState.currentProvider;
-    const health = preferredProvider
-      ? state.providerHealth instanceof Map
-        ? state.providerHealth.get(preferredProvider)
-        : null
-      : null;
+    const isExcluded = Boolean(
+      preferredProvider && excluded?.has(preferredProvider)
+    );
+    const health =
+      preferredProvider && !isExcluded
+        ? state.providerHealth instanceof Map
+          ? state.providerHealth.get(preferredProvider)
+          : null
+        : null;
     if (
       health &&
       health.status === "cooldown" &&
@@ -1760,7 +1967,12 @@ function resolveWorkerRouteForChild(state, agentState, toolName) {
       health.status = "available";
       health.cooldownUntil = 0;
     }
-    if (health?.status === "available") {
+    const underConcurrencyCap =
+      !Number.isFinite(maxConcurrent) ||
+      maxConcurrent <= 0 ||
+      getProviderActiveCount(state, preferredProvider, requestingAgentId) <
+        maxConcurrent;
+    if (health?.status === "available" && underConcurrencyCap) {
       const roster = state.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
       const preferredRoute = Array.isArray(roster)
         ? roster.find((route) => route?.provider === preferredProvider)
@@ -1778,7 +1990,7 @@ function resolveWorkerRouteForChild(state, agentState, toolName) {
       }
     }
   }
-  return selectWorkerRoute(state);
+  return selectWorkerRoute(state, { excludeProviders, requestingAgentId });
 }
 
 /**
@@ -1826,16 +2038,19 @@ function resolveBrainRouteForAgent(ctx, state, agent, agentState) {
       const p = reqCfg?.provider ?? parentObj?.options?.provider;
       const m = reqCfg?.model ?? parentObj?.options?.model;
       const e = reqCfg?.reasoningEffort ?? parentObj?.options?.reasoningEffort;
-      if (p && m && effectiveAgentDepth(parentObj, parentState) === 0) {
-        const resolvedParentRoute = {
-          provider: p,
-          model: m,
-          ...(e ? { reasoningEffort: e } : {}),
-        };
-        if (parentState) {
-          parentState.brainRoute = resolvedParentRoute;
+      if (effectiveAgentDepth(parentObj, parentState) === 0) {
+        if (p && m) {
+          const resolvedParentRoute = {
+            provider: p,
+            model: m,
+            ...(e ? { reasoningEffort: e } : {}),
+          };
+          if (parentState) {
+            parentState.brainRoute = resolvedParentRoute;
+          }
+          return resolvedParentRoute;
         }
-        return resolvedParentRoute;
+        break;
       }
     }
     cursorId =
@@ -2172,6 +2387,11 @@ export function apply(ctx, config = {}) {
   state.config = {
     maxDepth: config.maxDepth ?? 4,
     maxActiveSubagents: config.maxActiveSubagents ?? 19,
+    maxConcurrentPerProvider: Number.isFinite(
+      Number(config.maxConcurrentPerProvider)
+    )
+      ? Number(config.maxConcurrentPerProvider)
+      : DEFAULT_MAX_CONCURRENT_PER_PROVIDER,
     maxCorrectionsPerTurn: config.maxCorrectionsPerTurn ?? 2,
     maxPreDelegationProductReads: config.maxPreDelegationProductReads ?? 3,
     ...config,
@@ -2573,6 +2793,10 @@ export function apply(ctx, config = {}) {
           } else {
             stripRouteFromToolArguments(exec, args, rawArgs);
           }
+          const preExecChildId = exec?.childId ?? args?.childId ?? null;
+          if (preExecChildId) {
+            acquireProviderSlot(state, route.provider, preExecChildId);
+          }
         } else {
           const brainRoute = resolveBrainRouteForAgent(
             ctx,
@@ -2743,25 +2967,63 @@ export function apply(ctx, config = {}) {
     let routeForRecord = null;
     const resolveRecordedRoute = () => {
       if (routeForRecord === null) {
+        const isSeededFork = Boolean(
+          childObj?.session?.header?.isSeeded || eventProvider === "fork"
+        );
         routeForRecord =
           depth >= 2
-            ? selectWorkerRoute(state)
+            ? isSeededFork &&
+              parentState.depth >= 2 &&
+              parentState.currentProvider
+              ? resolveWorkerRouteForChild(
+                  state,
+                  parentState,
+                  "subagent_fork",
+                  { requestingAgentId: childId }
+                )
+              : selectWorkerRoute(state, { requestingAgentId: childId })
             : resolveBrainRouteForAgent(ctx, state, childObj, childState);
       }
       return routeForRecord;
     };
+    const maxConcurrent = Number(
+      state.config?.maxConcurrentPerProvider ??
+        DEFAULT_MAX_CONCURRENT_PER_PROVIDER
+    );
+    const candidateOptProvider = childObj?.options?.provider ?? null;
+    const canUseOptProvider =
+      candidateOptProvider &&
+      (depth < 2 ||
+        (state.providerHealth?.get(candidateOptProvider)?.status ===
+          "available" &&
+          (!Number.isFinite(maxConcurrent) ||
+            maxConcurrent <= 0 ||
+            getProviderActiveCount(state, candidateOptProvider, childId) <
+              maxConcurrent)));
     const recordProvider = needsResolvedRoute
-      ? childObj?.options?.provider ??
+      ? (canUseOptProvider ? candidateOptProvider : null) ??
         childState.currentProvider ??
         resolveRecordedRoute()?.provider ??
         "deepseek"
       : eventProvider;
     const recordModel = needsResolvedRoute
-      ? childObj?.options?.model ??
+      ? (canUseOptProvider ? childObj?.options?.model : null) ??
         childState.currentModel ??
         resolveRecordedRoute()?.model ??
         ""
       : event?.model ?? "";
+
+    if (
+      shouldUseWorkerPool(depth) &&
+      state.providerHealth instanceof Map &&
+      state.providerHealth.has(recordProvider)
+    ) {
+      acquireProviderSlot(state, recordProvider, childId);
+      childState.currentProvider = recordProvider;
+      if (recordModel) {
+        childState.currentModel = recordModel;
+      }
+    }
 
     const record = {
       runId,
@@ -2792,6 +3054,9 @@ export function apply(ctx, config = {}) {
     const childId =
       event?.childId ?? event?.agentId ?? event?.child?.id ?? event?.id;
     const childState = childId ? state.agents.get(childId) : null;
+    if (childId) {
+      releaseProviderSlot(state, childState?.currentProvider ?? null, childId);
+    }
     const childObj =
       event?.child ??
       (childId
@@ -2846,6 +3111,9 @@ export function apply(ctx, config = {}) {
       return;
     }
     agentState.waitingForChildren = false;
+    if (shouldUseWorkerPool(effectiveAgentDepth(agent, agentState))) {
+      releaseProviderSlot(state, agentState.currentProvider ?? null, agentId);
+    }
 
     const turnText = extractTurnAssistantText(turn, agent);
     const receipts = parseTopologyReceipts(turnText);
@@ -3091,9 +3359,13 @@ export function apply(ctx, config = {}) {
       parentState.depth >= 2 &&
       parentState.currentProvider &&
       !agentState.failedProvidersInStep?.has(parentState.currentProvider)
-        ? resolveWorkerRouteForChild(state, parentState, "subagent_fork")
+        ? resolveWorkerRouteForChild(state, parentState, "subagent_fork", {
+            excludeProviders: agentState.failedProvidersInStep,
+            requestingAgentId: agentId,
+          })
         : selectWorkerRoute(state, {
             excludeProviders: agentState.failedProvidersInStep,
+            requestingAgentId: agentId,
           });
     if (!route) {
       state.allWorkersExhausted = true;
@@ -3110,6 +3382,7 @@ export function apply(ctx, config = {}) {
       state.exhaustedReason = null;
       clearExhaustionSteerFlags(state);
     }
+    acquireProviderSlot(state, route.provider, agentId);
     agentState.currentProvider = route.provider;
     agentState.currentModel = route.model;
     agentState.currentReasoningEffort = route.reasoningEffort;
@@ -3155,11 +3428,16 @@ export function apply(ctx, config = {}) {
     }
     if (failedProvider) {
       agentState.failedProvidersInStep.add(failedProvider);
+      releaseProviderSlot(state, failedProvider, agentId);
     }
 
     const failureMessage =
       payload?.failure?.message ??
       String(payload?.failure ?? "unknown error");
+    const isConcurrencyRefusal =
+      CONCURRENCY_LIMIT_MESSAGE_RE.test(failureMessage) ||
+      String(payload?.failure?.code ?? "").toLowerCase() ===
+        "tier_limit_exceeded";
     const configuredCooldownMs = state.config?.hasExplicitProviderCooldownMs
       ? state.config?.providerCooldownMs
       : undefined;
@@ -3174,16 +3452,22 @@ export function apply(ctx, config = {}) {
         : null
       : null;
 
+    const nextRoute = selectWorkerRoute(state, {
+      excludeProviders: agentState.failedProvidersInStep,
+      requestingAgentId: agentId,
+    });
+
     if (health) {
       health.failures = (health.failures ?? 0) + 1;
       health.lastError = failureMessage;
-      health.status = "cooldown";
-      health.cooldownUntil = Date.now() + cooldownMs;
+      if (isConcurrencyRefusal && nextRoute) {
+        health.status = "available";
+        health.cooldownUntil = 0;
+      } else {
+        health.status = "cooldown";
+        health.cooldownUntil = Date.now() + cooldownMs;
+      }
     }
-
-    const nextRoute = selectWorkerRoute(state, {
-      excludeProviders: agentState.failedProvidersInStep,
-    });
 
     if (nextRoute) {
       state.rotations.push({
@@ -3199,6 +3483,7 @@ export function apply(ctx, config = {}) {
         reason: health?.lastError ?? failureMessage,
         timestamp: Date.now(),
       });
+      acquireProviderSlot(state, nextRoute.provider, agentId);
       agentState.currentProvider = nextRoute.provider;
       agentState.currentModel = nextRoute.model;
       agentState.currentReasoningEffort = nextRoute.reasoningEffort;
@@ -3221,8 +3506,10 @@ export function apply(ctx, config = {}) {
       }
       const inPlaceRetryRoute = selectWorkerRoute(state, {
         excludeProviders: agentState.failedProvidersInStep,
+        requestingAgentId: agentId,
       });
       if (inPlaceRetryRoute) {
+        acquireProviderSlot(state, inPlaceRetryRoute.provider, agentId);
         agentState.currentProvider = inPlaceRetryRoute.provider;
         agentState.currentModel = inPlaceRetryRoute.model;
         agentState.currentReasoningEffort = inPlaceRetryRoute.reasoningEffort;
@@ -3269,7 +3556,11 @@ export default {
   RULE_FILE_BASENAMES,
   DEFAULT_WORKER_PROVIDERS,
   DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS,
+  DEFAULT_MAX_CONCURRENT_PER_PROVIDER,
   shouldUseWorkerPool,
+  getProviderActiveCount,
+  acquireProviderSlot,
+  releaseProviderSlot,
   selectWorkerRoute,
   isTransientProviderFailure,
   resolveProviderCooldownMs,

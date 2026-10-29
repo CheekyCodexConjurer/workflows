@@ -26,7 +26,7 @@
 ## 分工与并行
 **职责边界**：DSH Runtime（`dsh-delegation-enforcement` 与原生 `subagents`）负责生命周期、递归深度硬限（`maxDepth=4`）、准入并发（`ActivationPool`、`maxActiveSubagents=19`、单池≤10）、实际执行、遥测（`subagent/start`、`subagent/end`、`listDescendants`）、权限强制、`agent.steer()` 停轮、`depth=0..3` 递归规则注入、Worker 提供方轮换及完成/取消。Workflows 策略负责使命/执行委派、`depth=0` 主代理、`depth=1` 使命协调者、`depth=2` 前线协调/执行者、`depth=3` 子协调/执行者、`depth=4` 终端执行者的协调职责、战略边界、独审、P0–P2 闭环及 `topologia` 回执。
 
-**脑力/劳力**：`depth=0` 与 `depth=1` 一律为 Brain（`depth=1` 继承 `depth=0` 模型，含审查协调/审查者）；`depth=2..4` 一律为 Worker（含 `depth=2` 前线协调、`depth=3` 子协调、`depth=4` 终端执行），固定 `DeepSeek V4.1 Flash`、`reasoning_effort="max"`。Worker 由运行时按 `opencode-go`（`deepseek-v4.1-flash`）→ `command-code`（`deepseek/deepseek-v4.1-flash-fast`）→ `open-design`（`deepseek-v4.1-flash`）轮换；配额耗尽、并发上限或请求错误即切下一可用方并冷却故障方；三方全尽则停全部 Worker，交回 `depth=0` 报告。策略不手工计费。
+**脑力/劳力**：`depth=0` 与 `depth=1` 一律为 Brain（`depth=1` 继承 `depth=0` 模型，含审查协调/审查者）；`depth=2..4` 一律为 Worker（含 `depth=2` 前线协调、`depth=3` 子协调、`depth=4` 终端执行），固定 `DeepSeek V4.1 Flash`、`reasoning_effort="max"`。Worker 由运行时按 `opencode-go`（`deepseek-v4.1-flash`）→ `command-code`（`deepseek/deepseek-v4.1-flash-fast`）→ `open-design`（`deepseek-v4.1-flash`）→ `openai-codex`（`gpt-6-luna`）轮换；配额耗尽、并发上限或请求错误即切下一可用方并冷却故障方；四方全尽则停全部 Worker，交回 `depth=0` 报告。策略不手工计费。
 
 **缓存复用**：跨模型 Brain→Worker 用干净 `subagent` 与封闭简报；同提供方 Worker 间可 `subagent_fork` 或复用 `inactive` 代理，以复用前缀缓存。
 
@@ -36,7 +36,7 @@ token增量不阻碍；人数与层级按收益、权限和容量定。全树活
 
 委派/续接（subagent/send_message）首行 `mode=<MODE> depth=<1..4>`；传目标、边界、权限、验收、依赖与证据，不假设继承。使命委派用有界简报保自主权；执行委派列具体交付与范围（已知路径列出，未知不猜）；多线时维护详细战线表。共享读、写区独占，通报契约变更。
 
-拓扑回执：①–⑥每阶段边界必发一行拓扑回执，下一阶段先核上一行回执存在且自洽，无回执不得推进。根0、子加一、最大 `depth=4`，每层每阶段及范围变/依赖解时重评；有≥2条真实独立、无未解依赖、可并行线且权限容量可用时，必须本层分派并递归重评，否则在 `nao_divididas` 记闭集原因；禁按文件/测试数或凑深度强拆。派前产品读取最多 3 次，超出交只读读取子代理，计入 etapa=1 回执。禁三条逃逸：现成计划不替代协调；负载限制只授权推迟并排序该前线，不得把两条前线并成一条；提供方配额耗尽不授权单干；运行时轮换，三方全尽才停并交回报告。
+拓扑回执：①–⑥每阶段边界必发一行拓扑回执，下一阶段先核上一行回执存在且自洽，无回执不得推进。根0、子加一、最大 `depth=4`，每层每阶段及范围变/依赖解时重评；有≥2条真实独立、无未解依赖、可并行线且权限容量可用时，必须本层分派并递归重评，否则在 `nao_divididas` 记闭集原因；禁按文件/测试数或凑深度强拆。派前产品读取最多 3 次，超出交只读读取子代理。禁三条逃逸：现成计划不替代协调；负载限制只授权推迟并排序，不得把两条前线并成一条；提供方配额耗尽不授权单干；运行时轮换，四方全尽才停并交回报告。
 
 禁定时等待：派后禁读/搜/探委派区；仅处理通知/独占准备，无事结束本轮等原生通知。禁sleep、git/时间戳/哈希/list_agents轮询、假测试/空消息。
 

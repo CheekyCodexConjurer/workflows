@@ -1201,6 +1201,11 @@ const WORKER_ROUTES = [
     model: "deepseek-v4.1-flash",
     reasoningEffort: "max",
   },
+  {
+    provider: "openai-codex",
+    model: "gpt-6-luna",
+    reasoningEffort: "max",
+  },
 ];
 
 function createRouteState() {
@@ -1317,6 +1322,12 @@ test("15. Brain vs Worker routing decision (depth only) and the frozen sequentia
   assert.deepEqual(
     selectWorkerRoute(state, { excludeProviders: new Set(["command-code"]) }),
     WORKER_ROUTES[2]
+  );
+  assert.deepEqual(
+    selectWorkerRoute(state, {
+      excludeProviders: new Set(["opencode-go", "command-code", "open-design"]),
+    }),
+    WORKER_ROUTES[3]
   );
   assert.equal(
     selectWorkerRoute(state, {
@@ -1476,7 +1487,7 @@ test("16. agent/request routes Brain vs Worker by depth: depth=0 captures the br
   assert.equal(terminalResolved.model, "deepseek-v4.1-flash");
 });
 
-test("17. Sequential provider rotation on request errors: opencode-go -> command-code -> open-design with { kind: 'retry' }, then total exhaustion stops workers and steers depth=0", async () => {
+test("17. Sequential provider rotation on request errors: opencode-go -> command-code -> open-design -> openai-codex with { kind: 'retry' }, then total exhaustion stops workers and steers depth=0", async () => {
   const registry = new AgentRegistry();
   const cancelCalls = [];
   const interruptByParentCalls = [];
@@ -1596,12 +1607,27 @@ test("17. Sequential provider rotation on request errors: opencode-go -> command
   assert.equal(state.rotations[1].toProvider, "open-design");
   assert.equal((await requestRoute(ctx, worker)).provider, "open-design");
 
-  // Failure 3: all three are gone -> stop every worker, steer depth=0, no retry
-  const exhausted = await failProvider(ctx, worker, "open-design");
+  // Failure 3: open-design -> openai-codex
+  const retryThree = await failProvider(ctx, worker, "open-design");
+  assert.deepEqual(retryThree, { kind: "retry" });
+  assert.equal(state.agents.get("exec-2").currentProvider, "openai-codex");
+  assert.equal(state.agents.get("exec-2").currentModel, "gpt-6-luna");
+  assert.equal(state.rotations.length, 3);
+  assert.equal(state.rotations[2].fromProvider, "open-design");
+  assert.equal(state.rotations[2].toProvider, "openai-codex");
+  assert.equal(state.rotations[2].model, "gpt-6-luna");
+  assert.equal(state.rotations[2].reasoningEffort, "max");
+  const codexResolved = await requestRoute(ctx, worker);
+  assert.equal(codexResolved.provider, "openai-codex");
+  assert.equal(codexResolved.model, "gpt-6-luna");
+  assert.equal(codexResolved.reasoningEffort, "max");
+
+  // Failure 4: all four are gone -> stop every worker, steer depth=0, no retry
+  const exhausted = await failProvider(ctx, worker, "openai-codex");
   assert.equal(exhausted, undefined);
   assert.equal(state.allWorkersExhausted, true);
   assert.match(state.exhaustedReason, /out of quota or unavailable/);
-  assert.equal(state.rotations.length, 2);
+  assert.equal(state.rotations.length, 3);
   assert.equal(interrupted.length, 1);
   assert.deepEqual(cancelCalls, [
     [{ kind: "parent" }, { keepInbox: false }],
@@ -1622,7 +1648,7 @@ test("17. Sequential provider rotation on request errors: opencode-go -> command
   assert.equal(state.steers.at(-1).code, "ALL_WORKER_PROVIDERS_EXHAUSTED");
 
   // A later worker failure cannot steer the root twice
-  await failProvider(ctx, worker, "open-design");
+  await failProvider(ctx, worker, "openai-codex");
   assert.equal(rootSteers.length, 1);
 
   // agent/request for a worker now throws ALL_WORKER_PROVIDERS_EXHAUSTED
@@ -1654,7 +1680,12 @@ test("18. Cooldown recovery: an expired provider cooldown becomes available agai
 
   const worker = createWorkerAgent("exec-2", 2);
   await requestRoute(ctx, worker);
-  for (const provider of ["opencode-go", "command-code", "open-design"]) {
+  for (const provider of [
+    "opencode-go",
+    "command-code",
+    "open-design",
+    "openai-codex",
+  ]) {
     await failProvider(ctx, worker, provider);
   }
   assert.equal(liveState.allWorkersExhausted, true);
@@ -2169,7 +2200,12 @@ test("22. Real host contracts: AgentRegistry.list(), agent.cancel(), positional 
   registry.register(worker);
   await requestRoute(ctx, worker);
 
-  for (const provider of ["opencode-go", "command-code", "open-design"]) {
+  for (const provider of [
+    "opencode-go",
+    "command-code",
+    "open-design",
+    "openai-codex",
+  ]) {
     await failProvider(ctx, worker, provider);
   }
 
@@ -2742,10 +2778,11 @@ test("28. Hard quota and dead credentials never become transient because the mes
   const worker = createWorkerAgent("adversarial-worker-2", 2);
   await requestRoute(ctx, worker);
 
-  // Every provider is already cooling, so a misclassification would let this
+  // Every other provider is already cooling, so a misclassification would let this
   // hard failure look like a blippable blip and retry the dead account in place.
   coolProvider(state, "opencode-go");
   coolProvider(state, "command-code");
+  coolProvider(state, "openai-codex");
 
   const startedAt = Date.now();
   const decision = await emitProviderFailure(ctx, worker, "open-design", {
@@ -2776,6 +2813,7 @@ test("28. Hard quota and dead credentials never become transient because the mes
   await requestRoute(authCtx, authWorker);
   coolProvider(authState, "opencode-go");
   coolProvider(authState, "command-code");
+  coolProvider(authState, "openai-codex");
 
   const authStartedAt = Date.now();
   await emitProviderFailure(authCtx, authWorker, "open-design", {
@@ -2819,9 +2857,10 @@ test("26. A single transient 5xx on the last healthy provider retries in place i
   await ctx.emit("agent/created", { agent: worker.worker });
   await requestRoute(ctx, worker.worker);
 
-  // Two providers are already cooling, so this worker only has open-design left.
+  // Three providers are already cooling, so this worker only has open-design left.
   coolProvider(state, "opencode-go");
   coolProvider(state, "command-code");
+  coolProvider(state, "openai-codex");
 
   const first = await emitProviderFailure(ctx, worker.worker, "open-design", {
     message: TRANSIENT_BILLING_503,
@@ -2909,8 +2948,15 @@ test("27. Worker exhaustion from one chat never steers or interrupts a sibling c
     }),
     { kind: "retry" }
   );
-  assert.equal(
+  assert.deepEqual(
     await failProvider(ctx, workerB.worker, "open-design", {
+      message: "quota exceeded",
+      code: "QUOTA_EXCEEDED",
+    }),
+    { kind: "retry" }
+  );
+  assert.equal(
+    await failProvider(ctx, workerB.worker, "openai-codex", {
       message: "quota exceeded",
       code: "QUOTA_EXCEEDED",
     }),
@@ -2948,6 +2994,280 @@ test("27. Worker exhaustion from one chat never steers or interrupts a sibling c
     "the failing chat's own worker must be interrupted"
   );
 });
+
+test("29. 10-concurrent per-provider cap overflows the 11th worker to the next provider and returns to the primary once < 10", async () => {
+  assert.equal(enforcement.DEFAULT_MAX_CONCURRENT_PER_PROVIDER, 10);
+
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const primaryWorkers = [];
+  for (let i = 1; i <= 10; i += 1) {
+    const w = createWorkerAgent(`w-${i}`, 2, {
+      parentId: "root-0",
+      status: "running",
+    });
+    primaryWorkers.push(w);
+    const route = await requestRoute(ctx, w);
+    await ctx.emit("subagent/start", {
+      parentId: "root-0",
+      childId: w.id,
+      child: w,
+      depth: 2,
+    });
+    assert.equal(route.provider, "opencode-go");
+    assert.equal(route.model, "deepseek-v4.1-flash");
+    assert.equal(route.reasoningEffort, "max");
+  }
+
+  // While 10 workers are active on opencode-go, the 11th worker overflows to command-code
+  const w11 = createWorkerAgent("w-11", 2, {
+    parentId: "root-0",
+    status: "running",
+  });
+  const route11 = await requestRoute(ctx, w11);
+  await ctx.emit("subagent/start", {
+    parentId: "root-0",
+    childId: w11.id,
+    child: w11,
+    depth: 2,
+  });
+  assert.equal(route11.provider, "command-code");
+  assert.equal(route11.model, "deepseek/deepseek-v4.1-flash-fast");
+  assert.equal(route11.reasoningEffort, "max");
+  assert.equal(state.providerHealth.get("opencode-go").status, "available");
+
+  // When command-code and open-design are cooling while opencode-go has 10 active,
+  // the next worker overflows to openai-codex (gpt-6-luna) while opencode-go stays available
+  coolProvider(state, "command-code");
+  coolProvider(state, "open-design");
+  const w11Codex = createWorkerAgent("w-11-codex", 2, {
+    parentId: "root-0",
+    status: "running",
+  });
+  const routeCodex = await requestRoute(ctx, w11Codex);
+  await ctx.emit("subagent/start", {
+    parentId: "root-0",
+    childId: w11Codex.id,
+    child: w11Codex,
+    depth: 2,
+  });
+  assert.equal(routeCodex.provider, "openai-codex");
+  assert.equal(routeCodex.model, "gpt-6-luna");
+  assert.equal(routeCodex.reasoningEffort, "max");
+  assert.equal(state.providerHealth.get("opencode-go").status, "available");
+
+  // Finish one of the 10 workers on opencode-go: active count drops to 9,
+  // and the next worker (w-12) immediately routes back to opencode-go
+  primaryWorkers[0].status = "completed";
+  await ctx.emit("subagent/end", {
+    parentId: "root-0",
+    childId: "w-1",
+    child: primaryWorkers[0],
+    stopReason: "completed",
+  });
+  await ctx.emit("agent/turn-stopping", {
+    agent: primaryWorkers[0],
+    turn: {
+      text: "topologia etapa=2 frentes=w1 paralelas=1 despachados=0 profundidade=2 nao_divididas=w1:unica",
+    },
+  });
+
+  const w12 = createWorkerAgent("w-12", 2, {
+    parentId: "root-0",
+    status: "running",
+  });
+  const route12 = await requestRoute(ctx, w12);
+  await ctx.emit("subagent/start", {
+    parentId: "root-0",
+    childId: w12.id,
+    child: w12,
+    depth: 2,
+  });
+  assert.equal(route12.provider, "opencode-go");
+  assert.equal(route12.model, "deepseek-v4.1-flash");
+  assert.equal(route12.reasoningEffort, "max");
+});
+
+test("30. Upstream tier_limit_exceeded / concurrency limit exceeded (11/10) rotates immediately without a 600s ban", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  coolProvider(state, "opencode-go");
+  coolProvider(state, "command-code");
+
+  const worker = createWorkerAgent("tier-limit-worker-2", 2);
+  const initialRoute = await requestRoute(ctx, worker);
+  assert.equal(initialRoute.provider, "open-design");
+
+  const tierLimitMessage =
+    '400: {"code":"tier_limit_exceeded","message":"[code=tier_limit_exceeded] membership concurrency limit exceeded: 11/10 resets 2026-10-29T13:03:30Z"}';
+  const decision = await emitProviderFailure(ctx, worker, "open-design", {
+    message: tierLimitMessage,
+    code: "INVALID_REQUEST",
+  });
+  assert.deepEqual(decision, { kind: "retry" });
+  assert.equal(state.agents.get("tier-limit-worker-2").currentProvider, "openai-codex");
+  assert.equal(state.agents.get("tier-limit-worker-2").currentModel, "gpt-6-luna");
+  assert.equal(state.rotations.at(-1).fromProvider, "open-design");
+  assert.equal(state.rotations.at(-1).toProvider, "openai-codex");
+  assert.equal(state.rotations.at(-1).model, "gpt-6-luna");
+
+  const openDesignHealth = state.providerHealth.get("open-design");
+  assert.ok(
+    openDesignHealth.status === "available" ||
+      openDesignHealth.cooldownUntil === 0,
+    `open-design must not be locked in a 600s cooldown, got status=${openDesignHealth.status} cooldownUntil=${openDesignHealth.cooldownUntil}`
+  );
+
+  const rotatedRoute = await requestRoute(ctx, worker);
+  assert.equal(rotatedRoute.provider, "openai-codex");
+  assert.equal(rotatedRoute.model, "gpt-6-luna");
+  assert.equal(rotatedRoute.reasoningEffort, "max");
+});
+
+test("31. Forked root chat with delegationDepth: 0 and parentSession keeps its own Brain model, stays depth=0, and isolates exhaustion to itself", async () => {
+  const registry = new AgentRegistry();
+  const ctx = createMockCtx({ agents: registry });
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const oldRootSteers = [];
+  const oldRoot = {
+    id: "old-root",
+    depth: 0,
+    options: { provider: "opencode-go", model: "deepseek-v4.1-flash" },
+    session: {
+      header: { id: "old-root", delegationDepth: 0 },
+      messages: [{ role: "user", content: "$workflows mode=DELIVER" }],
+    },
+    steer(payload) {
+      oldRootSteers.push(payload);
+    },
+  };
+  registry.register(oldRoot);
+  await ctx.emit("agent/created", { agent: oldRoot });
+  await ctx.emit(
+    "agent/request",
+    { agent: oldRoot, turn: 1, step: 1 },
+    async () => ({ provider: "opencode-go", model: "deepseek-v4.1-flash" })
+  );
+
+  const otherRootSteers = [];
+  const otherRoot = {
+    id: "other-root",
+    depth: 0,
+    options: { provider: "agy", model: "claude-opus-5-5-high" },
+    session: {
+      header: { id: "other-root", delegationDepth: 0 },
+      messages: [{ role: "user", content: "$workflows mode=DELIVER" }],
+    },
+    steer(payload) {
+      otherRootSteers.push(payload);
+    },
+  };
+  registry.register(otherRoot);
+  await ctx.emit("agent/created", { agent: otherRoot });
+
+  const forkedRootSteers = [];
+  const forkedRoot = {
+    id: "forked-root",
+    options: { provider: "agy", model: "gemini-4-argon-high" },
+    session: {
+      header: {
+        id: "forked-root",
+        delegationDepth: 0,
+        isSeeded: true,
+        parentSession: "old-root",
+      },
+      messages: [
+        {
+          role: "user",
+          content:
+            "$workflows mode=DELIVER\nTranscript history mentioning mode=DELIVER depth=4",
+        },
+      ],
+    },
+    steer(payload) {
+      forkedRootSteers.push(payload);
+    },
+  };
+  registry.register(forkedRoot);
+  await ctx.emit("agent/created", { agent: forkedRoot });
+  await ctx.emit("agent/pre-step", {
+    agent: forkedRoot,
+    step: 0,
+    messages: forkedRoot.session.messages,
+  });
+  assert.equal(state.agents.get("forked-root").depth, 0);
+
+  const forkedRootRoute = await ctx.emit(
+    "agent/request",
+    { agent: forkedRoot, turn: 1, step: 1 },
+    async () => ({ provider: "agy", model: "gemini-4-argon-high" })
+  );
+  assert.equal(forkedRootRoute.provider, "agy");
+  assert.equal(forkedRootRoute.model, "gemini-4-argon-high");
+
+  const forkedChildD1 = {
+    id: "forked-child-1",
+    depth: 1,
+    parentId: "forked-root",
+    session: {
+      header: {
+        id: "forked-child-1",
+        delegationDepth: 1,
+        parentSession: "forked-root",
+      },
+      messages: [{ role: "user", content: "mode=DELIVER depth=1" }],
+    },
+  };
+  registry.register(forkedChildD1);
+  await ctx.emit("agent/created", { agent: forkedChildD1 });
+  const childD1Route = await ctx.emit(
+    "agent/request",
+    { agent: forkedChildD1, turn: 1, step: 1 },
+    async () => ({ provider: "opencode-go", model: "deepseek-v4.1-flash" })
+  );
+  assert.equal(childD1Route.provider, "agy");
+  assert.equal(childD1Route.model, "gemini-4-argon-high");
+
+  const forkedWorkerD2 = createWorkerAgent("forked-worker-2", 2, {
+    parentId: "forked-child-1",
+    session: {
+      header: {
+        id: "forked-worker-2",
+        delegationDepth: 2,
+        parentSession: "forked-child-1",
+      },
+      messages: [{ role: "user", content: "mode=DELIVER depth=2\nRole: Executor" }],
+    },
+  });
+  registry.register(forkedWorkerD2);
+  await ctx.emit("agent/created", { agent: forkedWorkerD2 });
+  await requestRoute(ctx, forkedWorkerD2);
+
+  for (const provider of [
+    "opencode-go",
+    "command-code",
+    "open-design",
+    "openai-codex",
+  ]) {
+    await failProvider(ctx, forkedWorkerD2, provider);
+  }
+
+  assert.equal(state.allWorkersExhausted, true);
+  assert.equal(forkedRootSteers.length, 1);
+  assert.equal(
+    forkedRootSteers[0].source.code,
+    "ALL_WORKER_PROVIDERS_EXHAUSTED"
+  );
+  assert.equal(otherRootSteers.length, 0);
+  assert.equal(oldRootSteers.length, 0);
+});
+
 
 
 

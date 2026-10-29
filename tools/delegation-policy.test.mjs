@@ -45,6 +45,7 @@ const workerProviders = [
   ['opencode-go', 'deepseek-v4.1-flash'],
   ['command-code', 'deepseek/deepseek-v4.1-flash-fast'],
   ['open-design', 'deepseek-v4.1-flash'],
+  ['openai-codex', 'gpt-6-luna'],
 ];
 
 test('scenario 1: simple work stays flat', () => {
@@ -183,7 +184,7 @@ test('worker provider rotation is sequential and model-exact', () => {
   for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
     const positions = workerProviders.map(([provider]) => text.indexOf(provider));
     assert.ok(positions.every((position) => position >= 0), `${name}: every provider is present`);
-    assert.deepEqual(positions, [...positions].sort((a, b) => a - b), `${name}: providers follow opencode-go -> command-code -> open-design`);
+    assert.deepEqual(positions, [...positions].sort((a, b) => a - b), `${name}: providers follow opencode-go -> command-code -> open-design -> openai-codex`);
   }
   for (const [provider, model] of workerProviders) {
     requireMatch(delegation, new RegExp('`' + provider.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`（`' + model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`）'), `RULES-delegate.md: ${provider} maps to ${model}`);
@@ -194,13 +195,13 @@ test('worker provider rotation is sequential and model-exact', () => {
   requireMatch(delegation, /窗口恢复后可重新入选/, 'RULES-delegate.md: a recovered provider can be selected again');
 });
 
-test('all three worker providers exhausted stops every worker and returns control to depth=0', () => {
-  requireMatch(delegation, /三方同时耗尽或不可用时/, 'RULES-delegate.md: all-three exhaustion condition');
+test('all four worker providers exhausted stops every worker and returns control to depth=0', () => {
+  requireMatch(delegation, /四方同时耗尽或不可用时/, 'RULES-delegate.md: all-four exhaustion condition');
   requireMatch(delegation, /运行时停止全部 Worker/, 'RULES-delegate.md: the runtime stops all workers');
   requireMatch(delegation, /交回 `depth=0`/, 'RULES-delegate.md: control returns to depth=0');
   requireMatch(delegation, /报告全部 Worker 配额耗尽/, 'RULES-delegate.md: depth=0 reports worker quota exhaustion');
   requireMatch(delegation, /不得据此单干、手工计费或改写提供方/, 'RULES-delegate.md: exhaustion does not authorize solo work or manual billing');
-  requireMatch(agents, /三方全尽则停全部 Worker，交回 `depth=0` 报告/, 'AGENTS.md: same full-stop rule');
+  requireMatch(agents, /四方全尽则停全部 Worker，交回 `depth=0` 报告/, 'AGENTS.md: same full-stop rule');
   requireMatch(agents, /提供方配额耗尽不授权单干/, 'AGENTS.md: provider quota exhaustion does not authorize solo work');
 });
 
@@ -299,7 +300,7 @@ test('escape 2: a no-parallel-load prompt only postpones and orders, never merge
 
 test('escape 3: provider quota exhaustion never authorizes solo work', () => {
   requireMatch(agents, /提供方配额耗尽不授权单干/, 'escape: AGENTS.md rejects solo work on provider exhaustion');
-  requireMatch(agents, /运行时轮换，三方全尽才停并交回报告/, 'escape: the runtime rotates before stopping');
+  requireMatch(agents, /运行时轮换，四方全尽才停并交回报告/, 'escape: the runtime rotates before stopping');
   requireMatch(delegation, /不得据此单干、手工计费或改写提供方/, 'escape: RULES-delegate.md rejects solo work on exhaustion');
 });
 
