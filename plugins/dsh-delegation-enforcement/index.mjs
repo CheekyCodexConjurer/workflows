@@ -56,10 +56,33 @@ const TRANSIENT_PROVIDER_ERROR_CODES = new Set([
   "SERVER",
   "TIMEOUT",
   "TRANSPORT",
+  // A rate limit is a temporary capacity condition, not a dead account, so it
+  // earns the short window even when the message carries no retry hint.
+  "RATE_LIMIT",
 ]);
 
+/**
+ * Hard failure codes: an exhausted quota or a dead credential only gets worse
+ * by retrying early. These outrank the message text, so a stray status-looking
+ * number inside the upstream message can never reclassify them as transient.
+ */
+const HARD_PROVIDER_ERROR_CODES = new Set([
+  "QUOTA_EXCEEDED",
+  "AUTH",
+  "INVALID_CREDENTIAL",
+  "UNAUTHORIZED",
+  "PERMISSION_DENIED",
+]);
+
+/**
+ * Message signals for a transient blip. The numeric form is deliberately
+ * STATUS-SHAPED (a leading `503:`, `HTTP 502`, `status=500`, `code: 504`) and
+ * never a bare `50[0-4]`, because incidental numbers such as "quota exhausted
+ * for 500 requests today" or "key expired after 502 days" must not turn a hard
+ * failure into a retryable one.
+ */
 const TRANSIENT_PROVIDER_MESSAGE_RE =
-  /\b50[0234]\b|workspace_billing_scope_unavailable|ttft_admission_refused|context deadline exceeded|Client\.Timeout|ECONNRESET|ETIMEDOUT/i;
+  /^(?:HTTP\s*)?50[0234]\b\s*[:{]|\bHTTP\s+50[0234]\b|HTTP\/[\d.]+\s+50[0234]\b|\b(?:status|code|error|http_code|response_code)[\s:="']*50[0234]\b|workspace_billing_scope_unavailable|ttft_admission_refused|context deadline exceeded|Client\.Timeout|ECONNRESET|ETIMEDOUT/i;
 
 const RETRY_AFTER_HINT_RE =
   /retry(?:\s+shortly)?\s*(?:\(\s*)?(?:after|in)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|seconds?|m|min|minutes?)\b/i;
@@ -80,6 +103,12 @@ export function isTransientProviderFailure(failure, failureMessage = "") {
     typeof actualFailure?.code === "string"
       ? actualFailure.code.trim().toUpperCase()
       : "";
+  // A hard code wins over everything the message might look like. Quota walls
+  // and dead credentials must never inherit the short transient window just
+  // because the upstream text happens to contain a 3-digit status number.
+  if (code && HARD_PROVIDER_ERROR_CODES.has(code)) {
+    return false;
+  }
   if (code && TRANSIENT_PROVIDER_ERROR_CODES.has(code)) {
     return true;
   }

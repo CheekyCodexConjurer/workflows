@@ -2701,20 +2701,111 @@ test("25. Provider cooldown honors the provider's own retry-after instead of a f
   );
 
   // The short transient-5xx window is exported so the intent is inspectable.
-  if (typeof enforcement.DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS === "number") {
-    assert.equal(enforcement.DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS, 15_000);
-  }
-  if (typeof enforcement.resolveProviderCooldownMs === "function") {
-    // Signature: (failure, failureMessage, configuredCooldownMs).
-    assert.equal(
-      enforcement.resolveProviderCooldownMs(
-        { message: CAPACITY_REFUSAL_16S, code: "RATE_LIMIT" },
-        CAPACITY_REFUSAL_16S
-      ),
-      16_000,
-      "resolveProviderCooldownMs must parse the provider's own 16 s retry-after hint"
-    );
-  }
+  assert.equal(
+    typeof enforcement.DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS,
+    "number",
+    "DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS must be exported (removing it must fail, not skip)"
+  );
+  assert.equal(enforcement.DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS, 15_000);
+
+  // Signature: (failure, failureMessage, configuredCooldownMs).
+  assert.equal(
+    typeof enforcement.resolveProviderCooldownMs,
+    "function",
+    "resolveProviderCooldownMs must be exported (removing it must fail, not skip)"
+  );
+  assert.equal(
+    enforcement.resolveProviderCooldownMs(
+      { message: CAPACITY_REFUSAL_16S, code: "RATE_LIMIT" },
+      CAPACITY_REFUSAL_16S
+    ),
+    16_000,
+    "resolveProviderCooldownMs must parse the provider's own 16 s retry-after hint"
+  );
+
+  // The camel-case alias must be honoured exactly like the primary field.
+  assert.equal(
+    enforcement.resolveProviderCooldownMs(
+      { code: "SERVER", message: "upstream blip", retryAfterMs: 7_000 },
+      "upstream blip"
+    ),
+    7_000,
+    "the retryAfterMs alias must be honoured like providerRetryAfterMs"
+  );
+});
+
+test("28. Hard quota and dead credentials never become transient because the message mentions a 5xx number", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const worker = createWorkerAgent("adversarial-worker-2", 2);
+  await requestRoute(ctx, worker);
+
+  // Every provider is already cooling, so a misclassification would let this
+  // hard failure look like a blippable blip and retry the dead account in place.
+  coolProvider(state, "opencode-go");
+  coolProvider(state, "command-code");
+
+  const startedAt = Date.now();
+  const decision = await emitProviderFailure(ctx, worker, "open-design", {
+    message: "quota exhausted for 500 requests today",
+    code: "QUOTA_EXCEEDED",
+  });
+  // A hard quota wall is a real outage: no in-place retry, straight to exhaustion.
+  assert.equal(
+    decision,
+    undefined,
+    "an exhausted quota whose message mentions 500 requests must not retry in place"
+  );
+  assert.equal(state.allWorkersExhausted, true);
+
+  const cooled = state.providerHealth.get("open-design");
+  assert.equal(cooled.status, "cooldown");
+  const windowMs = cooled.cooldownUntil - startedAt;
+  assert.ok(
+    windowMs >= 590_000,
+    `a genuine quota exhaustion must keep the full ~600 s window, got ${windowMs} ms`
+  );
+
+  // Same trap for an expired credential that happens to mention 502 days.
+  const authCtx = createMockCtx();
+  apply(authCtx);
+  const authState = getEnforcementState(authCtx);
+  const authWorker = createWorkerAgent("auth-worker-2", 2);
+  await requestRoute(authCtx, authWorker);
+  coolProvider(authState, "opencode-go");
+  coolProvider(authState, "command-code");
+
+  const authStartedAt = Date.now();
+  await emitProviderFailure(authCtx, authWorker, "open-design", {
+    message: "401: API key expired after 502 days",
+    code: "AUTH",
+  });
+  const authWindowMs =
+    authState.providerHealth.get("open-design").cooldownUntil - authStartedAt;
+  assert.ok(
+    authWindowMs >= 590_000,
+    `an expired credential must keep the full ~600 s window, got ${authWindowMs} ms`
+  );
+
+  // The real upstream transient shapes must still be transient.
+  assert.equal(
+    enforcement.isTransientProviderFailure(
+      { code: "SERVER", message: TRANSIENT_BILLING_503 },
+      TRANSIENT_BILLING_503
+    ),
+    true,
+    "the real workspace_billing_scope_unavailable 503 must stay transient"
+  );
+  assert.equal(
+    enforcement.isTransientProviderFailure(
+      { code: "RATE_LIMIT", message: CAPACITY_REFUSAL_16S },
+      CAPACITY_REFUSAL_16S
+    ),
+    true,
+    "the real ttft_admission_refused refusal must stay transient"
+  );
 });
 
 test("26. A single transient 5xx on the last healthy provider retries in place instead of exhausting every provider", async () => {
