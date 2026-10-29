@@ -27,25 +27,11 @@ export const RULE_FILE_BASENAMES = Object.freeze([
 ]);
 
 /**
- * Sequential worker provider pool. Depth>=1 workers (and every agent at depth>=2)
- * run on these Flash routes; the depth=0 Brain keeps its own route.
+ * Fixed worker route pool. Every worker at depth>=2 runs on the OpenAI Codex
+ * subscription (gpt-6-luna) at max reasoning effort, and there is no fallback
+ * provider: the depth=0 Brain keeps its own route.
  */
 export const DEFAULT_WORKER_PROVIDERS = Object.freeze([
-  Object.freeze({
-    provider: "opencode-go",
-    model: "deepseek-v4.1-flash",
-    reasoningEffort: "max",
-  }),
-  Object.freeze({
-    provider: "command-code",
-    model: "deepseek/deepseek-v4.1-flash-fast",
-    reasoningEffort: "max",
-  }),
-  Object.freeze({
-    provider: "open-design",
-    model: "deepseek-v4.1-flash",
-    reasoningEffort: "max",
-  }),
   Object.freeze({
     provider: "openai-codex",
     model: "gpt-6-luna",
@@ -55,7 +41,6 @@ export const DEFAULT_WORKER_PROVIDERS = Object.freeze([
 
 const DEFAULT_PROVIDER_COOLDOWN_MS = 600_000;
 export const DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS = 15_000;
-export const DEFAULT_MAX_CONCURRENT_PER_PROVIDER = 10;
 const DEFAULT_WORKER_REASONING_EFFORT = "max";
 
 const TRANSIENT_PROVIDER_ERROR_CODES = new Set([
@@ -234,15 +219,15 @@ export function resolveProviderCooldownMs(
 }
 
 const WORKER_EXHAUSTED_MESSAGE =
-  "All worker providers (opencode-go, command-code, open-design, openai-codex) are out of quota or unavailable.";
+  "The worker provider (openai-codex / gpt-6-luna) is out of quota or unavailable.";
 const WORKER_EXHAUSTED_RETURN_REASON =
-  "All worker providers (opencode-go, command-code, open-design, openai-codex) are out of quota or unavailable. Returning control to depth=0.";
-const WORKER_EXHAUSTED_STEER_MESSAGE = `[DSH Delegation Enforcement] ALL_WORKER_PROVIDERS_EXHAUSTED: ${WORKER_EXHAUSTED_MESSAGE} All active workers have been stopped; stop delegation and report to the user that all worker providers are out of quota.`;
+  "The worker provider (openai-codex / gpt-6-luna) is out of quota or unavailable. Returning control to depth=0.";
+const WORKER_EXHAUSTED_STEER_MESSAGE = `[DSH Delegation Enforcement] ALL_WORKER_PROVIDERS_EXHAUSTED: ${WORKER_EXHAUSTED_MESSAGE} All active workers have been stopped; stop delegation and report to the user that the worker provider is out of quota.`;
 
 /**
  * Brain vs Worker routing by depth alone: depth=0 and depth=1 are always Brains
  * (depth=1 inherits the depth=0 route, whether coordinator, reviewer, or
- * executor), depth>=2 is always a Worker on the Flash pool with
+ * executor), depth>=2 is always a Worker on the single fixed worker route with
  * reasoningEffort "max".
  */
 export function shouldUseWorkerPool(depth) {
@@ -251,104 +236,12 @@ export function shouldUseWorkerPool(depth) {
 }
 
 /**
- * Returns the active worker count for a provider, optionally excluding a
- * requesting agent that is already counted in `health.activeAgents` so an
- * in-flight worker does not block its own subsequent steps at the cap.
- */
-export function getProviderActiveCount(
-  state,
-  provider,
-  requestingAgentId = null
-) {
-  const health =
-    state?.providerHealth instanceof Map
-      ? state.providerHealth.get(provider)
-      : null;
-  if (!health) return 0;
-  const hasActiveSet = health.activeAgents instanceof Set;
-  const isSelfActive = Boolean(
-    hasActiveSet &&
-      requestingAgentId !== null &&
-      requestingAgentId !== undefined &&
-      health.activeAgents.has(String(requestingAgentId))
-  );
-  const setSize = hasActiveSet ? health.activeAgents.size : 0;
-  const inFlight =
-    typeof health.inFlightCount === "number" &&
-    Number.isFinite(health.inFlightCount)
-      ? health.inFlightCount
-      : 0;
-  const activeCount =
-    typeof health.activeCount === "number" &&
-    Number.isFinite(health.activeCount)
-      ? health.activeCount
-      : 0;
-  const rawCount = Math.max(setSize, inFlight, activeCount);
-  return isSelfActive ? Math.max(0, rawCount - 1) : rawCount;
-}
-
-/**
- * Assigns an active worker slot on `provider` for `agentId`, releasing any slot
- * previously held on another provider when the worker rotates.
- */
-export function acquireProviderSlot(state, provider, agentId) {
-  if (!state || !provider || !agentId) return;
-  const id = String(agentId);
-  const healthMap =
-    state.providerHealth instanceof Map ? state.providerHealth : null;
-  if (!healthMap) return;
-  for (const [prov, entry] of healthMap.entries()) {
-    if (prov !== provider && entry?.activeAgents instanceof Set) {
-      entry.activeAgents.delete(id);
-    }
-  }
-  const health = healthMap.get(provider);
-  if (health) {
-    if (!(health.activeAgents instanceof Set)) {
-      health.activeAgents = new Set();
-    }
-    health.activeAgents.add(id);
-  }
-}
-
-/**
- * Releases `agentId` from `provider`'s active worker set (and from all other
- * providers' `activeAgents` sets so rotated workers never leak slots).
- */
-export function releaseProviderSlot(state, provider, agentId) {
-  if (!state) return;
-  const healthMap =
-    state.providerHealth instanceof Map ? state.providerHealth : null;
-  if (!healthMap) return;
-  const targetAgentId =
-    agentId !== undefined && agentId !== null
-      ? String(agentId)
-      : typeof provider === "string" && !healthMap.has(provider)
-      ? provider
-      : null;
-  if (!targetAgentId) return;
-  if (provider && healthMap.has(provider)) {
-    const health = healthMap.get(provider);
-    if (health?.activeAgents instanceof Set) {
-      health.activeAgents.delete(targetAgentId);
-    }
-  }
-  for (const entry of healthMap.values()) {
-    if (entry?.activeAgents instanceof Set) {
-      entry.activeAgents.delete(targetAgentId);
-    }
-  }
-}
-
-/**
- * Sequential provider selection with cooldown recovery and per-provider
- * concurrency overflow. Expired cooldowns flip back to "available" in place,
- * providers at `>= maxConcurrentPerProvider` are skipped without entering
- * cooldown, and the first usable provider wins.
+ * Sequential provider selection with cooldown recovery. Expired cooldowns flip
+ * back to "available" in place and the first usable provider wins.
  */
 export function selectWorkerRoute(
   state,
-  { now = Date.now(), excludeProviders = null, requestingAgentId = null } = {}
+  { now = Date.now(), excludeProviders = null } = {}
 ) {
   if (!state || typeof state !== "object") return null;
   const configured = state.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
@@ -356,10 +249,6 @@ export function selectWorkerRoute(
   const healthMap =
     state.providerHealth instanceof Map ? state.providerHealth : null;
   const excluded = excludeProviders instanceof Set ? excludeProviders : null;
-  const maxConcurrent = Number(
-    state.config?.maxConcurrentPerProvider ??
-      DEFAULT_MAX_CONCURRENT_PER_PROVIDER
-  );
 
   for (const route of roster) {
     if (!route || typeof route.provider !== "string") continue;
@@ -375,15 +264,6 @@ export function selectWorkerRoute(
     }
     if (excluded && excluded.has(route.provider)) continue;
 
-    if (Number.isFinite(maxConcurrent) && maxConcurrent > 0) {
-      const activeCount = getProviderActiveCount(
-        state,
-        route.provider,
-        requestingAgentId
-      );
-      if (activeCount >= maxConcurrent) continue;
-    }
-
     return {
       provider: route.provider,
       model: route.model,
@@ -396,7 +276,9 @@ export function selectWorkerRoute(
 
 /**
  * Seeds the provider health registry from the active worker pool without
- * discarding cooldowns already observed by a previous apply().
+ * discarding cooldowns already observed by a previous apply(). Providers that
+ * left the roster are dropped so no stale entry can keep routing children to a
+ * provider that is no longer configured.
  */
 function initProviderHealth(state, workerProviders) {
   const healthMap =
@@ -404,6 +286,16 @@ function initProviderHealth(state, workerProviders) {
   const roster = Array.isArray(workerProviders)
     ? workerProviders
     : DEFAULT_WORKER_PROVIDERS;
+  const rosterProviders = new Set(
+    roster
+      .filter((route) => route && typeof route.provider === "string")
+      .map((route) => route.provider)
+  );
+  for (const provider of [...healthMap.keys()]) {
+    if (!rosterProviders.has(provider)) {
+      healthMap.delete(provider);
+    }
+  }
   for (const route of roster) {
     if (!route || typeof route.provider !== "string") continue;
     const prior = healthMap.get(route.provider) ?? {};
@@ -418,10 +310,6 @@ function initProviderHealth(state, workerProviders) {
       cooldownUntil: prior.cooldownUntil ?? 0,
       failures: prior.failures ?? 0,
       lastError: prior.lastError ?? null,
-      activeAgents:
-        prior.activeAgents instanceof Set ? prior.activeAgents : new Set(),
-      inFlightCount:
-        typeof prior.inFlightCount === "number" ? prior.inFlightCount : 0,
     });
   }
   state.providerHealth = healthMap;
@@ -1327,6 +1215,7 @@ function createAgentState(agentId, initial = {}) {
     correctionCount: 0,
     _steeredPending: false,
     _lastStep: null,
+    _lastTurn: null,
     turnToolCalls: [],
     turnProductReads: 0,
     preDelegationProductReads: 0,
@@ -1773,13 +1662,6 @@ async function interruptActiveSubagents(ctx, state, originAgent = null) {
         const childId = String(
           candidate.id ?? candidateState?.agentId ?? ""
         );
-        if (childId) {
-          releaseProviderSlot(
-            state,
-            candidateState?.currentProvider ?? null,
-            childId
-          );
-        }
         const parentSessionId =
           candidateState?.parentId ??
           candidate?.parentId ??
@@ -1901,6 +1783,10 @@ async function steerRootOnExhaustion(
         rootAgent
       );
     if (rootState._exhaustionSteered) continue;
+    // Claim the flag before awaiting: concurrent failures in the same chat tree
+    // both pass the guard while the first steer is still pending, and the single
+    // worker route makes simultaneous failures the normal failure shape.
+    rootState._exhaustionSteered = true;
     try {
       await rootAgent.steer({
         id: newInjectedMessageId(),
@@ -1913,9 +1799,10 @@ async function steerRootOnExhaustion(
         },
       });
     } catch {
+      // A failed steer must leave the root steerable again.
+      rootState._exhaustionSteered = false;
       continue;
     }
-    rootState._exhaustionSteered = true;
     state.steers.push({
       agentId: String(rootAgent.id ?? "default"),
       turnIndex: rootState.turnIndex,
@@ -1933,19 +1820,15 @@ async function steerRootOnExhaustion(
 
 /**
  * Forked children stay on the parent's active provider to reuse its prefix
- * cache when that provider is healthy and under the concurrency cap; every
- * other delegation (or concurrency overflow) uses sequential provider selection.
+ * cache when that provider is healthy; every other delegation uses sequential
+ * provider selection.
  */
 function resolveWorkerRouteForChild(
   state,
   agentState,
   toolName,
-  { excludeProviders = null, requestingAgentId = null } = {}
+  { excludeProviders = null } = {}
 ) {
-  const maxConcurrent = Number(
-    state?.config?.maxConcurrentPerProvider ??
-      DEFAULT_MAX_CONCURRENT_PER_PROVIDER
-  );
   const excluded = excludeProviders instanceof Set ? excludeProviders : null;
 
   if (toolName === "subagent_fork" && agentState?.depth >= 2) {
@@ -1967,30 +1850,29 @@ function resolveWorkerRouteForChild(
       health.status = "available";
       health.cooldownUntil = 0;
     }
-    const underConcurrencyCap =
-      !Number.isFinite(maxConcurrent) ||
-      maxConcurrent <= 0 ||
-      getProviderActiveCount(state, preferredProvider, requestingAgentId) <
-        maxConcurrent;
-    if (health?.status === "available" && underConcurrencyCap) {
-      const roster = state.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
-      const preferredRoute = Array.isArray(roster)
-        ? roster.find((route) => route?.provider === preferredProvider)
+    // Prefix-cache affinity only applies while the preferred provider is still
+    // in the configured roster: after a later apply() drops a provider, its
+    // stale health entry must not keep routing forked children to it.
+    const roster = state.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
+    const preferredRoute =
+      preferredProvider && Array.isArray(roster)
+        ? roster.find((route) => route?.provider === preferredProvider) ?? null
         : null;
-      const model = preferredRoute?.model ?? health.model;
+    if (health?.status === "available" && preferredRoute) {
+      const model = preferredRoute.model ?? health.model;
       if (model) {
         return {
           provider: preferredProvider,
           model,
           reasoningEffort:
-            preferredRoute?.reasoningEffort ??
+            preferredRoute.reasoningEffort ??
             health.reasoningEffort ??
             DEFAULT_WORKER_REASONING_EFFORT,
         };
       }
     }
   }
-  return selectWorkerRoute(state, { excludeProviders, requestingAgentId });
+  return selectWorkerRoute(state, { excludeProviders });
 }
 
 /**
@@ -2387,11 +2269,6 @@ export function apply(ctx, config = {}) {
   state.config = {
     maxDepth: config.maxDepth ?? 4,
     maxActiveSubagents: config.maxActiveSubagents ?? 19,
-    maxConcurrentPerProvider: Number.isFinite(
-      Number(config.maxConcurrentPerProvider)
-    )
-      ? Number(config.maxConcurrentPerProvider)
-      : DEFAULT_MAX_CONCURRENT_PER_PROVIDER,
     maxCorrectionsPerTurn: config.maxCorrectionsPerTurn ?? 2,
     maxPreDelegationProductReads: config.maxPreDelegationProductReads ?? 3,
     ...config,
@@ -2475,14 +2352,30 @@ export function apply(ctx, config = {}) {
     const agentState = ensureAgentState(state, agentId, agent);
     syncAgentMetadata(agentState, agent, extraContext);
 
-    // A retried step keeps its failed-provider exclusions; a fresh step resets them.
-    agentState.failedProvidersInStep = new Set();
-    agentState.transientRetriedProvidersInStep = new Set();
-
     const step = payload?.step ?? 0;
+    const turn = payload?.turn ?? null;
     const isTurnStartStep =
       step === 0 || (step === 1 && agentState._lastStep !== 0);
+    // A retried step keeps its failed-provider exclusions; a fresh step resets
+    // them. The identity of a step is its (turn, step) pair: a repeated pre-step
+    // for the same pair is the retry of that step, so clearing there would hand
+    // the single worker route a brand-new transient budget on every retry. The
+    // first pre-step of a session is fresh because `_lastStep` starts at null.
+    // A payload without a turn cannot distinguish a new turn from a retry, so at
+    // an unchanged step number the whole budget, exclusions included, carries
+    // over: the excluded provider stays unselectable and agent/request can refuse
+    // routing at that step rather than retry. That is deliberately the
+    // conservative side, and it is bounded: the refusal is idempotent (the steer
+    // flag keeps it to one report) and the next step number clears it, whereas
+    // clearing would reopen unbounded retries on the single route.
+    const isFreshStep =
+      agentState._lastStep !== step || agentState._lastTurn !== turn;
     agentState._lastStep = step;
+    agentState._lastTurn = turn;
+    if (isFreshStep) {
+      agentState.failedProvidersInStep = new Set();
+      agentState.transientRetriedProvidersInStep = new Set();
+    }
 
     if (agentState._steeredPending) {
       agentState._steeredPending = false;
@@ -2793,10 +2686,6 @@ export function apply(ctx, config = {}) {
           } else {
             stripRouteFromToolArguments(exec, args, rawArgs);
           }
-          const preExecChildId = exec?.childId ?? args?.childId ?? null;
-          if (preExecChildId) {
-            acquireProviderSlot(state, route.provider, preExecChildId);
-          }
         } else {
           const brainRoute = resolveBrainRouteForAgent(
             ctx,
@@ -2975,31 +2864,17 @@ export function apply(ctx, config = {}) {
             ? isSeededFork &&
               parentState.depth >= 2 &&
               parentState.currentProvider
-              ? resolveWorkerRouteForChild(
-                  state,
-                  parentState,
-                  "subagent_fork",
-                  { requestingAgentId: childId }
-                )
-              : selectWorkerRoute(state, { requestingAgentId: childId })
+              ? resolveWorkerRouteForChild(state, parentState, "subagent_fork")
+              : selectWorkerRoute(state)
             : resolveBrainRouteForAgent(ctx, state, childObj, childState);
       }
       return routeForRecord;
     };
-    const maxConcurrent = Number(
-      state.config?.maxConcurrentPerProvider ??
-        DEFAULT_MAX_CONCURRENT_PER_PROVIDER
-    );
     const candidateOptProvider = childObj?.options?.provider ?? null;
     const canUseOptProvider =
       candidateOptProvider &&
       (depth < 2 ||
-        (state.providerHealth?.get(candidateOptProvider)?.status ===
-          "available" &&
-          (!Number.isFinite(maxConcurrent) ||
-            maxConcurrent <= 0 ||
-            getProviderActiveCount(state, candidateOptProvider, childId) <
-              maxConcurrent)));
+        state.providerHealth?.get(candidateOptProvider)?.status === "available");
     const recordProvider = needsResolvedRoute
       ? (canUseOptProvider ? candidateOptProvider : null) ??
         childState.currentProvider ??
@@ -3018,7 +2893,6 @@ export function apply(ctx, config = {}) {
       state.providerHealth instanceof Map &&
       state.providerHealth.has(recordProvider)
     ) {
-      acquireProviderSlot(state, recordProvider, childId);
       childState.currentProvider = recordProvider;
       if (recordModel) {
         childState.currentModel = recordModel;
@@ -3054,9 +2928,6 @@ export function apply(ctx, config = {}) {
     const childId =
       event?.childId ?? event?.agentId ?? event?.child?.id ?? event?.id;
     const childState = childId ? state.agents.get(childId) : null;
-    if (childId) {
-      releaseProviderSlot(state, childState?.currentProvider ?? null, childId);
-    }
     const childObj =
       event?.child ??
       (childId
@@ -3111,9 +2982,6 @@ export function apply(ctx, config = {}) {
       return;
     }
     agentState.waitingForChildren = false;
-    if (shouldUseWorkerPool(effectiveAgentDepth(agent, agentState))) {
-      releaseProviderSlot(state, agentState.currentProvider ?? null, agentId);
-    }
 
     const turnText = extractTurnAssistantText(turn, agent);
     const receipts = parseTopologyReceipts(turnText);
@@ -3361,11 +3229,9 @@ export function apply(ctx, config = {}) {
       !agentState.failedProvidersInStep?.has(parentState.currentProvider)
         ? resolveWorkerRouteForChild(state, parentState, "subagent_fork", {
             excludeProviders: agentState.failedProvidersInStep,
-            requestingAgentId: agentId,
           })
         : selectWorkerRoute(state, {
             excludeProviders: agentState.failedProvidersInStep,
-            requestingAgentId: agentId,
           });
     if (!route) {
       state.allWorkersExhausted = true;
@@ -3382,7 +3248,6 @@ export function apply(ctx, config = {}) {
       state.exhaustedReason = null;
       clearExhaustionSteerFlags(state);
     }
-    acquireProviderSlot(state, route.provider, agentId);
     agentState.currentProvider = route.provider;
     agentState.currentModel = route.model;
     agentState.currentReasoningEffort = route.reasoningEffort;
@@ -3428,7 +3293,6 @@ export function apply(ctx, config = {}) {
     }
     if (failedProvider) {
       agentState.failedProvidersInStep.add(failedProvider);
-      releaseProviderSlot(state, failedProvider, agentId);
     }
 
     const failureMessage =
@@ -3454,7 +3318,6 @@ export function apply(ctx, config = {}) {
 
     const nextRoute = selectWorkerRoute(state, {
       excludeProviders: agentState.failedProvidersInStep,
-      requestingAgentId: agentId,
     });
 
     if (health) {
@@ -3483,7 +3346,6 @@ export function apply(ctx, config = {}) {
         reason: health?.lastError ?? failureMessage,
         timestamp: Date.now(),
       });
-      acquireProviderSlot(state, nextRoute.provider, agentId);
       agentState.currentProvider = nextRoute.provider;
       agentState.currentModel = nextRoute.model;
       agentState.currentReasoningEffort = nextRoute.reasoningEffort;
@@ -3506,10 +3368,8 @@ export function apply(ctx, config = {}) {
       }
       const inPlaceRetryRoute = selectWorkerRoute(state, {
         excludeProviders: agentState.failedProvidersInStep,
-        requestingAgentId: agentId,
       });
       if (inPlaceRetryRoute) {
-        acquireProviderSlot(state, inPlaceRetryRoute.provider, agentId);
         agentState.currentProvider = inPlaceRetryRoute.provider;
         agentState.currentModel = inPlaceRetryRoute.model;
         agentState.currentReasoningEffort = inPlaceRetryRoute.reasoningEffort;
@@ -3556,11 +3416,7 @@ export default {
   RULE_FILE_BASENAMES,
   DEFAULT_WORKER_PROVIDERS,
   DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS,
-  DEFAULT_MAX_CONCURRENT_PER_PROVIDER,
   shouldUseWorkerPool,
-  getProviderActiveCount,
-  acquireProviderSlot,
-  releaseProviderSlot,
   selectWorkerRoute,
   isTransientProviderFailure,
   resolveProviderCooldownMs,

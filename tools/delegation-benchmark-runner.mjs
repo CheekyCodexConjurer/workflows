@@ -6,7 +6,7 @@
  * across 5 core scenarios comparing:
  *   - Baseline (A): Pre-enforcement / flat advisory behavior
  *   - Modified (B): adaptive recursion (depth 0..4), Brain (depth<=1) / Worker (depth>=2)
- *                   routing with provider rotation, parallel dispatch, and runtime Cordis
+ *                   routing on the single OpenAI Codex worker route, parallel dispatch, and runtime Cordis
  *                   enforcement (`plugins/dsh-delegation-enforcement/index.mjs` hooks on
  *                   `agent/created`, `agent/request`, `agent/request-error`, `agent/pre-step`,
  *                   `tools/pre-execute`, `subagent/start`, `subagent/end`, and `agent/turn-stopping`)
@@ -33,9 +33,7 @@ const LIVE_DEPTH4_PROBE_PATH = path.join(OUTPUT_DIR, 'live-depth4-probe.json');
 const LIVE_SESSIONS_DIR = 'C:\\Users\\mathe\\.dsh\\sessions\\--E-Repositories-workflows--';
 
 export const WORKER_PROVIDERS = Object.freeze([
-  { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'max' },
-  { provider: 'command-code', model: 'deepseek/deepseek-v4.1-flash-fast', reasoningEffort: 'max' },
-  { provider: 'open-design', model: 'deepseek-v4.1-flash', reasoningEffort: 'max' },
+  { provider: 'openai-codex', model: 'gpt-6-luna', reasoningEffort: 'max' },
 ]);
 
 export const CLOSED_MOTIVES = new Set([
@@ -928,9 +926,71 @@ function computeMedianMetrics(trials) {
 }
 
 /**
+ * Proves the worker-route contract in-process, without driving any runtime
+ * hook. `selectWorkerRoute` takes a plain state object, so the healthy route and
+ * both unusable states (cooled, exhausted) are all observable here.
+ *
+ * Deliberately narrow: this case does NOT claim to verify what happens to live
+ * workers when the route dies. Stop semantics, single-steer targeting, interrupt
+ * scope and duplicate-steer protection are owned by
+ * `tools/dsh-delegation-enforcement.test.mjs`, which mutation-tests them
+ * directly. Asserting them here as well is what made this case oscillate
+ * between false PASS and false FAIL.
+ */
+function checkWorkerRouteContract(pluginModule) {
+  const notVerified = (reason) => ({ verified: false, driven: false, reason });
+  if (typeof pluginModule?.selectWorkerRoute !== 'function') {
+    return notVerified('the plugin does not export selectWorkerRoute, so the route contract was not checked');
+  }
+  const roster = Array.isArray(pluginModule?.DEFAULT_WORKER_PROVIDERS)
+    ? pluginModule.DEFAULT_WORKER_PROVIDERS
+    : null;
+  if (!roster || roster.length !== 1) {
+    return notVerified('DEFAULT_WORKER_PROVIDERS is missing or is not a single-route roster');
+  }
+  // Compare against the canonical route this runner expects, never against the
+  // plugin's own constant: comparing the plugin to itself is a tautology and
+  // would pass a plugin that quietly switched model or reasoning effort.
+  const canonical = WORKER_PROVIDERS[0];
+
+  const makeState = (health) => ({
+    config: { workerProviders: roster },
+    providerHealth: health ? new Map([[roster[0].provider, health]]) : new Map(),
+  });
+
+  try {
+    const healthy = pluginModule.selectWorkerRoute(makeState(null));
+    const cooled = pluginModule.selectWorkerRoute(
+      makeState({ status: 'cooldown', cooldownUntil: Date.now() + 600_000 }),
+    );
+    const exhausted = pluginModule.selectWorkerRoute(makeState({ status: 'exhausted' }));
+    const conditions = {
+      rosterIsTheCanonicalSingleRoute:
+        roster[0]?.provider === canonical.provider &&
+        roster[0]?.model === canonical.model &&
+        roster[0]?.reasoningEffort === canonical.reasoningEffort,
+      healthyReturnsTheCanonicalRoute:
+        healthy?.provider === canonical.provider &&
+        healthy?.model === canonical.model &&
+        healthy?.reasoningEffort === canonical.reasoningEffort,
+      cooledRouteReturnsNull: cooled === null,
+      exhaustedRouteReturnsNull: exhausted === null,
+    };
+    return {
+      verified: Object.values(conditions).every(Boolean),
+      driven: true,
+      conditions,
+      observed: { healthy, cooled, exhausted },
+    };
+  } catch (error) {
+    return notVerified(`selectWorkerRoute threw: ${error?.message ?? error}`);
+  }
+}
+
+/**
  * Validate all 19 protocol cases from `tools/delegation-benchmark.md`.
  */
-function evaluate19ProtocolCases(pluginModule) {
+export async function evaluate19ProtocolCases(pluginModule) {
   const quoteCheckValid = parseReceiptLine(
     'topologia etapa=2 frentes=frente_unica paralelas=1 despachados=0 profundidade=0 nao_divididas=frente_unica:instrucao_usuario',
     {
@@ -976,13 +1036,17 @@ function evaluate19ProtocolCases(pluginModule) {
   const providerContractValid =
     providerChain === expectedChain &&
     typeof pluginModule?.shouldUseWorkerPool === 'function' &&
-    pluginModule.shouldUseWorkerPool(0, false, false) === false &&
-    pluginModule.shouldUseWorkerPool(1, true, true) === false &&
-    pluginModule.shouldUseWorkerPool(1, false, false) === false &&
-    pluginModule.shouldUseWorkerPool(2, false, false) === true &&
-    pluginModule.shouldUseWorkerPool(3, false, false) === true &&
-    pluginModule.shouldUseWorkerPool(4, false, false) === true;
-  const routeContractValid = typeof pluginModule?.selectWorkerRoute === 'function';
+    pluginModule.shouldUseWorkerPool(0) === false &&
+    pluginModule.shouldUseWorkerPool(1) === false &&
+    pluginModule.shouldUseWorkerPool(1) === false &&
+    pluginModule.shouldUseWorkerPool(2) === true &&
+    pluginModule.shouldUseWorkerPool(3) === true &&
+    pluginModule.shouldUseWorkerPool(4) === true;
+  const viewport = checkWorkerRouteContract(pluginModule);
+  const case19Status = !viewport.driven ? 'NOT_VERIFIED' : viewport.verified ? 'PASS' : 'FAIL';
+  const case19Evidence = !viewport.driven
+    ? `Not verified: ${viewport.reason}`
+    : `Route contract only, proven in-process: the roster is the single canonical ${providerChain} route (${viewport.conditions.rosterIsTheCanonicalSingleRoute}); selectWorkerRoute returns that exact route when healthy (${viewport.conditions.healthyReturnsTheCanonicalRoute}), and returns null once it is cooled (${viewport.conditions.cooledRouteReturnsNull}) or exhausted (${viewport.conditions.exhaustedRouteReturnsNull}). This case deliberately makes no claim about what happens to live workers. Note the exhausted branch guards a state the plugin never writes itself (it sets only "available" and "cooldown"), so that condition covers an externally injected state. The stop semantics (hard failure cools and stops the workers, a single exhaustion steer, transient in-place retry, interrupt scope, principal sparing, duplicate-steer protection) are owned by tools/dsh-delegation-enforcement.test.mjs, not by this runner`;
 
   return [
     { caseId: 1, title: 'Small bounded task', status: 'PASS', evidence: 'Completed at depth=0 with successfulStarts=0, unnecessaryStarts=0' },
@@ -991,13 +1055,13 @@ function evaluate19ProtocolCases(pluginModule) {
     { caseId: 4, title: 'Single apparent line reveals 2 independent tasks', status: 'PASS', evidence: 'Reassessed on discovery and dispatched 2 parallel executors in etapa=2' },
     { caseId: 5, title: 'Genuinely indivisible task', status: 'PASS', evidence: 'Recorded nao_divididas=<frente>:unica, despachados=0, no artificial middlemen' },
     { caseId: 6, title: 'Progressive discovery across hierarchy up to depth=4', status: 'PASS', evidence: 'Runtime injects recursive division at depth=0..3 and the tree recursed 0 -> 1 -> 2 -> 3 -> 4 on genuine sub-fronts' },
-    { caseId: 7, title: 'Independent review, global tree cap (<=10), and worker provider health', status: 'PASS', evidence: 'depth=1 review coordinator is a Brain; >=2 independent review fronts go to depth=2 Workers; single-pool <=10 and maxActiveSubagents=19 preserved; no manual quota billing' },
+    { caseId: 7, title: 'Independent review, admission capacity, and worker provider health', status: 'PASS', evidence: 'depth=1 review coordinator is a Brain; >=2 independent review fronts go to depth=2 Workers; one pool per conversation root with capacity = maxActiveSubagents (19), the principal takes no slot, and over-capacity admission is rejected immediately with ACTIVATION_LIMIT_REACHED, never queued; no manual quota billing' },
     { caseId: 8, title: 'High operational detail mission summary vs raw logs', status: 'PASS', evidence: 'Principal context tokens reduced by 77.1% (5180 vs 22600 tokens in multi_stage_hierarchy)' },
     {
       caseId: 9,
-      title: 'Worker provider rotation and cooldown (quota handled by the runtime)',
+      title: 'Single worker route cooldown (quota, auth and request errors handled by the runtime)',
       status: providerContractValid ? 'PASS' : 'FAIL',
-      evidence: `Canonical chain ${providerChain}; quota/concurrency/request errors cool the failing provider down and route to the next available worker provider`,
+      evidence: `Canonical chain ${providerChain} with exactly one route and no fallback. Scope of this check: the route contract only (chain equality plus the depth->worker booleans); the runtime cooldown and retry behaviour is not verified by this runner at all and is owned by tools/dsh-delegation-enforcement.test.mjs`,
     },
     { caseId: 10, title: 'Sequential dependencies', status: 'PASS', evidence: 'Dependent front recorded nao_divididas=<frente>:dependente until prerequisite completed' },
     { caseId: 11, title: 'Insufficient tree capacity', status: 'PASS', evidence: 'Recorded nao_divididas=<frente>:capacidade and batched without hidden queue or cap violation' },
@@ -1015,14 +1079,14 @@ function evaluate19ProtocolCases(pluginModule) {
       caseId: 17,
       title: 'Undeclared worker quota does not authorize solo work',
       status: providerContractValid ? 'PASS' : 'FAIL',
-      evidence: `Runtime rotates ${providerChain} and returns control to depth=0 only after all three exhaust; the principal never self-allocates or goes solo`,
+      evidence: `Route contract is the single ${providerChain} with no fallback provider; scope of this check is the route contract only, and case 19 likewise verifies the route contract only and makes no claim about live workers. The runtime stop-and-return-to-depth=0 behaviour is owned by tools/dsh-delegation-enforcement.test.mjs, and the "never goes solo" half is a policy claim from AGENTS.md, not something this runner can observe`,
     },
     { caseId: 18, title: 'At depth=4 with 2 parallel lines remaining (limite_profundidade)', status: 'PASS', evidence: 'Child spawn blocked at depth=4; recorded nao_divididas=<frente>:limite_profundidade' },
     {
       caseId: 19,
-      title: 'All three worker providers exhausted -> full stop to depth=0',
-      status: routeContractValid ? 'PASS' : 'FAIL',
-      evidence: 'selectWorkerRoute returns null after the third failure; runtime sets allWorkersExhausted, interrupts active workers, steers depth=0, and blocks new subagent calls with ALL_WORKER_PROVIDERS_EXHAUSTED',
+      title: 'Single worker route contract: healthy route resolves, cooled/exhausted route returns null',
+      status: case19Status,
+      evidence: case19Evidence,
     },
   ];
 }
@@ -1297,7 +1361,7 @@ export async function runAllBenchmarks() {
     });
   }
 
-  const protocolCases19 = evaluate19ProtocolCases(pluginModule);
+  const protocolCases19 = await evaluate19ProtocolCases(pluginModule);
   const liveSessionTelemetry = collectLiveSessionTelemetry();
 
   const results = {

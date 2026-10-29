@@ -29,9 +29,6 @@ import {
 } from "../plugins/dsh-delegation-enforcement/index.mjs";
 
 const EXPECTED_WORKER_PROVIDERS = Object.freeze([
-  { provider: "opencode-go", model: "deepseek-v4.1-flash", reasoningEffort: "max" },
-  { provider: "command-code", model: "deepseek/deepseek-v4.1-flash-fast", reasoningEffort: "max" },
-  { provider: "open-design", model: "deepseek-v4.1-flash", reasoningEffort: "max" },
   { provider: "openai-codex", model: "gpt-6-luna", reasoningEffort: "max" },
 ]);
 
@@ -789,7 +786,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(harness.enforcementState.violations.length, 0);
   });
 
-  it("Scenario G (Capacity, depth=2 workers, and depth boundaries): enforces ActivationPool limit, rotates all three worker providers, stops a depth=2 worker and its active child through AgentRegistry/cancel/interruptByParent on total exhaustion, blocks depth=5, and checks backend capability", async () => {
+  it("Scenario G (Capacity, depth=2 workers, and depth boundaries): enforces ActivationPool limit, exhausts the single worker route, stops a depth=2 worker and its active child through AgentRegistry/cancel/interruptByParent, blocks depth=5, and checks backend capability", async () => {
     // 1. Exhausted ActivationPool capacity rejects immediately without queueing
     const capHarness = createDshRuntimeHarness({ maxActiveSubagents: 2 });
     const capRoot = await capHarness.createSessionAgent({
@@ -827,7 +824,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     releaseSlots();
     await Promise.all([p1, p2]);
 
-    // 2. Worker provider rotation: sequential chain, retry, full stop, and depth=0 steer
+    // 2. Worker routing: one fixed route, hard failure stops the pool, depth=0 steer
     assert.deepEqual(DEFAULT_WORKER_PROVIDERS, EXPECTED_WORKER_PROVIDERS);
     assert.equal(shouldUseWorkerPool(0, false, false), false);
     assert.equal(shouldUseWorkerPool(1, true, true), false);
@@ -904,8 +901,8 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       childId: activeWorkerChild.id,
       parentId: providerWorker.id,
       depth: 3,
-      provider: "opencode-go",
-      model: "deepseek-v4.1-flash",
+      provider: "openai-codex",
+      model: "gpt-6-luna",
       reasoningEffort: "max",
     });
 
@@ -925,24 +922,13 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         async () => undefined
       );
 
-    assert.deepEqual(await failProvider("opencode-go"), { kind: "retry" });
-    assert.deepEqual(await failProvider("command-code"), { kind: "retry" });
-    assert.deepEqual(await failProvider("open-design"), { kind: "retry" });
     assert.notDeepEqual(await failProvider("openai-codex"), { kind: "retry" });
 
     assert.equal(providerState.allWorkersExhausted, true);
     assert.equal(typeof providerState.exhaustedReason, "string");
     assert.ok(providerState.exhaustedReason.length > 0);
-    assert.ok(providerState.rotations.length >= 2);
-    for (const rotation of providerState.rotations) {
-      assert.ok(EXPECTED_WORKER_PROVIDERS.some((route) => route.provider === rotation.fromProvider));
-      assert.ok(
-        rotation.toProvider === null ||
-          EXPECTED_WORKER_PROVIDERS.some((route) => route.provider === rotation.toProvider)
-      );
-      assert.ok(typeof rotation.model === "string" && rotation.model.length > 0);
-      assert.equal(rotation.reasoningEffort, "max");
-    }
+    // The single route is cooled; there is no rotation to another provider.
+    assert.equal(providerState.rotations.length, 0);
     const healthValues =
       providerState.providerHealth instanceof Map
         ? [...providerState.providerHealth.values()]

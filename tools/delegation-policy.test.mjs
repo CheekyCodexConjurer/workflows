@@ -41,12 +41,8 @@ function lineContaining(text, ...patterns) {
   return line;
 }
 
-const workerProviders = [
-  ['opencode-go', 'deepseek-v4.1-flash'],
-  ['command-code', 'deepseek/deepseek-v4.1-flash-fast'],
-  ['open-design', 'deepseek-v4.1-flash'],
-  ['openai-codex', 'gpt-6-luna'],
-];
+const workerRoute = ['openai-codex', 'gpt-6-luna'];
+const retiredWorkerProviders = ['opencode-go', 'command-code', 'open-design'];
 
 test('scenario 1: simple work stays flat', () => {
   requireMatch(delegation, /简单或不可分直接执行/, 'simple work stays direct');
@@ -89,8 +85,9 @@ test('scenario 7: independent review and global resource limits remain', () => {
   requireMatch(review, /最终集成结果必须由独立审查者审查/, 'final integration receives independent review');
   requireMatch(review, /至少两条真实独立.{0,60}须按.{0,30}分派/, 'independent review fronts are split when eligible');
   requireMatch(review, /协调审查者仍须覆盖.{0,24}完整集成结果/, 'split reviews retain integrated coverage');
-  requireMatch(agents, /全树活动子代理≤19/, 'global active-subagent cap remains');
-  requireMatch(agents, /单池≤10/, 'single-pool cap remains');
+  requireMatch(agents, /全树活动子代理≤19（每会话根一池，容量即 `maxActiveSubagents`，主代理不占槽）/, 'per-root pool capacity equals the configured limit and the principal holds no slot');
+  requireMatch(agents, /超额拒绝不排队/, 'overflow is rejected immediately instead of queued');
+  assert.doesNotMatch(agents, /单池|同池|主占1槽/, 'AGENTS.md: the false per-pool 10 ceiling is gone');
   requireMatch(delegation, /须留审查与修正余量/, 'review and correction capacity is reserved');
 });
 
@@ -147,13 +144,13 @@ test('manual budget, extra budget, dual-pool billing and quota reasons are gone'
   assert.doesNotMatch(review, /预算|额度/, 'RULES-review.md: no budget-based scope rule remains');
 });
 
-// --- Brain vs Worker routing and provider rotation ---
+// --- Brain vs Worker routing on the single fixed worker route ---
 
 test('Brain and Worker routing follows depth only', () => {
   for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
     requireMatch(text, /Brain/, `${name}: names the Brain role`);
     requireMatch(text, /Worker/, `${name}: names the Worker role`);
-    requireMatch(text, /DeepSeek V4\.1 Flash/, `${name}: Workers run DeepSeek V4.1 Flash`);
+    requireMatch(text, /单一 OpenAI Codex 路线 `openai-codex` \/ `gpt-6-luna`/, `${name}: Workers run the single OpenAI Codex route`);
     requireMatch(text, /reasoning_effort="max"/, `${name}: Workers use reasoning_effort=max`);
   }
   requireMatch(agents, /`depth=0` 与 `depth=1` 一律为 Brain/, 'AGENTS.md: depth=0 and depth=1 are always Brains');
@@ -161,7 +158,7 @@ test('Brain and Worker routing follows depth only', () => {
   requireMatch(agents, /`depth=2\.\.4` 一律为 Worker/, 'AGENTS.md: depth=2..4 are always Workers');
   requireMatch(agents, /含 `depth=2` 前线协调、`depth=3` 子协调、`depth=4` 终端执行/, 'AGENTS.md: every level at depth>=2 is a Worker');
   requireMatch(delegation, /`depth=0` 与 `depth=1` 一律为 Brain/, 'RULES-delegate.md: depth=0 and depth=1 are always Brains');
-  requireMatch(delegation, /`depth=1` 继承 `depth=0` 模型（含审查协调\/审查者），故 Brain 不参与轮换/, 'RULES-delegate.md: every depth=1 agent inherits the Brain route and never rotates');
+  requireMatch(delegation, /`depth=1` 继承 `depth=0` 模型（含审查协调\/审查者），故 Brain 不参与 Worker 路线/, 'RULES-delegate.md: every depth=1 agent inherits the Brain route and never takes the worker route');
   requireMatch(delegation, /`depth=2\.\.4` 一律为 Worker/, 'RULES-delegate.md: depth=2..4 are always Workers');
   requireMatch(delegation, /含 `depth=2` 前线协调者、`depth=3` 子协调者、`depth=4` 终端执行者/, 'RULES-delegate.md: every worker level is named');
   requireMatch(review, /`depth=1` 审查协调者属 Brain，继承 `depth=0` 模型/, 'RULES-review.md: the depth=1 review coordinator is a Brain');
@@ -180,28 +177,40 @@ test('prefix cache reuse: clean subagent across models, fork or inactive reuse w
   requireMatch(delegation, /运行时注入只进回合上下文，不改固定系统提示/, 'cache: runtime guidance enters the turn context without touching the fixed system prompt');
 });
 
-test('worker provider rotation is sequential and model-exact', () => {
+test('worker routing is the single OpenAI Codex route with reasoning_effort=max', () => {
+  const [provider, model] = workerRoute;
   for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
-    const positions = workerProviders.map(([provider]) => text.indexOf(provider));
-    assert.ok(positions.every((position) => position >= 0), `${name}: every provider is present`);
-    assert.deepEqual(positions, [...positions].sort((a, b) => a - b), `${name}: providers follow opencode-go -> command-code -> open-design -> openai-codex`);
+    requireMatch(text, new RegExp('`' + provider + '`'), `${name}: names the single ${provider} route`);
+    requireMatch(text, new RegExp('`' + model + '`'), `${name}: names the single ${model} model`);
+    requireMatch(text, /reasoning_effort="max"/, `${name}: the worker route runs at reasoning_effort=max`);
+    for (const retired of retiredWorkerProviders) {
+      assert.ok(!text.includes(retired), `${name}: the retired worker provider ${retired} is gone`);
+    }
+    assert.ok(!text.includes('DeepSeek V4.1 Flash'), `${name}: no DeepSeek worker route remains`);
   }
-  for (const [provider, model] of workerProviders) {
-    requireMatch(delegation, new RegExp('`' + provider.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`（`' + model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`）'), `RULES-delegate.md: ${provider} maps to ${model}`);
+  // A single route means no rotation chain: the arrow chain may not appear anywhere.
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
+    assert.doesNotMatch(text, /`(?:opencode-go|command-code|open-design|openai-codex)`\s*（[^）]*）\s*→/, `${name}: no provider rotation chain remains`);
   }
-  requireMatch(delegation, /配额耗尽、并发上限或任何请求错误时/, 'RULES-delegate.md: rotation triggers');
-  requireMatch(delegation, /立即切到下一可用提供方/, 'RULES-delegate.md: the next provider is selected immediately');
-  requireMatch(delegation, /临时冷却/, 'RULES-delegate.md: the failing provider cools down');
-  requireMatch(delegation, /窗口恢复后可重新入选/, 'RULES-delegate.md: a recovered provider can be selected again');
 });
 
-test('all four worker providers exhausted stops every worker and returns control to depth=0', () => {
-  requireMatch(delegation, /四方同时耗尽或不可用时/, 'RULES-delegate.md: all-four exhaustion condition');
+test('the single worker route has no fallback provider and cools down on failure', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
+    requireMatch(text, /无备用提供方/, `${name}: there is no fallback worker provider`);
+    requireMatch(text, /配额耗尽/, `${name}: quota exhaustion is named as a route failure`);
+    requireMatch(text, /冷却/, `${name}: the failing route cools down`);
+    assert.ok(!text.includes('轮换'), `${name}: no provider rotation wording remains`);
+  }
+  assert.ok(!/切到下一可用提供方|切下一可用方/.test(delegation), 'RULES-delegate.md: no next-provider fallback remains');
+});
+
+test('an unusable single worker route stops every worker and returns control to depth=0', () => {
+  requireMatch(delegation, /一旦不可用/, 'RULES-delegate.md: the unusable-route condition');
   requireMatch(delegation, /运行时停止全部 Worker/, 'RULES-delegate.md: the runtime stops all workers');
   requireMatch(delegation, /交回 `depth=0`/, 'RULES-delegate.md: control returns to depth=0');
-  requireMatch(delegation, /报告全部 Worker 配额耗尽/, 'RULES-delegate.md: depth=0 reports worker quota exhaustion');
+  requireMatch(delegation, /报告 Worker 路线不可用/, 'RULES-delegate.md: depth=0 reports the worker route as unavailable');
   requireMatch(delegation, /不得据此单干、手工计费或改写提供方/, 'RULES-delegate.md: exhaustion does not authorize solo work or manual billing');
-  requireMatch(agents, /四方全尽则停全部 Worker，交回 `depth=0` 报告/, 'AGENTS.md: same full-stop rule');
+  requireMatch(agents, /一旦不可用运行时停止全部 Worker，交回 `depth=0` 报告/, 'AGENTS.md: same full-stop rule');
   requireMatch(agents, /提供方配额耗尽不授权单干/, 'AGENTS.md: provider quota exhaustion does not authorize solo work');
 });
 
@@ -300,7 +309,7 @@ test('escape 2: a no-parallel-load prompt only postpones and orders, never merge
 
 test('escape 3: provider quota exhaustion never authorizes solo work', () => {
   requireMatch(agents, /提供方配额耗尽不授权单干/, 'escape: AGENTS.md rejects solo work on provider exhaustion');
-  requireMatch(agents, /运行时轮换，四方全尽才停并交回报告/, 'escape: the runtime rotates before stopping');
+  requireMatch(agents, /单路线不可用才停并交回报告/, 'escape: the single route must be unusable before workers stop');
   requireMatch(delegation, /不得据此单干、手工计费或改写提供方/, 'escape: RULES-delegate.md rejects solo work on exhaustion');
 });
 
