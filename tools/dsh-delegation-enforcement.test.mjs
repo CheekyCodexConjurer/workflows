@@ -14,6 +14,9 @@ import {
   getEnforcementState,
   apply,
 } from "../plugins/dsh-delegation-enforcement/index.mjs";
+// Namespace import on purpose: the cooldown window helpers are asserted when
+// present, but a missing optional export must never break this whole file.
+import * as enforcement from "../plugins/dsh-delegation-enforcement/index.mjs";
 
 function createMockCtx(overrides = {}) {
   const listeners = new Map();
@@ -2568,6 +2571,291 @@ test("24. Model-selection disabled sessions (null projection / fixed-route tool 
   );
   assert.equal(rootRelayRoute.provider, "agy");
   assert.equal(rootRelayRoute.model, "gemini-4-argon-high");
+});
+
+// --- Provider cooldown windows, transient 5xx retry, and per-chat blast radius ---
+// The three tests below pin the false `ALL_WORKER_PROVIDERS_EXHAUSTED` regression:
+// a 16-second capacity refusal became a 600-second ban, the first transient 503
+// evicted the last healthy provider, and an exhaustion in one chat also stopped
+// every other chat tree in the same process.
+
+/** A 429 capacity refusal that tells the caller to retry in 16 seconds. */
+const CAPACITY_REFUSAL_16S =
+  '429: {"type":"server_error","message":"Upstream request failed: [ttft_admission_refused] the cell is at capacity; retry shortly (after 16 s)"}';
+
+/** A single transient 503 from the upstream billing-scope lookup. */
+const TRANSIENT_BILLING_503 =
+  '503: {"code":"workspace_billing_scope_unavailable","message":"[code=workspace_billing_scope_unavailable] resolve Billing Scope: Get \\"https://amr-api.open-design.ai/api/internal/billing/scope/svz\\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)","type":"workspace_billing_scope_unavailable"}';
+
+/**
+ * `failProvider` with an extra top-level `providerRetryAfterMs`, so a provider
+ * that reports its own wait time is visible whether the plugin reads it from the
+ * failure payload or from the event envelope.
+ */
+async function emitProviderFailure(ctx, agent, provider, failure = {}) {
+  return ctx.emit("agent/request-error", {
+    agent,
+    turn: 1,
+    step: 1,
+    provider,
+    failure,
+    providerRetryAfterMs: failure.providerRetryAfterMs,
+    signal: new AbortController().signal,
+  });
+}
+
+function coolProvider(state, provider, ms = 600_000) {
+  const health = state.providerHealth.get(provider);
+  health.status = "cooldown";
+  health.cooldownUntil = Date.now() + ms;
+  return health;
+}
+
+function makeSpyRoot(id) {
+  const steers = [];
+  return {
+    steers,
+    root: {
+      id,
+      options: { provider: "agy", model: "gemini-4-argon-high" },
+      session: {
+        header: { id, delegationDepth: 0 },
+        messages: [{ role: "user", content: "$workflows mode=DELIVER\nCoordinate the fronts." }],
+      },
+      steer(payload) {
+        steers.push(payload);
+      },
+    },
+  };
+}
+
+function makeSpyWorker(id, parentId) {
+  const cancels = [];
+  return {
+    cancels,
+    worker: createWorkerAgent(id, 2, {
+      parentId,
+      session: {
+        header: { id, delegationDepth: 2, parentSession: parentId },
+        messages: [{ role: "user", content: "mode=DELIVER depth=2\nRole: Executor" }],
+      },
+      cancel(payload) {
+        cancels.push(payload);
+      },
+    }),
+  };
+}
+
+test("25. Provider cooldown honors the provider's own retry-after instead of a flat 600s ban", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const worker = createWorkerAgent("cooldown-worker-2", 2);
+  await requestRoute(ctx, worker);
+
+  const startedAt = Date.now();
+  const decision = await emitProviderFailure(ctx, worker, "opencode-go", {
+    message: CAPACITY_REFUSAL_16S,
+    code: "RATE_LIMIT",
+  });
+  assert.deepEqual(decision, { kind: "retry" });
+
+  const health = state.providerHealth.get("opencode-go");
+  assert.equal(health.status, "cooldown");
+  const capacityWindowMs = health.cooldownUntil - startedAt;
+  assert.ok(
+    capacityWindowMs >= 14_000 && capacityWindowMs <= 18_000,
+    `a "retry shortly (after 16 s)" refusal must cool the provider for ~16 s, got ${capacityWindowMs} ms`
+  );
+
+  // Still cooling one second later...
+  assert.notEqual(
+    selectWorkerRoute(state, { now: Date.now() + 1_000 }).provider,
+    "opencode-go"
+  );
+  // ...and back in rotation well before the flat 600 s window would expire.
+  assert.equal(
+    selectWorkerRoute(state, { now: Date.now() + 17_000 }).provider,
+    "opencode-go"
+  );
+
+  // An explicit providerRetryAfterMs wins over any default window.
+  const explicitCtx = createMockCtx();
+  apply(explicitCtx);
+  const explicitState = getEnforcementState(explicitCtx);
+  const explicitWorker = createWorkerAgent("cooldown-worker-2b", 2);
+  await requestRoute(explicitCtx, explicitWorker);
+  const explicitStartedAt = Date.now();
+  await emitProviderFailure(explicitCtx, explicitWorker, "opencode-go", {
+    message: "429 rate limited",
+    code: "RATE_LIMIT",
+    providerRetryAfterMs: 5_000,
+  });
+  const explicitWindowMs =
+    explicitState.providerHealth.get("opencode-go").cooldownUntil -
+    explicitStartedAt;
+  assert.ok(
+    explicitWindowMs >= 4_000 && explicitWindowMs <= 6_000,
+    `an explicit providerRetryAfterMs of 5000 must win, got ${explicitWindowMs} ms`
+  );
+
+  // The short transient-5xx window is exported so the intent is inspectable.
+  if (typeof enforcement.DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS === "number") {
+    assert.equal(enforcement.DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS, 15_000);
+  }
+  if (typeof enforcement.resolveProviderCooldownMs === "function") {
+    // Signature: (failure, failureMessage, configuredCooldownMs).
+    assert.equal(
+      enforcement.resolveProviderCooldownMs(
+        { message: CAPACITY_REFUSAL_16S, code: "RATE_LIMIT" },
+        CAPACITY_REFUSAL_16S
+      ),
+      16_000,
+      "resolveProviderCooldownMs must parse the provider's own 16 s retry-after hint"
+    );
+  }
+});
+
+test("26. A single transient 5xx on the last healthy provider retries in place instead of exhausting every provider", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const chat = makeSpyRoot("retry-root-0");
+  const worker = makeSpyWorker("retry-worker-2", "retry-root-0");
+  await ctx.emit("agent/created", { agent: chat.root });
+  await ctx.emit("agent/created", { agent: worker.worker });
+  await requestRoute(ctx, worker.worker);
+
+  // Two providers are already cooling, so this worker only has open-design left.
+  coolProvider(state, "opencode-go");
+  coolProvider(state, "command-code");
+
+  const first = await emitProviderFailure(ctx, worker.worker, "open-design", {
+    message: TRANSIENT_BILLING_503,
+    code: "SERVER",
+  });
+  assert.deepEqual(
+    first,
+    { kind: "retry" },
+    "the first transient SERVER failure must retry the same provider in place"
+  );
+  assert.notEqual(
+    state.allWorkersExhausted,
+    true,
+    "one transient 5xx must not be reported as total worker exhaustion"
+  );
+  assert.equal(
+    state.providerHealth.get("open-design").status,
+    "available",
+    "one transient 5xx must not evict the last healthy provider"
+  );
+  assert.equal(chat.steers.length, 0);
+
+  // A second consecutive failure in the same step is a real outage.
+  const secondStartedAt = Date.now();
+  const second = await emitProviderFailure(ctx, worker.worker, "open-design", {
+    message: TRANSIENT_BILLING_503,
+    code: "SERVER",
+  });
+  assert.equal(second, undefined);
+  assert.equal(state.allWorkersExhausted, true);
+
+  const cooled = state.providerHealth.get("open-design");
+  assert.equal(cooled.status, "cooldown");
+  const transientWindowMs = cooled.cooldownUntil - secondStartedAt;
+  assert.ok(
+    transientWindowMs >= 13_000 && transientWindowMs <= 17_000,
+    `a transient 5xx must cool for the short ~15 s window, got ${transientWindowMs} ms`
+  );
+
+  assert.equal(chat.steers.length, 1);
+  assert.equal(chat.steers[0].source.code, "ALL_WORKER_PROVIDERS_EXHAUSTED");
+});
+
+test("27. Worker exhaustion from one chat never steers or interrupts a sibling chat tree", async () => {
+  const registry = new AgentRegistry();
+  const interruptCalls = [];
+  const subagents = {
+    async interrupt(childId) {
+      interruptCalls.push(String(childId));
+    },
+    async interruptByParent(childId) {
+      interruptCalls.push(String(childId));
+    },
+  };
+  const ctx = createMockCtx({ agents: registry, subagents });
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const chatA = makeSpyRoot("chat-a-root");
+  const workerA = makeSpyWorker("chat-a-worker", "chat-a-root");
+  const chatB = makeSpyRoot("chat-b-root");
+  const workerB = makeSpyWorker("chat-b-worker", "chat-b-root");
+  for (const agent of [
+    chatA.root,
+    workerA.worker,
+    chatB.root,
+    workerB.worker,
+  ]) {
+    registry.register(agent);
+    await ctx.emit("agent/created", { agent });
+  }
+
+  // Chat B walks its whole provider roster and is the tree that runs dry.
+  assert.deepEqual(
+    await failProvider(ctx, workerB.worker, "opencode-go", {
+      message: "quota exceeded",
+      code: "QUOTA_EXCEEDED",
+    }),
+    { kind: "retry" }
+  );
+  assert.deepEqual(
+    await failProvider(ctx, workerB.worker, "command-code", {
+      message: "quota exceeded",
+      code: "QUOTA_EXCEEDED",
+    }),
+    { kind: "retry" }
+  );
+  assert.equal(
+    await failProvider(ctx, workerB.worker, "open-design", {
+      message: "quota exceeded",
+      code: "QUOTA_EXCEEDED",
+    }),
+    undefined
+  );
+  assert.equal(state.allWorkersExhausted, true);
+
+  // The failing tree is stopped exactly once...
+  assert.equal(chatB.steers.length, 1);
+  assert.equal(
+    chatB.steers[0].source.code,
+    "ALL_WORKER_PROVIDERS_EXHAUSTED"
+  );
+
+  // ...and the unrelated tree is untouched.
+  assert.equal(
+    chatA.steers.length,
+    0,
+    "a different chat tree must never receive the exhaustion steer"
+  );
+  const touchedChatA =
+    interruptCalls.some((childId) => childId.startsWith("chat-a-")) ||
+    workerA.cancels.length > 0;
+  assert.equal(
+    touchedChatA,
+    false,
+    `an unrelated chat tree must not be interrupted, got ${JSON.stringify(interruptCalls)}`
+  );
+  const touchedChatB =
+    interruptCalls.some((childId) => childId.startsWith("chat-b-worker")) ||
+    workerB.cancels.length > 0;
+  assert.equal(
+    touchedChatB,
+    true,
+    "the failing chat's own worker must be interrupted"
+  );
 });
 
 

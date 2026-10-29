@@ -49,7 +49,145 @@ export const DEFAULT_WORKER_PROVIDERS = Object.freeze([
 ]);
 
 const DEFAULT_PROVIDER_COOLDOWN_MS = 600_000;
+export const DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS = 15_000;
 const DEFAULT_WORKER_REASONING_EFFORT = "max";
+
+const TRANSIENT_PROVIDER_ERROR_CODES = new Set([
+  "SERVER",
+  "TIMEOUT",
+  "TRANSPORT",
+]);
+
+const TRANSIENT_PROVIDER_MESSAGE_RE =
+  /\b50[0234]\b|workspace_billing_scope_unavailable|ttft_admission_refused|context deadline exceeded|Client\.Timeout|ECONNRESET|ETIMEDOUT/i;
+
+const RETRY_AFTER_HINT_RE =
+  /retry(?:\s+shortly)?\s*(?:\(\s*)?(?:after|in)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|seconds?|m|min|minutes?)\b/i;
+
+/**
+ * Returns true when a provider error is a transient server/timeout/capacity blip
+ * rather than a hard quota or authentication failure.
+ */
+export function isTransientProviderFailure(failure, failureMessage = "") {
+  const actualFailure =
+    failure &&
+    typeof failure === "object" &&
+    "failure" in failure &&
+    failure.failure !== undefined
+      ? failure.failure
+      : failure;
+  const code =
+    typeof actualFailure?.code === "string"
+      ? actualFailure.code.trim().toUpperCase()
+      : "";
+  if (code && TRANSIENT_PROVIDER_ERROR_CODES.has(code)) {
+    return true;
+  }
+  const msg =
+    typeof failureMessage === "string" && failureMessage.length > 0
+      ? failureMessage
+      : typeof actualFailure?.message === "string"
+      ? actualFailure.message
+      : typeof failure?.message === "string"
+      ? failure.message
+      : typeof actualFailure === "string"
+      ? actualFailure
+      : "";
+  return TRANSIENT_PROVIDER_MESSAGE_RE.test(msg);
+}
+
+/**
+ * Resolves the cooldown duration in milliseconds for a failed worker provider,
+ * honoring explicit retry-after hints and using a short window for transient blips.
+ */
+export function resolveProviderCooldownMs(
+  failure,
+  failureMessage = "",
+  configuredCooldownMs = undefined
+) {
+  const actualFailure =
+    failure &&
+    typeof failure === "object" &&
+    "failure" in failure &&
+    failure.failure !== undefined
+      ? failure.failure
+      : failure;
+  const effectiveConfigured =
+    configuredCooldownMs !== undefined
+      ? configuredCooldownMs
+      : failure &&
+        typeof failure === "object" &&
+        "providerCooldownMs" in failure
+      ? failure.providerCooldownMs
+      : undefined;
+
+  if (
+    effectiveConfigured !== undefined &&
+    Number.isFinite(Number(effectiveConfigured)) &&
+    Number(effectiveConfigured) === 0
+  ) {
+    return 0;
+  }
+
+  const rawRetry =
+    actualFailure?.providerRetryAfterMs ??
+    actualFailure?.retryAfterMs ??
+    failure?.providerRetryAfterMs ??
+    failure?.retryAfterMs;
+  if (
+    typeof rawRetry === "number" &&
+    Number.isFinite(rawRetry) &&
+    rawRetry > 0
+  ) {
+    return Math.max(
+      1_000,
+      Math.min(Math.ceil(rawRetry), DEFAULT_PROVIDER_COOLDOWN_MS)
+    );
+  }
+
+  const msg =
+    typeof failureMessage === "string" && failureMessage.length > 0
+      ? failureMessage
+      : typeof actualFailure?.message === "string"
+      ? actualFailure.message
+      : typeof failure?.message === "string"
+      ? failure.message
+      : typeof actualFailure === "string"
+      ? actualFailure
+      : "";
+  const retryMatch = msg.match(RETRY_AFTER_HINT_RE);
+  if (retryMatch) {
+    const amount = Number(retryMatch[1]);
+    const unit = retryMatch[2].toLowerCase();
+    if (Number.isFinite(amount) && amount > 0) {
+      const multiplier =
+        unit.startsWith("ms") || unit.startsWith("millisecond")
+          ? 1
+          : unit.startsWith("m")
+          ? 60_000
+          : 1_000;
+      const parsedMs = amount * multiplier;
+      return Math.max(
+        1_000,
+        Math.min(Math.ceil(parsedMs), DEFAULT_PROVIDER_COOLDOWN_MS)
+      );
+    }
+  }
+
+  if (
+    effectiveConfigured !== undefined &&
+    Number.isFinite(Number(effectiveConfigured)) &&
+    Number(effectiveConfigured) >= 0
+  ) {
+    return Number(effectiveConfigured);
+  }
+
+  if (isTransientProviderFailure(actualFailure, msg)) {
+    return DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS;
+  }
+
+  return DEFAULT_PROVIDER_COOLDOWN_MS;
+}
 
 const WORKER_EXHAUSTED_MESSAGE =
   "All worker providers (opencode-go, command-code, open-design) are out of quota or unavailable.";
@@ -1047,6 +1185,7 @@ function createAgentState(agentId, initial = {}) {
     receipts: [],
     runtimeGuidance: "",
     failedProvidersInStep: new Set(),
+    transientRetriedProvidersInStep: new Set(),
     currentProvider: null,
     currentModel: null,
     currentReasoningEffort: null,
@@ -1300,10 +1439,95 @@ function effectiveAgentDepth(agent, agentState) {
 }
 
 /**
- * Stops every live worker under depth 0. Best effort only: it can never throw
- * into `agent/request-error` or `tools/pre-execute`.
+ * Walks an agent's parent chain up to its depth=0 root session id so exhaustion
+ * steers and worker interruptions stay isolated to the affected chat tree.
  */
-async function interruptActiveSubagents(ctx, state) {
+function resolveRootAgentIdForLineage(
+  ctx,
+  state,
+  originAgent,
+  originAgentState = null
+) {
+  if (!originAgent && !originAgentState) return null;
+  const originState =
+    originAgentState ??
+    (originAgent?.id && state?.agents instanceof Map
+      ? state.agents.get(String(originAgent.id)) ?? null
+      : null);
+
+  if (
+    (originAgent || originState) &&
+    !isChildAgent(originAgent, originState) &&
+    resolveAgentDepth(originAgent, originState) === 0
+  ) {
+    const ownId = String(originAgent?.id ?? originState?.agentId ?? "");
+    return ownId || null;
+  }
+
+  const visited = new Set();
+  const startId = String(originAgent?.id ?? originState?.agentId ?? "");
+  if (startId) visited.add(startId);
+
+  let cursorId =
+    originState?.parentId ??
+    originAgent?.parentId ??
+    originAgent?.parentSessionId ??
+    originAgent?.session?.header?.parentSession ??
+    originAgent?.options?.parentSessionId ??
+    null;
+  let lastSeenId = cursorId ? String(cursorId) : null;
+
+  while (cursorId && !visited.has(String(cursorId))) {
+    const idStr = String(cursorId);
+    visited.add(idStr);
+    lastSeenId = idStr;
+
+    const parentState =
+      state?.agents instanceof Map ? state.agents.get(idStr) ?? null : null;
+    let parentObj = parentState?.agent ?? null;
+    if (!parentObj) {
+      try {
+        const agentsSvc = ctx?.get?.("agents") ?? ctx?.agents;
+        if (typeof agentsSvc?.get === "function") {
+          parentObj = agentsSvc.get(idStr);
+        } else if (agentsSvc instanceof Map) {
+          parentObj = agentsSvc.get(idStr);
+        }
+      } catch {
+        parentObj = null;
+      }
+    }
+
+    if (
+      (parentObj || parentState) &&
+      !isChildAgent(parentObj, parentState) &&
+      resolveAgentDepth(parentObj, parentState) === 0
+    ) {
+      return idStr;
+    }
+
+    const nextParentId =
+      parentState?.parentId ??
+      parentObj?.parentId ??
+      parentObj?.parentSessionId ??
+      parentObj?.session?.header?.parentSession ??
+      parentObj?.options?.parentSessionId ??
+      null;
+    if (!nextParentId) {
+      return idStr;
+    }
+    cursorId = nextParentId;
+  }
+
+  return lastSeenId;
+}
+
+/**
+ * Stops every live worker under depth 0 (scoped to the origin chat tree when
+ * lineage is known). Best effort only: it can never throw into
+ * `agent/request-error` or `tools/pre-execute`.
+ */
+async function interruptActiveSubagents(ctx, state, originAgent = null) {
   const interrupted = [];
   try {
     let subagentsSvc = null;
@@ -1313,11 +1537,25 @@ async function interruptActiveSubagents(ctx, state) {
       subagentsSvc = null;
     }
 
+    const originRootId = resolveRootAgentIdForLineage(ctx, state, originAgent);
+
     for (const candidate of listLiveAgents(ctx, state)) {
       try {
         const candidateState =
           state.agents.get(String(candidate?.id ?? "")) ?? null;
         if (!(resolveAgentDepth(candidate, candidateState) > 0)) continue;
+
+        if (originRootId) {
+          const candidateRootId = resolveRootAgentIdForLineage(
+            ctx,
+            state,
+            candidate,
+            candidateState
+          );
+          if (candidateRootId && candidateRootId !== originRootId) {
+            continue;
+          }
+        }
 
         const childId = String(
           candidate.id ?? candidateState?.agentId ?? ""
@@ -1396,13 +1634,14 @@ function clearExhaustionSteerFlags(state) {
 }
 
 /**
- * Steers the depth=0 agent exactly once per exhaustion episode, walking every
- * depth=0 candidate until one actually exposes `steer()`.
+ * Steers the depth=0 agent of the affected chat tree (or the first available
+ * depth=0 candidate when lineage is unlinked) at most once per exhaustion episode.
  */
 async function steerRootOnExhaustion(
   ctx,
   state,
-  reason = state.exhaustedReason ?? WORKER_EXHAUSTED_MESSAGE
+  reason = state.exhaustedReason ?? WORKER_EXHAUSTED_MESSAGE,
+  originAgent = null
 ) {
   const candidates = [];
   const seen = new Set();
@@ -1423,7 +1662,17 @@ async function steerRootOnExhaustion(
   for (const candidate of listLiveAgents(ctx, state)) consider(candidate);
   for (const entry of state.agents.values()) consider(entry?.agent ?? null);
 
-  for (const { agent: rootAgent, agentState } of candidates) {
+  const originRootId = resolveRootAgentIdForLineage(ctx, state, originAgent);
+  const matchingCandidates = originRootId
+    ? candidates.filter(
+        ({ agent: c, agentState: cs }) =>
+          String(c?.id ?? cs?.agentId ?? "") === originRootId
+      )
+    : [];
+  const targetCandidates =
+    matchingCandidates.length > 0 ? matchingCandidates : candidates;
+
+  for (const { agent: rootAgent, agentState } of targetCandidates) {
     const rootState =
       agentState ??
       ensureAgentState(
@@ -1474,6 +1723,14 @@ function resolveWorkerRouteForChild(state, agentState, toolName) {
         ? state.providerHealth.get(preferredProvider)
         : null
       : null;
+    if (
+      health &&
+      health.status === "cooldown" &&
+      Date.now() >= health.cooldownUntil
+    ) {
+      health.status = "available";
+      health.cooldownUntil = 0;
+    }
     if (health?.status === "available") {
       const roster = state.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
       const preferredRoute = Array.isArray(roster)
@@ -1893,6 +2150,9 @@ export function apply(ctx, config = {}) {
     providerCooldownMs: Number.isFinite(Number(config.providerCooldownMs))
       ? Number(config.providerCooldownMs)
       : DEFAULT_PROVIDER_COOLDOWN_MS,
+    hasExplicitProviderCooldownMs: Number.isFinite(
+      Number(config.providerCooldownMs)
+    ),
   };
   initProviderHealth(state, workerProviders);
 
@@ -1968,6 +2228,7 @@ export function apply(ctx, config = {}) {
 
     // A retried step keeps its failed-provider exclusions; a fresh step resets them.
     agentState.failedProvidersInStep = new Set();
+    agentState.transientRetriedProvidersInStep = new Set();
 
     const step = payload?.step ?? 0;
     const isTurnStartStep =
@@ -2255,8 +2516,13 @@ export function apply(ctx, config = {}) {
           if (!route) {
             state.allWorkersExhausted = true;
             state.exhaustedReason = WORKER_EXHAUSTED_MESSAGE;
-            await interruptActiveSubagents(ctx, state);
-            await steerRootOnExhaustion(ctx, state, WORKER_EXHAUSTED_MESSAGE);
+            await interruptActiveSubagents(ctx, state, agent);
+            await steerRootOnExhaustion(
+              ctx,
+              state,
+              WORKER_EXHAUSTED_MESSAGE,
+              agent
+            );
             state.toolBlocks.push({
               agentId,
               toolName,
@@ -2803,8 +3069,8 @@ export function apply(ctx, config = {}) {
     if (!route) {
       state.allWorkersExhausted = true;
       state.exhaustedReason = WORKER_EXHAUSTED_MESSAGE;
-      await interruptActiveSubagents(ctx, state);
-      await steerRootOnExhaustion(ctx, state, WORKER_EXHAUSTED_MESSAGE);
+      await interruptActiveSubagents(ctx, state, agent);
+      await steerRootOnExhaustion(ctx, state, WORKER_EXHAUSTED_MESSAGE, agent);
       const error = new Error(WORKER_EXHAUSTED_MESSAGE);
       error.code = "ALL_WORKER_PROVIDERS_EXHAUSTED";
       throw error;
@@ -2855,6 +3121,9 @@ export function apply(ctx, config = {}) {
     if (!(agentState.failedProvidersInStep instanceof Set)) {
       agentState.failedProvidersInStep = new Set();
     }
+    if (!(agentState.transientRetriedProvidersInStep instanceof Set)) {
+      agentState.transientRetriedProvidersInStep = new Set();
+    }
     if (failedProvider) {
       agentState.failedProvidersInStep.add(failedProvider);
     }
@@ -2862,8 +3131,14 @@ export function apply(ctx, config = {}) {
     const failureMessage =
       payload?.failure?.message ??
       String(payload?.failure ?? "unknown error");
-    const cooldownMs =
-      state.config?.providerCooldownMs ?? DEFAULT_PROVIDER_COOLDOWN_MS;
+    const configuredCooldownMs = state.config?.hasExplicitProviderCooldownMs
+      ? state.config?.providerCooldownMs
+      : undefined;
+    const cooldownMs = resolveProviderCooldownMs(
+      payload?.failure,
+      failureMessage,
+      configuredCooldownMs
+    );
     const health = failedProvider
       ? state.providerHealth instanceof Map
         ? state.providerHealth.get(failedProvider)
@@ -2902,10 +3177,34 @@ export function apply(ctx, config = {}) {
       return { kind: "retry" };
     }
 
+    // If the last available provider hit a transient server/timeout/capacity blip,
+    // retry it once in-step before declaring all worker providers exhausted.
+    if (
+      failedProvider &&
+      isTransientProviderFailure(payload?.failure, failureMessage) &&
+      !agentState.transientRetriedProvidersInStep.has(failedProvider)
+    ) {
+      agentState.transientRetriedProvidersInStep.add(failedProvider);
+      agentState.failedProvidersInStep.delete(failedProvider);
+      if (health) {
+        health.status = "available";
+        health.cooldownUntil = 0;
+      }
+      const inPlaceRetryRoute = selectWorkerRoute(state, {
+        excludeProviders: agentState.failedProvidersInStep,
+      });
+      if (inPlaceRetryRoute) {
+        agentState.currentProvider = inPlaceRetryRoute.provider;
+        agentState.currentModel = inPlaceRetryRoute.model;
+        agentState.currentReasoningEffort = inPlaceRetryRoute.reasoningEffort;
+        return { kind: "retry" };
+      }
+    }
+
     state.allWorkersExhausted = true;
     state.exhaustedReason = WORKER_EXHAUSTED_MESSAGE;
-    await interruptActiveSubagents(ctx, state);
-    await steerRootOnExhaustion(ctx, state, WORKER_EXHAUSTED_MESSAGE);
+    await interruptActiveSubagents(ctx, state, agent);
+    await steerRootOnExhaustion(ctx, state, WORKER_EXHAUSTED_MESSAGE, agent);
     return undefined;
   };
 
@@ -2940,8 +3239,11 @@ export default {
   WORKFLOWS_MODES,
   RULE_FILE_BASENAMES,
   DEFAULT_WORKER_PROVIDERS,
+  DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS,
   shouldUseWorkerPool,
   selectWorkerRoute,
+  isTransientProviderFailure,
+  resolveProviderCooldownMs,
   isRuleFilePath,
   stripNonExecutableJs,
   inspectWorkflow,
