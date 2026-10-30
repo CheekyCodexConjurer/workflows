@@ -118,6 +118,8 @@ async function createDelegatedSessionAgent(
 function createDshRuntimeHarness(options = {}) {
   const maxDepth = options.maxDepth ?? 3;
   const maxActiveSubagents = options.maxActiveSubagents ?? 20;
+  const maxRecursiveSubfrontsPerStage =
+    options.maxRecursiveSubfrontsPerStage ?? 4;
   const maxCorrectionsPerTurn = options.maxCorrectionsPerTurn ?? 2;
   const maxPreDelegationProductReads =
     options.maxPreDelegationProductReads ?? 3;
@@ -202,6 +204,7 @@ function createDshRuntimeHarness(options = {}) {
   const enforcementState = applyDelegationEnforcement(ctx, {
     maxDepth,
     maxActiveSubagents,
+    maxRecursiveSubfrontsPerStage,
     maxCorrectionsPerTurn,
     maxPreDelegationProductReads,
   });
@@ -733,7 +736,14 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       file_path: "src/telemetry/exporter.js",
     });
 
-    // Discovers 2 independent subproblems (parser_subproblem, exporter_subproblem) and delegates to depth=2
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: d1Coordinator,
+      turn: {
+        text: "topologia etapa=1 frentes=telemetry_scope paralelas=1 despachados=0 profundidade=1 nao_divididas=telemetry_scope:unica",
+      },
+    });
+
+    // The completed local assessment permits a later recursive discovery wave.
     declareWorkfronts(d1Coordinator, 2, ["parser_subproblem", "exporter_subproblem"]);
     await Promise.all([
       harness.spawnSubagent(d1Coordinator, {
@@ -746,10 +756,8 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       }),
     ]);
 
-    const turnText = [
-      "topologia etapa=1 frentes=telemetry_scope paralelas=1 despachados=0 profundidade=1 nao_divididas=telemetry_scope:unica",
-      "topologia etapa=2 frentes=parser_subproblem,exporter_subproblem paralelas=2 despachados=2 profundidade=2 nao_divididas=nenhuma",
-    ].join("\n");
+    const turnText =
+      "topologia etapa=2 frentes=parser_subproblem,exporter_subproblem paralelas=2 despachados=2 profundidade=2 nao_divididas=nenhuma";
 
     await harness.ctx.emit("agent/turn-stopping", {
       agent: d1Coordinator,
@@ -949,6 +957,12 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     ]);
     assert.equal(firstWave.length, 2);
     assert.equal(harness.enforcementState.peakConcurrency, 2);
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: coordinator,
+      turn: {
+        text: "topologia etapa=1 frentes=wave_a,wave_b paralelas=2 despachados=2 profundidade=2 nao_divididas=nenhuma",
+      },
+    });
 
     const duplicate = await harness.ctx.emit(
       "tools/pre-execute",
@@ -981,6 +995,12 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       }),
     ]);
     assert.equal(secondWave.length, 2);
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: coordinator,
+      turn: {
+        text: "topologia etapa=2 frentes=wave_c,wave_d paralelas=2 despachados=2 profundidade=2 nao_divididas=nenhuma",
+      },
+    });
     const coordinatorStarts = harness.enforcementState.delegations.filter(
       (entry) => entry.parentId === coordinator.id
     );
@@ -2122,6 +2142,12 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     );
     assert.equal(invalidRole.kind, "deny");
     assert.equal(invalidNextCalls, 0, "invalid role assignments cannot start a child");
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: {
+        text: "topologia etapa=1 frentes=direct_executor,invalid_role paralelas=1 despachados=1 profundidade=1 nao_divididas=invalid_role:dependente",
+      },
+    });
 
     declareWorkfronts(root, 2, ["coord_mission"]);
     const coordinated = await harness.spawnSubagent(root, {
@@ -2224,6 +2250,22 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       );
       assert.equal(read.kind, "allow", "reviewers retain read access");
       assert.equal(readNextCalls, 1);
+
+      let codegraphNextCalls = 0;
+      const codegraph = await harness.ctx.emit(
+        "tools/pre-execute",
+        {
+          agent: reviewer,
+          name: "mcp__codegraph__codegraph_explore",
+          arguments: { query: "review-only source inspection" },
+        },
+        async () => {
+          codegraphNextCalls += 1;
+          return { kind: "allow" };
+        }
+      );
+      assert.equal(codegraph.kind, "allow", "reviewers may inspect the code graph");
+      assert.equal(codegraphNextCalls, 1);
 
       for (const toolName of ["pwsh", "bash", "run_code", "unregistered_review_tool"]) {
         let toolNextCalls = 0;
@@ -2388,75 +2430,86 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     });
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
     assert.equal(root.runtimeDelegationContext.maxActiveSubagents, 20);
-    declareWorkfronts(root, 1, ["cap_coordinator"]);
+    const coordinatorFronts = Array.from({ length: 4 }, (_, index) => `cap_coordinator_${index + 1}`);
+    declareWorkfronts(root, 1, coordinatorFronts);
 
     let releaseLeafStarts;
     const holdLeafStarts = new Promise((resolveHold) => {
       releaseLeafStarts = resolveHold;
     });
-    let resolveNineteenLeafStarts;
-    const nineteenLeafStarts = new Promise((resolveStarts) => {
-      resolveNineteenLeafStarts = resolveStarts;
+    let resolveSixteenLeafStarts;
+    const sixteenLeafStarts = new Promise((resolveStarts) => {
+      resolveSixteenLeafStarts = resolveStarts;
     });
     let leafStarts = 0;
-    const coordinatorRun = await harness.spawnSubagent(root, {
-      childId: "active-cap-coordinator",
-      prompt: delegatedBrief("DELIVER", 1, "cap_coordinator", "coordinator"),
-      workFn: async (coordinator) => {
-        assert.equal(coordinator.runtimeDelegationContext.maxActiveSubagents, 20);
-        const leafFronts = Array.from({ length: 19 }, (_, index) => `cap_leaf_${index + 1}`);
-        declareWorkfronts(coordinator, 2, leafFronts);
+    const coordinatorRuns = coordinatorFronts.map((front, coordinatorIndex) =>
+      harness.spawnSubagent(root, {
+        childId: `active-cap-coordinator-${coordinatorIndex + 1}`,
+        prompt: delegatedBrief("DELIVER", 1, front, "coordinator"),
+        workFn: async (coordinator) => {
+          assert.equal(coordinator.runtimeDelegationContext.maxActiveSubagents, 20);
+          const leafFronts = Array.from(
+            { length: 4 },
+            (_, index) => `cap_leaf_${coordinatorIndex + 1}_${index + 1}`
+          );
+          declareWorkfronts(coordinator, 2, leafFronts);
 
-        const leaves = leafFronts.map((front, index) =>
-          harness.spawnSubagent(coordinator, {
-            childId: `active-cap-leaf-${index + 1}`,
-            prompt: delegatedBrief("DELIVER", 2, front, "executor"),
-            workFn: async () => {
-              leafStarts += 1;
-              if (leafStarts === 19) resolveNineteenLeafStarts();
-              await holdLeafStarts;
-              return "completed";
-            },
-          })
-        );
+          const leaves = leafFronts.map((leafFront, leafIndex) =>
+            harness.spawnSubagent(coordinator, {
+              childId: `active-cap-leaf-${coordinatorIndex + 1}-${leafIndex + 1}`,
+              prompt: delegatedBrief("DELIVER", 2, leafFront, "executor"),
+              workFn: async () => {
+                leafStarts += 1;
+                if (leafStarts === 16) resolveSixteenLeafStarts();
+                await holdLeafStarts;
+                return "completed";
+              },
+            })
+          );
 
-        await nineteenLeafStarts;
-        assert.equal(leafStarts, 19);
-        assert.equal(harness.enforcementState.activeSubagentCount, 20);
-        assert.equal(harness.enforcementState.peakConcurrency, 20);
+          await sixteenLeafStarts;
+          const settledLeaves = await Promise.all(leaves);
+          return { settledLeaves: settledLeaves.length };
+        },
+      })
+    );
 
-        declareWorkfronts(root, 2, ["root_overflow"]);
-        let overflowNextCalls = 0;
-        const overflow = await harness.ctx.emit(
-          "tools/pre-execute",
-          {
-            agent: root,
-            name: "subagent",
-            arguments: {
-              prompt: delegatedBrief("DELIVER", 1, "root_overflow", "executor"),
-            },
-          },
-          async () => {
-            overflowNextCalls += 1;
-            return { kind: "allow" };
-          }
-        );
-        assert.equal(overflow.kind, "deny");
-        assert.equal(overflow.info.code, "ACTIVATION_LIMIT_REACHED");
-        assert.equal(overflowNextCalls, 0, "the 21st root-wide admission is blocked before next()");
+    await sixteenLeafStarts;
+    assert.equal(leafStarts, 16);
+    assert.equal(harness.enforcementState.activeSubagentCount, 20);
+    assert.equal(harness.enforcementState.peakConcurrency, 20);
 
-        releaseLeafStarts();
-        const settledLeaves = await Promise.all(leaves);
-        assert.equal(settledLeaves.length, 19);
-        return { settledLeaves: settledLeaves.length };
+    declareWorkfronts(root, 1, ["cap_overflow"]);
+    let overflowNextCalls = 0;
+    const overflow = await harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "cap_overflow", "executor"),
+        },
       },
-    });
-    assert.equal(coordinatorRun.output.settledLeaves, 19);
+      async () => {
+        overflowNextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(overflow.kind, "deny");
+    assert.equal(overflow.info.code, "ACTIVATION_LIMIT_REACHED");
+    assert.equal(overflowNextCalls, 0, "the 21st root-wide admission is blocked before next()");
+
+    releaseLeafStarts();
+    const settledCoordinators = await Promise.all(coordinatorRuns);
+    assert.equal(
+      settledCoordinators.reduce((total, coordinator) => total + coordinator.output.settledLeaves, 0),
+      16
+    );
     assert.equal(harness.enforcementState.activeSubagentCount, 0);
     assert.equal(
       harness.enforcementState.delegations.filter((entry) => entry.status === "completed").length,
       20,
-      "the running coordinator plus its nineteen active children are shared across one mission root"
+      "four coordinators plus four active children each share one mission root"
     );
   });
 
@@ -2468,112 +2521,112 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       prompt: "$workflows mode=DELIVER\nCoordinate two independent branches.",
     });
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
-    declareWorkfronts(root, 1, ["sibling_branch_a", "sibling_branch_b"]);
+    const rootFronts = [
+      "sibling_branch_a",
+      "sibling_branch_b",
+      ...Array.from({ length: 11 }, (_, index) => `sibling_executor_${index + 1}`),
+    ];
+    declareWorkfronts(root, 1, rootFronts);
 
     let branchA;
     let branchB;
-    let branchStartCount = 0;
-    let resolveBranchesStarted;
-    const branchesStarted = new Promise((resolveStarted) => {
-      resolveBranchesStarted = resolveStarted;
+    let rootStartCount = 0;
+    let resolveRootChildrenStarted;
+    const rootChildrenStarted = new Promise((resolveStarted) => {
+      resolveRootChildrenStarted = resolveStarted;
     });
-    let releaseBranches;
-    const holdBranches = new Promise((resolveHold) => {
-      releaseBranches = resolveHold;
+    let releaseRootChildren;
+    const holdRootChildren = new Promise((resolveHold) => {
+      releaseRootChildren = resolveHold;
     });
-    const branchRuns = [
-      harness.spawnSubagent(root, {
-        childId: "sibling-branch-a",
-        prompt: delegatedBrief("DELIVER", 1, "sibling_branch_a", "coordinator"),
+    const rootRuns = rootFronts.map((frontId, index) => {
+      const isBranch = index < 2;
+      return harness.spawnSubagent(root, {
+        childId: isBranch ? `sibling-branch-${index === 0 ? "a" : "b"}` : `sibling-executor-${index - 1}`,
+        prompt: delegatedBrief("DELIVER", 1, frontId, isBranch ? "coordinator" : "executor"),
         workFn: async (agent) => {
-          branchA = agent;
-          branchStartCount += 1;
-          if (branchStartCount === 2) resolveBranchesStarted();
-          await holdBranches;
+          if (index === 0) branchA = agent;
+          if (index === 1) branchB = agent;
+          rootStartCount += 1;
+          if (rootStartCount === 13) resolveRootChildrenStarted();
+          await holdRootChildren;
         },
-      }),
-      harness.spawnSubagent(root, {
-        childId: "sibling-branch-b",
-        prompt: delegatedBrief("DELIVER", 1, "sibling_branch_b", "coordinator"),
-        workFn: async (agent) => {
-          branchB = agent;
-          branchStartCount += 1;
-          if (branchStartCount === 2) resolveBranchesStarted();
-          await holdBranches;
-        },
-      }),
-    ];
-    await branchesStarted;
-    assert.equal(harness.enforcementState.activeSubagentCount, 2);
+      });
+    });
+    await rootChildrenStarted;
+    assert.equal(harness.enforcementState.activeSubagentCount, 13, "both coordinators and eleven executors remain active at depth one");
 
-    const branchAFronts = Array.from({ length: 9 }, (_, index) => `branch_a_leaf_${index + 1}`);
-    const branchBFronts = Array.from({ length: 10 }, (_, index) => `branch_b_leaf_${index + 1}`);
+    const branchAFronts = Array.from({ length: 4 }, (_, index) => `branch_a_leaf_${index + 1}`);
+    const branchBFronts = Array.from({ length: 4 }, (_, index) => `branch_b_leaf_${index + 1}`);
     declareWorkfronts(branchA, 2, branchAFronts);
     declareWorkfronts(branchB, 2, branchBFronts);
 
     let leafStartCount = 0;
-    let resolveLeavesStarted;
-    const leavesStarted = new Promise((resolveStarted) => {
-      resolveLeavesStarted = resolveStarted;
+    const leafDenials = [];
+    let examinedLeafAttempts = 0;
+    let resolveLeafAttemptsExamined;
+    const leafAttemptsExamined = new Promise((resolveExamined) => {
+      resolveLeafAttemptsExamined = resolveExamined;
     });
     let releaseLeaves;
     const holdLeaves = new Promise((resolveHold) => {
       releaseLeaves = resolveHold;
     });
+    const markLeafAttempt = () => {
+      examinedLeafAttempts += 1;
+      if (examinedLeafAttempts === 8) resolveLeafAttemptsExamined();
+    };
     const leafRuns = [
-      ...branchAFronts.map((frontId) =>
-        harness.spawnSubagent(branchA, {
-          childId: `sibling-${frontId}`,
-          prompt: delegatedBrief("DELIVER", 2, frontId, "executor"),
-          workFn: async () => {
-            leafStartCount += 1;
-            if (leafStartCount === 18) resolveLeavesStarted();
-            await holdLeaves;
-          },
-        })
-      ),
-      ...branchBFronts.slice(0, 9).map((frontId) =>
-        harness.spawnSubagent(branchB, {
-          childId: `sibling-${frontId}`,
-          prompt: delegatedBrief("DELIVER", 2, frontId, "executor"),
-          workFn: async () => {
-            leafStartCount += 1;
-            if (leafStartCount === 18) resolveLeavesStarted();
-            await holdLeaves;
-          },
-        })
-      ),
-    ];
-    await leavesStarted;
-    assert.equal(harness.enforcementState.activeSubagentCount, 20, "both sibling branches share the same root budget");
-    assert.equal(harness.enforcementState.peakConcurrency, 20);
-
-    let overflowNextCalls = 0;
-    const overflow = await harness.ctx.emit(
-      "tools/pre-execute",
-      {
-        agent: branchB,
-        name: "subagent",
-        arguments: {
-          prompt: delegatedBrief("DELIVER", 2, "branch_b_leaf_10", "executor"),
+      ...branchAFronts.map((frontId) => [branchA, frontId]),
+      ...branchBFronts.map((frontId) => [branchB, frontId]),
+    ].map(([parent, frontId]) => {
+      const childId = `sibling-${frontId}`;
+      return harness.spawnSubagent(parent, {
+        childId,
+        prompt: delegatedBrief("DELIVER", 2, frontId, "executor"),
+        workFn: async () => {
+          leafStartCount += 1;
+          markLeafAttempt();
+          await holdLeaves;
         },
-      },
-      async () => {
-        overflowNextCalls += 1;
-        return { kind: "allow" };
-      }
+      }).catch((error) => {
+        leafDenials.push({ parent, frontId, childId, code: error.code });
+        markLeafAttempt();
+        return null;
+      });
+    });
+    await leafAttemptsExamined;
+    assert.equal(leafStartCount, 7, "seven leaf reservations fit beside thirteen active depth-one children");
+    assert.equal(leafDenials.length, 1);
+    assert.equal(leafDenials[0].code, "ACTIVATION_LIMIT_REACHED");
+    assert.equal(harness.enforcementState.activeSubagentCount, 20, "the failed eighth leaf never starts");
+    assert.equal(harness.enforcementState.peakConcurrency, 20);
+    assert.equal(
+      harness.enforcementState.delegations.some((entry) => entry.childId === leafDenials[0].childId),
+      false,
+      "capacity denial creates no start record"
     );
-    assert.equal(overflow.kind, "deny");
-    assert.equal(overflow.info.code, "ACTIVATION_LIMIT_REACHED");
-    assert.equal(overflowNextCalls, 0, "capacity denial happens before native start");
-    assert.equal(harness.enforcementState.delegations.length, 20, "denial creates no start record");
 
     releaseLeaves();
     await Promise.all(leafRuns);
-    releaseBranches();
-    await Promise.all(branchRuns);
+    releaseRootChildren();
+    await Promise.all(rootRuns);
+    assert.equal(harness.enforcementState.activeSubagentCount, 0, "the shared slot is released before retrying the remaining front");
+    const remainingFront = leafDenials[0];
+    const retriedFront = await harness.spawnSubagent(remainingFront.parent, {
+      childId: `${remainingFront.childId}-retry`,
+      prompt: delegatedBrief("DELIVER", 2, remainingFront.frontId, "executor"),
+      workFn: async () => "completed",
+    });
+    assert.equal(retriedFront.output, "completed", "the remaining planned front dispatches after capacity is released");
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: {
+        text: `topologia etapa=1 frentes=${rootFronts.join(",")} paralelas=13 despachados=13 profundidade=2 nao_divididas=nenhuma`,
+      },
+    });
 
-    declareWorkfronts(root, 3, ["failed_workfront"]);
+    declareWorkfronts(root, 2, ["failed_workfront"]);
     await assert.rejects(
       () =>
         harness.spawnSubagent(root, {
@@ -2591,7 +2644,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(failedRun.status, "failed", "native end status is retained as failed");
     assert.equal(failedRun.stopReason, "failed");
     assert.equal(harness.enforcementState.activeSubagentCount, 0, "failed and completed runs release their active slots");
-    assert.equal(harness.enforcementState.delegations.length, 21, "successful starts can exceed the active ceiling across later waves");
+    assert.equal(harness.enforcementState.delegations.length, 22, "successful starts can exceed the active ceiling across later waves");
   });
 
   it("Scenario F (Atomic-task behavior): completes single-front indivisible task directly in 1 turn with 0 subagents and 0 enforcement steers", async () => {
@@ -2770,6 +2823,12 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     );
     releaseSlots();
     await Promise.all([p1, p2]);
+    await capHarness.ctx.emit("agent/turn-stopping", {
+      agent: capRoot,
+      turn: {
+        text: "topologia etapa=1 frentes=cap_child_1,cap_child_2,cap_child_3 paralelas=2 despachados=2 profundidade=1 nao_divididas=cap_child_3:capacidade",
+      },
+    });
 
     // 2. Worker routing: one fixed route, hard failure stops the pool, depth=0 steer
     assert.deepEqual(DEFAULT_WORKER_PROVIDERS, EXPECTED_WORKER_PROVIDERS);
@@ -2916,7 +2975,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       ),
       "depth=0 must be steered with the worker quota exhaustion notice"
     );
-    declareWorkfronts(providerWorker, 2, ["after_worker_exhaustion"]);
+    declareWorkfronts(providerWorker, 1, ["after_worker_exhaustion"]);
     await assert.rejects(
       () =>
         capHarness.executeTool(providerWorker, "subagent", {
@@ -3096,6 +3155,12 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         return { authorId: implAgent.id };
       },
     });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: coordinator,
+      turn: {
+        text: "topologia etapa=2 frentes=feature_author paralelas=1 despachados=1 profundidade=2 nao_divididas=nenhuma",
+      },
+    });
 
     // The plugin owns role, read-only tool enforcement, and lifecycle state. The
     // separate rule-policy tests own review verdict and P0-P2 closure semantics.
@@ -3128,8 +3193,21 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       true
     );
     assert.equal(reviewRound1.output.finding, "P1 defect recorded for the implementer");
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: coordinator,
+      turn: {
+        text: "topologia etapa=3 frentes=independent_review_1 paralelas=1 despachados=1 profundidade=2 nao_divididas=nenhuma",
+      },
+    });
 
     // 3. Stage 4 Fix by implementer + Stage 5 Re-review by independent reviewer -> APROVADA
+    declareWorkfronts(coordinator, 4, ["local_fix"]);
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: coordinator,
+      turn: {
+        text: "topologia etapa=4 frentes=local_fix paralelas=1 despachados=0 profundidade=2 nao_divididas=local_fix:unica",
+      },
+    });
     await harness.executeTool(implRun.childAgent, "edit", {
       file_path: "src/feature-x.js",
       old_string: "1",
@@ -3430,5 +3508,738 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       ].join("\n"),
     });
     assert.deepEqual(parallelWfRes, { ok: true });
+  });
+
+  it("Scenario K (Real DSH ReactLoopAgent & Session contract): registers plans across step/end and numeric turn-stopping without session.messages or premature time-context resets", async () => {
+    const harness = createDshRuntimeHarness();
+    const log = [];
+    const derived = [];
+    const realSession = {
+      header: {
+        version: 4,
+        id: "real-dsh-root",
+        createdAt: Date.now(),
+        cwd: REPO_ROOT,
+        origin: "user",
+        delegationDepth: 0,
+      },
+      snapshotEvents(fromSeq = 0, toSeq = log.length) {
+        return Object.freeze(log.slice(fromSeq, toSeq));
+      },
+      deriveMessages() {
+        return [...derived];
+      },
+      appendSurface(type, data) {
+        const ev = { type, seq: log.length, time: Date.now(), data, surfaceOp: "append" };
+        log.push(ev);
+        if (type === "system/message" || type === "assistant/message") {
+          derived.push(data.message);
+        } else if (type === "user/message") {
+          derived.push(data);
+        }
+        return ev;
+      },
+      appendEvent(type, data) {
+        const ev = { type, seq: log.length, time: Date.now(), data };
+        log.push(ev);
+        return ev;
+      },
+    };
+
+    const root = {
+      id: "real-dsh-root",
+      session: realSession,
+      status: "running",
+      steeredMessages: [],
+      async steer(msg) {
+        this.steeredMessages.push(msg);
+      },
+    };
+
+    await harness.ctx.emit("agent/created", { agent: root, source: "create" });
+
+    const userPromptMsg = {
+      id: "user-msg-1",
+      role: "user",
+      content: [{ type: "text", text: "$workflows mode=DELIVER\nReduce latency across fronts." }],
+      source: { kind: "user" },
+    };
+    const timeContextStep1 = {
+      id: "time-msg-1",
+      role: "user",
+      content: [{ type: "text", text: "Time sampled while preparing turn 1, step 1: 2026-10-30T10:50:53-03:00[America/Sao_Paulo]" }],
+      source: { kind: "time-context" },
+    };
+
+    // Step 1: pre-step claims user prompt before session.append("system/message") and session.append("user/message")
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      turn: 1,
+      step: 1,
+      messages: [userPromptMsg, timeContextStep1],
+    });
+    const rootState = harness.enforcementState.agents.get(root.id);
+    const initialTaskId = rootState.workflowTaskId;
+    assert.equal(rootState.mode, "DELIVER");
+    assert.equal(rootState.isWorkflows, true);
+
+    realSession.appendEvent("turn/start", { turn: 1 });
+    realSession.appendEvent("step/start", { turn: 1, step: 1 });
+    realSession.appendSurface("system/message", {
+      turn: 1,
+      step: 1,
+      message: { id: "sys-1", role: "system", content: [{ type: "text", text: "System prompt" }] },
+    });
+    realSession.appendSurface("user/message", userPromptMsg);
+    realSession.appendSurface("user/message", timeContextStep1);
+
+    // Step 1 emits workfronts plan alongside a non-delegation tool call (get_goal), plus a reasoning block mentioning another stage
+    realSession.appendSurface("assistant/message", {
+      turn: 1,
+      step: 1,
+      message: {
+        id: "asst-1",
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "workfronts etapa=3 ids=bogus_from_reasoning" },
+          { type: "text", text: "workfronts etapa=1 ids=front_prelude,front_worker" },
+          { type: "tool-call", id: "call-1", name: "get_goal", arguments: "{}" },
+        ],
+      },
+    });
+    realSession.appendEvent("tool/call", {
+      turn: 1,
+      step: 1,
+      callId: "call-1",
+      name: "get_goal",
+      arguments: "{}",
+    });
+    await harness.ctx.emit(
+      "tools/pre-execute",
+      { agent: root, name: "get_goal", arguments: {} },
+      async () => ({ kind: "allow" })
+    );
+    realSession.appendEvent("step/end", { turn: 1, step: 1 });
+
+    // Step 2: new time-context sample injected; must NOT reset workflowTaskId or clear the completed Step 1 plan
+    const timeContextStep2 = {
+      id: "time-msg-2",
+      role: "user",
+      content: [{ type: "text", text: "Time sampled while preparing turn 1, step 2: 2026-10-30T10:52:10-03:00[America/Sao_Paulo]" }],
+      source: { kind: "time-context" },
+    };
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      turn: 1,
+      step: 2,
+      messages: [timeContextStep2],
+    });
+    realSession.appendEvent("step/start", { turn: 1, step: 2 });
+    realSession.appendSurface("user/message", timeContextStep2);
+
+    assert.equal(rootState.workflowTaskId, initialTaskId, "time-context and system message index shift must not change workflowTaskId");
+    assert.deepEqual(
+      rootState.latestWorkfrontPlan?.ids,
+      ["front_prelude", "front_worker"],
+      "completed Step 1 response without child-creation calls registers its workfront plan before Step 2"
+    );
+    assert.equal(rootState.workfrontPlans.has(3), false, "reasoning blocks must never be parsed as workfront plans");
+
+    // Step 2 dispatches both planned fronts; in real DSH, subagent/start fires before prompt enters child session
+    const childBrief1 = delegatedBrief("DELIVER", 1, "front_prelude", "Role: Executor");
+    const allow1 = await harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        arguments: { prompt: childBrief1 },
+      },
+      async () => ({ kind: "allow" })
+    );
+    assert.equal(allow1.kind, "allow");
+
+    const bareChild1 = {
+      id: "real-child-1",
+      session: {
+        header: {
+          version: 4,
+          id: "real-child-1",
+          parentSession: root.id,
+          origin: "subagent",
+          delegationDepth: 1,
+        },
+        snapshotEvents: () => [],
+        deriveMessages: () => [],
+      },
+      cancelled: false,
+      cancel() {
+        this.cancelled = true;
+      },
+    };
+    const startRecord1 = await harness.ctx.emit("subagent/start", {
+      runId: "real-run-1",
+      provider: "local",
+      id: bareChild1.id,
+      child: bareChild1,
+      local: true,
+    });
+    assert.equal(bareChild1.cancelled, false, "real DSH subagent/start before submitMaterialized must match the pending reservation");
+    assert.equal(startRecord1.admission, "workfront");
+    assert.equal(startRecord1.frontId, "front_prelude");
+    await harness.ctx.emit("subagent/end", {
+      runId: "real-run-1",
+      provider: "local",
+      id: bareChild1.id,
+      stopReason: "completed",
+    });
+    realSession.appendEvent("step/end", { turn: 1, step: 2 });
+
+    // Step 3 closes Etapa 1 with a receipt ( closing front_worker with sequenciada ) and stops with numeric turn
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      turn: 1,
+      step: 3,
+      messages: [],
+    });
+    realSession.appendEvent("step/start", { turn: 1, step: 3 });
+    realSession.appendSurface("assistant/message", {
+      turn: 1,
+      step: 3,
+      message: {
+        id: "asst-3",
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "topologia etapa=1 frentes=front_prelude,front_worker paralelas=1 despachados=1 profundidade=1 nao_divididas=front_worker:sequenciada",
+          },
+        ],
+      },
+    });
+    realSession.appendEvent("step/end", { turn: 1, step: 3 });
+
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: 1,
+    });
+    assert.equal(rootState.completedWorkfrontStages.has(1), true, "numeric turn-stopping payload reads assistant message from real DSH session");
+
+    // Step 4 (in Turn 2): plan-only pure text response at numeric turn-stopping registers Etapa 2 and steers continuation
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      turn: 2,
+      step: 1,
+      messages: [],
+    });
+    realSession.appendEvent("turn/start", { turn: 2 });
+    realSession.appendEvent("step/start", { turn: 2, step: 1 });
+    realSession.appendSurface("assistant/message", {
+      turn: 2,
+      step: 1,
+      message: {
+        id: "asst-2-1",
+        role: "assistant",
+        content: [{ type: "text", text: "workfronts etapa=2 ids=front_impl_a,front_impl_b" }],
+      },
+    });
+    realSession.appendEvent("step/end", { turn: 2, step: 1 });
+
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: 2,
+    });
+    assert.deepEqual(
+      rootState.latestWorkfrontPlan?.ids,
+      ["front_impl_a", "front_impl_b"],
+      "numeric turn-stopping registers the pure-text Etapa 2 workfront plan"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1)?.code,
+      "WORKFRONT_RECEIPT_REQUIRED"
+    );
+    assert.match(
+      harness.enforcementState.steers.at(-1)?.reason ?? "",
+      /plan from this completed assistant response is now registered/i
+    );
+  });
+});
+
+describe("Stage-local workfront and resumed-agent regressions", () => {
+  it("Scenario J (Stage-local depth): coordinator and reviewer start at etapa=3, register message-only plans, spawn through depth 3, and close the stage", async () => {
+    for (const role of ["coordinator", "reviewer"]) {
+      const harness = createDshRuntimeHarness({ maxDepth: 3 });
+      const root = await harness.createSessionAgent({
+        id: `stage-three-root-${role}`,
+        depth: 0,
+        prompt: "$workflows mode=DELIVER\nDispatch the assigned review or implementation front.",
+      });
+      await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
+      const rootFront = `stage_three_${role}_branch`;
+      declareWorkfronts(root, 1, [rootFront]);
+
+      const depth2Role = role === "reviewer" ? "reviewer" : "coordinator";
+      const depth3Role = role === "reviewer" ? "reviewer" : "executor";
+      await harness.spawnSubagent(root, {
+        childId: `stage-three-depth-1-${role}`,
+        prompt: delegatedBrief("DELIVER", 1, rootFront, role),
+        workFn: async (depth1) => {
+          const depth1State = harness.enforcementState.agents.get(depth1.id);
+          const depth2Front = `stage_three_${role}_depth_two`;
+          depth1.session.messages.push({
+            role: "assistant",
+            content: `workfronts etapa=3 ids=${depth2Front}`,
+          });
+          await harness.ctx.emit("agent/pre-step", {
+            agent: depth1,
+            step: 1,
+            turn: 1,
+          });
+          assert.deepEqual(depth1State.workfrontPlans.get(3)?.ids, [depth2Front]);
+          assert.equal(depth1State.workfrontPlans.has(1), false);
+          assert.equal(depth1State.workfrontPlans.has(2), false);
+
+          await harness.spawnSubagent(depth1, {
+            childId: `stage-three-depth-2-${role}`,
+            frontId: depth2Front,
+            prompt: delegatedBrief("DELIVER", 2, depth2Front, depth2Role),
+            workFn: async (depth2) => {
+              const depth2State = harness.enforcementState.agents.get(depth2.id);
+              const depth3Front = `stage_three_${role}_depth_three`;
+              depth2.session.messages.push({
+                role: "assistant",
+                content: `workfronts etapa=3 ids=${depth3Front}`,
+              });
+              await harness.ctx.emit("agent/pre-step", {
+                agent: depth2,
+                step: 1,
+                turn: 1,
+              });
+              assert.deepEqual(depth2State.workfrontPlans.get(3)?.ids, [depth3Front]);
+              assert.equal(depth2State.workfrontPlans.has(1), false);
+              assert.equal(depth2State.workfrontPlans.has(2), false);
+
+              await harness.spawnSubagent(depth2, {
+                childId: `stage-three-depth-3-${role}`,
+                frontId: depth3Front,
+                prompt: delegatedBrief("DELIVER", 3, depth3Front, depth3Role),
+                workFn: async (depth3) => {
+                  const depth3State = harness.enforcementState.agents.get(depth3.id);
+                  depth3.session.messages.push({
+                    role: "assistant",
+                    content: `workfronts etapa=3 ids=${depth3Front}`,
+                  });
+                  await harness.ctx.emit("agent/pre-step", {
+                    agent: depth3,
+                    step: 1,
+                    turn: 1,
+                  });
+                  assert.deepEqual(depth3State.workfrontPlans.get(3)?.ids, [depth3Front]);
+                  await harness.ctx.emit("agent/turn-stopping", {
+                    agent: depth3,
+                    turn: {
+                      text: `topologia etapa=3 frentes=${depth3Front} paralelas=1 despachados=0 profundidade=3 nao_divididas=${depth3Front}:limite_profundidade`,
+                    },
+                  });
+                  assert.equal(depth3State.completedWorkfrontStages.has(3), true);
+                },
+              });
+
+              await harness.ctx.emit("agent/turn-stopping", {
+                agent: depth2,
+                turn: {
+                  text: `topologia etapa=3 frentes=${depth3Front} paralelas=1 despachados=1 profundidade=3 nao_divididas=nenhuma`,
+                },
+              });
+              assert.equal(depth2State.completedWorkfrontStages.has(3), true);
+            },
+          });
+
+          await harness.ctx.emit("agent/turn-stopping", {
+            agent: depth1,
+            turn: {
+              text: `topologia etapa=3 frentes=${depth2Front} paralelas=1 despachados=1 profundidade=2 nao_divididas=nenhuma`,
+            },
+          });
+          assert.equal(depth1State.completedWorkfrontStages.has(3), true);
+        },
+      });
+
+      const rootState = harness.enforcementState.agents.get(root.id);
+      await harness.ctx.emit("agent/turn-stopping", {
+        agent: root,
+        turn: {
+          text: `topologia etapa=1 frentes=${rootFront} paralelas=1 despachados=1 profundidade=1 nao_divididas=nenhuma`,
+        },
+      });
+      assert.equal(rootState.completedWorkfrontStages.has(1), true);
+      assert.equal(harness.enforcementState.violations.length, 0);
+    }
+  });
+
+  it("Scenario K (Continuation start): reuses a depth-one child across local stages without stealing a sibling reservation or inflating parent dispatches", async () => {
+    const harness = createDshRuntimeHarness({ maxDepth: 3 });
+    const root = await harness.createSessionAgent({
+      id: "continuation-stage-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nAssign and continue a bounded child front.",
+    });
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
+    const rootState = harness.enforcementState.agents.get(root.id);
+
+    for (const [stage, frontId] of [[1, "root_local_stage_one"], [2, "root_local_stage_two"]]) {
+      await harness.ctx.emit("agent/turn-stopping", {
+        agent: root,
+        turn: {
+          text:
+            `workfronts etapa=${stage} ids=${frontId}\n` +
+            `topologia etapa=${stage} frentes=${frontId} paralelas=1 despachados=0 profundidade=0 nao_divididas=${frontId}:unica`,
+        },
+      });
+      assert.equal(rootState.completedWorkfrontStages.has(stage), true);
+    }
+
+    declareWorkfronts(root, 3, ["reused_depth_one_front"]);
+    let reusedChild;
+    await harness.spawnSubagent(root, {
+      childId: "reused-depth-one-child",
+      frontId: "reused_depth_one_front",
+      prompt: delegatedBrief("DELIVER", 1, "reused_depth_one_front", "executor"),
+      workFn: async (child) => {
+        reusedChild = child;
+        child.session.messages.push({
+          role: "assistant",
+          content: "workfronts etapa=1 ids=child_local_stage_one",
+        });
+        await harness.ctx.emit("agent/pre-step", {
+          agent: child,
+          step: 1,
+          turn: 1,
+        });
+        const childState = harness.enforcementState.agents.get(child.id);
+        assert.deepEqual(childState.workfrontPlans.get(1)?.ids, ["child_local_stage_one"]);
+        await harness.ctx.emit("agent/turn-stopping", {
+          agent: child,
+          turn: {
+            text: "topologia etapa=1 frentes=child_local_stage_one paralelas=1 despachados=0 profundidade=1 nao_divididas=child_local_stage_one:unica",
+          },
+        });
+        assert.equal(childState.completedWorkfrontStages.has(1), true);
+      },
+    });
+
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      step: 1,
+      turn: 2,
+    });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: {
+        text:
+          "topologia etapa=3 frentes=reused_depth_one_front paralelas=1 despachados=1 profundidade=1 nao_divididas=nenhuma\n" +
+          "workfronts etapa=4 ids=stage_four_front",
+      },
+    });
+    assert.equal(rootState.completedWorkfrontStages.has(3), true);
+    assert.equal(rootState.workfrontPlans.has(4), true);
+    assert.equal(rootState.latestWorkfrontPlan?.stage, 4);
+
+    let reserveNextCalls = 0;
+    const reservation = await harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "stage_four_front", "executor"),
+        },
+      },
+      async () => {
+        reserveNextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(reservation.kind, "allow");
+    assert.equal(reserveNextCalls, 1);
+    const stageFourReservation = harness.enforcementState.delegations.find(
+      (entry) =>
+        entry.parentId === root.id &&
+        entry.planStage === 4 &&
+        entry.frontId === "stage_four_front" &&
+        entry.status === "reserved"
+    );
+    assert.ok(stageFourReservation);
+
+    // A send_message continuation is represented by a fresh native start for the same child ID.
+    const continuationView = {
+      id: reusedChild.id,
+      parentId: root.id,
+      session: {
+        header: {
+          id: reusedChild.id,
+          parentSession: root.id,
+          delegationDepth: 1,
+        },
+        messages: [],
+      },
+    };
+    const continuation = await harness.ctx.emit("subagent/start", {
+      runId: "reused-depth-one-continuation",
+      childId: reusedChild.id,
+      parentId: root.id,
+      parent: root,
+      child: continuationView,
+      depth: 1,
+      provider: "deepseek",
+      model: "deepseek-v4.1-flash",
+    });
+    assert.equal(continuation.admission, "workfront");
+    assert.equal(continuation.frontId, "reused_depth_one_front");
+    assert.equal(continuation.planStage, 3);
+    assert.equal(stageFourReservation.status, "reserved");
+    assert.equal(rootState.actualDispatchedTotal, 1);
+    assert.equal(
+      harness.enforcementState.delegations.filter(
+        (entry) =>
+          entry.parentId === root.id &&
+          entry.planStage === 3 &&
+          entry.status !== "aborted"
+      ).length,
+      1
+    );
+    assert.equal(
+      harness.enforcementState.delegations.some(
+        (entry) => entry.parentId === root.id && entry.admission === "bypassed"
+      ),
+      false
+    );
+
+    reusedChild.session.messages.push({
+      role: "user",
+      content: "Continue this assigned front at the active mission stage.",
+    });
+    reusedChild.session.messages.push({
+      role: "assistant",
+      content: "workfronts etapa=3 ids=child_local_stage_three",
+    });
+    await harness.ctx.emit("agent/pre-step", {
+      agent: reusedChild,
+      step: 1,
+      turn: 2,
+    });
+    const reusedChildState = harness.enforcementState.agents.get(reusedChild.id);
+    assert.deepEqual(
+      reusedChildState.workfrontPlans.get(3)?.ids,
+      ["child_local_stage_three"],
+      "the reused depth-one child may advance from its local etapa=1 directly to etapa=3 after closing the earlier stage"
+    );
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: reusedChild,
+      turn: {
+        text: "topologia etapa=3 frentes=child_local_stage_three paralelas=1 despachados=0 profundidade=1 nao_divididas=child_local_stage_three:unica",
+      },
+    });
+    assert.equal(reusedChildState.completedWorkfrontStages.has(3), true);
+
+    await harness.ctx.emit("subagent/end", {
+      runId: "reused-depth-one-continuation",
+      childId: reusedChild.id,
+      parentId: root.id,
+      status: "completed",
+    });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: {
+        text: "topologia etapa=4 frentes=stage_four_front paralelas=1 despachados=0 profundidade=1 nao_divididas=stage_four_front:unica",
+      },
+    });
+    assert.equal(rootState.completedWorkfrontStages.has(4), true);
+    assert.equal(
+      parseTopologyReceipts(rootState.validatedWorkfrontReceipts.get(3))[0]?.despachados,
+      1
+    );
+    assert.equal(harness.enforcementState.violations.length, 0);
+  });
+
+  it("Scenario L (Cold resume): restores a depth-one agent whose first persisted plan is etapa=3", async () => {
+    const harness = createDshRuntimeHarness({ maxDepth: 3 });
+    const root = await harness.createSessionAgent({
+      id: "resume-stage-three-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nAssign an independent review mission.",
+    });
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
+    declareWorkfronts(root, 1, ["resume_reviewer"]);
+
+    let liveReviewer;
+    await harness.spawnSubagent(root, {
+      childId: "resume-stage-three-reviewer",
+      prompt: delegatedBrief("DELIVER", 1, "resume_reviewer", "reviewer"),
+      workFn: async (reviewer) => {
+        liveReviewer = reviewer;
+        reviewer.session.messages.push({
+          role: "assistant",
+          content: "workfronts etapa=3 ids=resume_stage_three_front",
+        });
+        await harness.ctx.emit("agent/pre-step", {
+          agent: reviewer,
+          step: 1,
+          turn: 1,
+        });
+        assert.deepEqual(
+          harness.enforcementState.agents.get(reviewer.id).workfrontPlans.get(3)?.ids,
+          ["resume_stage_three_front"]
+        );
+      },
+    });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: {
+        text: "topologia etapa=1 frentes=resume_reviewer paralelas=1 despachados=1 profundidade=1 nao_divididas=nenhuma",
+      },
+    });
+
+    const persistedState = [...liveReviewer.session.events]
+      .reverse()
+      .find(
+        (event) =>
+          event.type === "plugin:workflows/delegation-state" &&
+          event.data?.workfrontPlanAuthority === "completed_response_without_child_creation_v1"
+      );
+    assert.ok(persistedState);
+    assert.deepEqual(persistedState.data.workfrontPlans.map(([stage]) => stage), [3]);
+
+    const resumedHarness = createDshRuntimeHarness({ maxDepth: 3 });
+    const resumedReviewer = await resumedHarness.createSessionAgent({
+      id: liveReviewer.id,
+      parentId: liveReviewer.parentId,
+      depth: 1,
+      prompt: liveReviewer.session.messages[0].content,
+      source: "resume",
+      persistedEvents: liveReviewer.session.events,
+    });
+    const resumedState = resumedHarness.enforcementState.agents.get(resumedReviewer.id);
+    assert.deepEqual([...resumedState.workfrontPlans.keys()], [3]);
+    assert.equal(resumedState.latestWorkfrontPlan?.stage, 3);
+    assert.deepEqual(resumedState.latestWorkfrontPlan?.ids, ["resume_stage_three_front"]);
+  });
+
+  it("Scenario M (Parallel prompt reconciliation): real briefs swap provisional reservations onto their exact child IDs and roles", async () => {
+    const harness = createDshRuntimeHarness({ maxDepth: 3 });
+    const root = await harness.createSessionAgent({
+      id: "parallel-brief-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nDispatch two independent fronts.",
+    });
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
+    declareWorkfronts(root, 1, ["front_a", "front_b"]);
+
+    for (const [frontId, role] of [["front_a", "executor"], ["front_b", "reviewer"]]) {
+      const decision = await harness.ctx.emit(
+        "tools/pre-execute",
+        {
+          agent: root,
+          name: "subagent",
+          arguments: {
+            prompt: delegatedBrief("DELIVER", 1, frontId, role),
+          },
+        },
+        async () => ({ kind: "allow" })
+      );
+      assert.equal(decision.kind, "allow");
+    }
+
+    const makeBareChild = (id) => ({
+      id,
+      parentId: root.id,
+      depth: 1,
+      session: {
+        header: {
+          id,
+          parentSession: root.id,
+          delegationDepth: 1,
+          origin: "subagent",
+        },
+        messages: [],
+        events: [],
+        appendPluginRecord(type, data) {
+          this.events.push({ type, data });
+        },
+      },
+    });
+    const childA = makeBareChild("parallel-child-a");
+    const childB = makeBareChild("parallel-child-b");
+    for (const child of [childA, childB]) {
+      await harness.ctx.emit("agent/created", { agent: child });
+      await harness.ctx.emit("subagent/start", {
+        runId: `run-${child.id}`,
+        childId: child.id,
+        parentId: root.id,
+        parent: root,
+        child,
+        depth: 1,
+        provider: "deepseek",
+        model: "deepseek-v4.1-flash",
+      });
+    }
+
+    await harness.ctx.emit("agent/pre-step", {
+      agent: childA,
+      step: 0,
+      turn: 1,
+      prompt: delegatedBrief("DELIVER", 1, "front_b", "reviewer"),
+    });
+    await harness.ctx.emit("agent/pre-step", {
+      agent: childB,
+      step: 0,
+      turn: 1,
+      prompt: delegatedBrief("DELIVER", 1, "front_a", "executor"),
+    });
+
+    const childARecord = harness.enforcementState.delegations.find(
+      (entry) => entry.childId === childA.id && entry.parentId === root.id
+    );
+    const childBRecord = harness.enforcementState.delegations.find(
+      (entry) => entry.childId === childB.id && entry.parentId === root.id
+    );
+    const childAState = harness.enforcementState.agents.get(childA.id);
+    const childBState = harness.enforcementState.agents.get(childB.id);
+    const rootWorkfrontPath = harness.enforcementState.agents.get(root.id).workfrontPath;
+    assert.equal(childARecord.frontId, "front_b");
+    assert.equal(childARecord.frontPath, `${rootWorkfrontPath}/front_b`);
+    assert.equal(childARecord.role, "reviewer");
+    assert.equal(childAState.frontId, "front_b");
+    assert.equal(childAState.frontPath, childARecord.frontPath);
+    assert.equal(childAState.role, "reviewer");
+    assert.equal(childAState.readOnly, true);
+    assert.equal(childBRecord.frontId, "front_a");
+    assert.equal(childBRecord.frontPath, `${rootWorkfrontPath}/front_a`);
+    assert.equal(childBRecord.role, "executor");
+    assert.equal(childBState.frontId, "front_a");
+    assert.equal(childBState.frontPath, childBRecord.frontPath);
+    assert.equal(childBState.role, "executor");
+    assert.equal(childBState.readOnly, false);
+
+    for (const child of [childA, childB]) {
+      await harness.ctx.emit("subagent/end", {
+        runId: `run-${child.id}`,
+        childId: child.id,
+        parentId: root.id,
+        status: "completed",
+      });
+    }
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: {
+        text: "topologia etapa=1 frentes=front_a,front_b paralelas=2 despachados=2 profundidade=1 nao_divididas=nenhuma",
+      },
+    });
+    assert.equal(harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(1), true);
+    assert.equal(
+      harness.enforcementState.delegations.filter(
+        (entry) => entry.parentId === root.id && entry.admission === "bypassed"
+      ).length,
+      0
+    );
   });
 });

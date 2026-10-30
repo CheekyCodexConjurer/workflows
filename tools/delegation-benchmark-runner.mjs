@@ -191,21 +191,11 @@ class EnforcementHarness {
     return this.createAgent({ id, depth: 0, prompt });
   }
 
-  declareWorkfronts(agent, stage, ids) {
-    // Benchmark fixtures model a plan from a prior completed assistant turn.
-    // Keep it in the same runtime-owned state the pre-execute hook trusts;
-    // session text alone must not authorize a child start.
-    const agentState = this.enforcementState.agents.get(agent.id);
-    if (!agentState) {
-      throw new Error("Cannot declare a completed workfront plan for an unknown agent.");
-    }
-    const plan = { stage, ids: [...ids], valid: true };
-    agentState.workfrontPlans.set(stage, plan);
-    agentState.latestWorkfrontPlan = plan;
-    agent.session.messages.push({
-      role: "assistant",
-      content: "workfronts etapa=" + stage + " ids=" + ids.join(","),
-    });
+  async declareWorkfronts(agent, stage, ids) {
+    // Only a completed assistant response may register a plan. Going through
+    // turn-stopping keeps benchmark fixtures subject to the production gates.
+    const planText = "workfronts etapa=" + stage + " ids=" + ids.join(",");
+    await this.turnStopping(agent, planText);
   }
 
   async preStep(agent, prompt = undefined, turn = 1) {
@@ -444,7 +434,7 @@ async function atomicSingleLine(pluginModule) {
     const root = await harness.createRoot(
       "$workflows mode=DELIVER\nTask: make one bounded, single-line change with one outcome."
     );
-    harness.declareWorkfronts(root, 1, ["single_line"]);
+    await harness.declareWorkfronts(root, 1, ["single_line"]);
     await harness.preStep(root, undefined, 1);
     const stage1Receipt = topologyReceipt({
       stage: 1,
@@ -456,7 +446,7 @@ async function atomicSingleLine(pluginModule) {
     });
     await harness.turnStopping(root, stage1Receipt);
 
-    harness.declareWorkfronts(root, 2, ["single_line"]);
+    await harness.declareWorkfronts(root, 2, ["single_line"]);
     await harness.preStep(root, undefined, 2);
     const steerCount = root.steeredMessages.length;
     const receipt = topologyReceipt({
@@ -517,8 +507,20 @@ async function threeIndependentFronts(pluginModule) {
     const root = await harness.createRoot(
       "$workflows mode=DELIVER\nTask: three declared independent work fronts with disjoint scopes."
     );
-    harness.declareWorkfronts(root, 2, fronts);
-    await harness.preStep(root);
+    await harness.declareWorkfronts(root, 1, ["scope_assessment"]);
+    await harness.turnStopping(
+      root,
+      topologyReceipt({
+        stage: 1,
+        fronts: ["scope_assessment"],
+        parallel: 1,
+        starts: 0,
+        depth: 0,
+        notSplit: "scope_assessment:unica",
+      })
+    );
+    await harness.preStep(root, undefined, 2);
+    await harness.declareWorkfronts(root, 2, fronts);
 
     const children = [];
     for (const frontId of fronts) {
@@ -539,6 +541,17 @@ async function threeIndependentFronts(pluginModule) {
     );
     const observedPeak = harness.peakConcurrency;
     for (const child of children) await harness.finish(child);
+    await harness.turnStopping(
+      root,
+      topologyReceipt({
+        stage: 2,
+        fronts,
+        parallel: 3,
+        starts: 3,
+        depth: 1,
+        notSplit: "nenhuma",
+      })
+    );
 
     return {
       checks: {
@@ -565,8 +578,20 @@ async function missionWideConcurrentCap(pluginModule) {
     const root = await harness.createRoot(
       "$workflows mode=DELIVER\nTask: a wide mission with twenty-one useful independent fronts."
     );
-    harness.declareWorkfronts(root, 2, fronts);
-    await harness.preStep(root);
+    await harness.declareWorkfronts(root, 1, ["scope_assessment"]);
+    await harness.turnStopping(
+      root,
+      topologyReceipt({
+        stage: 1,
+        fronts: ["scope_assessment"],
+        parallel: 1,
+        starts: 0,
+        depth: 0,
+        notSplit: "scope_assessment:unica",
+      })
+    );
+    await harness.preStep(root, undefined, 2);
+    await harness.declareWorkfronts(root, 2, fronts);
 
     const outcomes = await Promise.allSettled(
       fronts.map((frontId) =>
@@ -585,13 +610,37 @@ async function missionWideConcurrentCap(pluginModule) {
     const blockedBeforeNext = capacityDenial?.beforeNext === true;
     const observedPeak = harness.peakConcurrency;
     for (const child of started) await harness.finish(child);
-
-    harness.declareWorkfronts(root, 3, ["post_release_front"]);
+    await harness.turnStopping(
+      root,
+      topologyReceipt({
+        stage: 2,
+        fronts,
+        parallel: 20,
+        starts: 20,
+        depth: 1,
+        notSplit: "independent_front_21:capacidade",
+      })
+    );
+    const rootState = harness.enforcementState.agents.get(root.id);
+    const stageTwoReceiptValidated = rootState.completedWorkfrontStages.has(2);
+    await harness.preStep(root, undefined, 3);
+    await harness.declareWorkfronts(root, 3, ["post_release_front"]);
     const postRelease = await harness.spawn(
       root,
       harness.brief(1, "post_release_front", "A newly eligible front after capacity frees.")
     );
     await harness.finish(postRelease);
+    await harness.turnStopping(
+      root,
+      topologyReceipt({
+        stage: 3,
+        fronts: ["post_release_front"],
+        parallel: 1,
+        starts: 1,
+        depth: 1,
+        notSplit: "nenhuma",
+      })
+    );
 
     return {
       checks: {
@@ -599,6 +648,7 @@ async function missionWideConcurrentCap(pluginModule) {
           observedPeak <= MAX_ACTIVE_SUBAGENTS,
         excessCreationDenied: outcomes.some((outcome) => outcome.status === "rejected"),
         deniedBeforeRuntimeCreate: blockedBeforeNext,
+        priorStageClosedBeforeCapacityReuse: stageTwoReceiptValidated,
         noCumulativeLimitAfterRelease:
           started.length === MAX_ACTIVE_SUBAGENTS &&
           harness.startEvents.length === MAX_ACTIVE_SUBAGENTS + 1,
@@ -624,7 +674,20 @@ async function hybridRoleEnforcement(pluginModule) {
     const roleOf = (agent) =>
       harness.enforcementState.agents.get(agent.id)?.role ?? null;
 
-    harness.declareWorkfronts(root, 2, ["direct_executor", "broad_mission"]);
+    await harness.declareWorkfronts(root, 1, ["scope_assessment"]);
+    await harness.turnStopping(
+      root,
+      topologyReceipt({
+        stage: 1,
+        fronts: ["scope_assessment"],
+        parallel: 1,
+        starts: 0,
+        depth: 0,
+        notSplit: "scope_assessment:unica",
+      })
+    );
+    await harness.preStep(root, undefined, 2);
+    await harness.declareWorkfronts(root, 2, ["direct_executor", "broad_mission"]);
     const directExecutor = await harness.spawn(
       root,
       harness.brief(1, "direct_executor", "Implement one bounded front.")
@@ -639,7 +702,7 @@ async function hybridRoleEnforcement(pluginModule) {
       )
     );
 
-    harness.declareWorkfronts(coordinator, 2, ["nested_executor"]);
+    await harness.declareWorkfronts(coordinator, 2, ["nested_executor"]);
     const nestedExecutor = await harness.spawn(
       coordinator,
       harness.brief(2, "nested_executor", "Implement one nested bounded front.")
@@ -656,7 +719,33 @@ async function hybridRoleEnforcement(pluginModule) {
     }
     const executorAttempt = harness.toolAttempts.at(-1);
 
-    harness.declareWorkfronts(root, 3, ["independent_reviewer"]);
+    await harness.finish(nestedExecutor);
+    await harness.turnStopping(
+      coordinator,
+      topologyReceipt({
+        stage: 2,
+        fronts: ["nested_executor"],
+        parallel: 1,
+        starts: 1,
+        depth: 2,
+        notSplit: "nenhuma",
+      })
+    );
+    await harness.finish(coordinator);
+    await harness.finish(directExecutor);
+    await harness.turnStopping(
+      root,
+      topologyReceipt({
+        stage: 2,
+        fronts: ["direct_executor", "broad_mission"],
+        parallel: 2,
+        starts: 2,
+        depth: 1,
+        notSplit: "nenhuma",
+      })
+    );
+    await harness.preStep(root, undefined, 3);
+    await harness.declareWorkfronts(root, 3, ["independent_reviewer"]);
     const reviewer = await harness.spawn(
       root,
       harness.brief(
@@ -667,7 +756,7 @@ async function hybridRoleEnforcement(pluginModule) {
       )
     );
     const reviewFronts = ["review_contract", "review_runtime"];
-    harness.declareWorkfronts(reviewer, 4, reviewFronts);
+    await harness.declareWorkfronts(reviewer, 1, reviewFronts);
     const subReviewers = [];
     for (const frontId of reviewFronts) {
       subReviewers.push(
@@ -683,14 +772,13 @@ async function hybridRoleEnforcement(pluginModule) {
       );
     }
     const reviewerReceipt = topologyReceipt({
-      stage: 4,
+      stage: 1,
       fronts: reviewFronts,
       parallel: 2,
       starts: 2,
       depth: 2,
       notSplit: "nenhuma",
     });
-    await harness.turnStopping(reviewer, reviewerReceipt);
 
     let reviewerWriteReachedNext = false;
     const reviewerWrite = await harness.emit(
@@ -746,15 +834,9 @@ async function hybridRoleEnforcement(pluginModule) {
         child.id !== directExecutor.id &&
         harness.enforcementState.agents.get(child.id)?.role === "reviewer"
     );
-    for (const agent of [
-      ...subReviewers,
-      reviewer,
-      nestedExecutor,
-      coordinator,
-      directExecutor,
-    ]) {
-      await harness.finish(agent);
-    }
+    for (const child of subReviewers) await harness.finish(child);
+    await harness.turnStopping(reviewer, reviewerReceipt);
+    await harness.finish(reviewer);
 
     return {
       checks: {
@@ -809,7 +891,7 @@ async function duplicateWorkfront(pluginModule) {
     );
     const frontId = "session_lifecycle";
     const prompt = harness.brief(1, frontId, "Executor for the session lifecycle work front.");
-    harness.declareWorkfronts(root, 2, [frontId]);
+    await harness.declareWorkfronts(root, 1, [frontId]);
     await harness.preStep(root);
 
     const first = await harness.spawn(root, prompt);
@@ -849,6 +931,19 @@ async function depthThreeHierarchy(pluginModule) {
       "$workflows mode=DELIVER\nTask: progressively decompose independent integration fronts to the terminal depth."
     );
     await harness.preStep(root);
+    await harness.declareWorkfronts(root, 1, ["scope_assessment"]);
+    await harness.turnStopping(
+      root,
+      topologyReceipt({
+        stage: 1,
+        fronts: ["scope_assessment"],
+        parallel: 1,
+        starts: 0,
+        depth: 0,
+        notSplit: "scope_assessment:unica",
+      })
+    );
+    await harness.preStep(root, undefined, 2);
 
     const expandedBranches = [
       { parent: root, depth: 1, fronts: ["contracts", "compatibility"] },
@@ -857,7 +952,7 @@ async function depthThreeHierarchy(pluginModule) {
 
     while (expandedBranches.length > 0) {
       const branch = expandedBranches.shift();
-      harness.declareWorkfronts(branch.parent, 2, branch.fronts);
+      await harness.declareWorkfronts(branch.parent, 2, branch.fronts);
       const children = [];
       for (const frontId of branch.fronts) {
         const child = await harness.spawn(
@@ -885,7 +980,7 @@ async function depthThreeHierarchy(pluginModule) {
 
     const terminal = allChildren.find((child) => child.depth === 3);
     if (!terminal) throw new Error("The fixture did not reach depth=3.");
-    harness.declareWorkfronts(terminal, 2, ["beyond_depth"]);
+    await harness.declareWorkfronts(terminal, 2, ["beyond_depth"]);
     let overflowError = null;
     try {
       await harness.spawn(
@@ -937,14 +1032,39 @@ async function independentReviewPath(pluginModule) {
     );
     await harness.preStep(root);
 
-    harness.declareWorkfronts(root, 2, ["implementation"]);
+    await harness.declareWorkfronts(root, 1, ["scope_assessment"]);
+    await harness.turnStopping(
+      root,
+      topologyReceipt({
+        stage: 1,
+        fronts: ["scope_assessment"],
+        parallel: 1,
+        starts: 0,
+        depth: 0,
+        notSplit: "scope_assessment:unica",
+      })
+    );
+    await harness.preStep(root, undefined, 2);
+    await harness.declareWorkfronts(root, 2, ["implementation"]);
     const author = await harness.spawn(
       root,
       harness.brief(1, "implementation", "Implement the bounded change.")
     );
     await harness.finish(author);
+    await harness.turnStopping(
+      root,
+      topologyReceipt({
+        stage: 2,
+        fronts: ["implementation"],
+        parallel: 1,
+        starts: 1,
+        depth: 1,
+        notSplit: "nenhuma",
+      })
+    );
 
-    harness.declareWorkfronts(root, 3, ["integrated_review"]);
+    await harness.preStep(root, undefined, 3);
+    await harness.declareWorkfronts(root, 3, ["integrated_review"]);
     const reviewer = await harness.spawn(
       root,
       harness.brief(

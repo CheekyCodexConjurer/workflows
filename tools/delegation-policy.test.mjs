@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  buildRecursiveDivisionDirective,
+  MAX_RECURSIVE_SUBFRONTS_PER_STAGE,
+  resolveMaxRecursiveSubfrontsPerStage,
+} from '../plugins/dsh-delegation-enforcement/index.mjs';
 
 // These are policy-contract checks, not execution tests for the DSH runtime.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -497,6 +502,60 @@ test('mode delegation policy: PLANNING, RESEARCH, DELIVER, and DEBUG boundaries 
   requireMatch(delegation, /委派不扩权/, 'RULES-delegate.md: delegation never widens permissions');
 
   requireMatch(research, /可按 `RULES-delegate\.md` 派只读研究子代理至 `depth=3`，委派不扩权/, 'RULES-research.md: RESEARCH read-only delegation to depth=3');
+});
+
+test('plans can precede child creation and delegated stages may start locally', () => {
+  requireMatch(delegation, /单独的助手回复/, 'plans: retain the existing separate-reply contract');
+  requireMatch(delegation, /`workfronts`可在更早步骤\/回复先发，包括不调用创建工具的初始读取\/检查/, 'plans: allow an initial read or inspection step without child creation');
+  requireMatch(delegation, /有计划后才调用`subagent`\/`subagent_fork`/, 'plans: create children only after a valid plan exists');
+  requireMatch(delegation, /`depth=0`按使命`etapa=1\.\.6`顺序推进/, 'stages: the principal advances mission stages sequentially');
+  requireMatch(delegation, /`depth=1\.\.2`的`coordinator`\/`reviewer`首次计划\/回执可用本地`etapa=1`或当前使命活动`etapa`（如审查`etapa=3`），不补未参与的前置本地阶段/, 'stages: child coordinators and reviewers may start at local stage one or the active mission stage');
+  requireMatch(review, /depth=1\.\.2审查子代理首次计划\/回执可记本地etapa=1或使命当前活动etapa（如审查etapa=3），不补未参与的前置阶段/, 'review stages: independent review does not require nonexistent child-stage receipts');
+});
+
+test('mapped delivery stays at depth one and wider or independent work gets the matching role', () => {
+  requireMatch(agents, /交付物及独占写区已映射.*`depth=0`\s*直派\s*`depth=1`\s*`executor`.*无中间人.*无写冲突/, 'AGENTS.md: mapped work goes directly to a shallow executor');
+  requireMatch(delegation, /交付物\/独占写区已映射.*直派`depth=1` `executor`.*不设协调中间层.*写区无冲突/, 'RULES-delegate.md: mapped work skips an intermediate coordinator');
+  requireMatch(agents, /仅待发现并需拆多个独立子域的宽子系统才派 `depth=1` `coordinator`/, 'AGENTS.md: coordinator is reserved for broad discovery and decomposition');
+  requireMatch(delegation, /仅仍需发现并拆多个独立子域的宽子系统派`depth=1` `coordinator`/, 'RULES-delegate.md: coordinator is reserved for broad discovery and decomposition');
+  requireMatch(agents, /独审跨不同子域时派 `depth=1` `role=reviewer`.*审计线隔离于 `depth=2` 且无写冲突/, 'AGENTS.md: distinct audit subdomains receive isolated reviewers');
+  requireMatch(delegation, /独审跨不同子域时派`depth=1` `role=reviewer`.*`depth=2`隔离.*无写冲突/, 'RULES-delegate.md: distinct audit subdomains receive isolated reviewers');
+});
+
+test('recursive coordinator and reviewer splits stay within independent subdomains and capacity', () => {
+  for (const [name, text, splitPattern, filePattern] of [
+    ['AGENTS.md', agents, /`depth=1\.\.2` 的 `coordinator`\/`reviewer` 向 `depth=2\.\.3` 再拆时，每阶段仅2–4条真实独立子域/, /禁按单文件、函数、测试或症状拆/],
+    ['RULES-delegate.md', delegation, /`depth=1\.\.2` 的 `coordinator`\/`reviewer` 向`depth=2\.\.3`拆分时，每阶段限2–4条真实独立子域/, /不得按文件、函数、测试或症状拆/],
+    ['RULES-review.md', review, /`depth=1\.\.2`的`reviewer`向`depth=2\.\.3`再拆时，每阶段仅2–4条真实独立审计子域/, /禁按单文件、函数、测试或症状拆/],
+  ]) {
+    requireMatch(text, splitPattern, `${name}: recursive review/delegation is capped at 2–4 real subdomains per stage`);
+    requireMatch(text, filePattern, `${name}: files, functions, tests, and symptoms are not split fronts`);
+    requireMatch(text, /maxActiveSubagents=20/, `${name}: recursive splits respect the global active-agent cap`);
+  }
+});
+
+test('runtime recursive directives align depth-specific guidance with the enforced limit', () => {
+  const principal = buildRecursiveDivisionDirective(0, 3, 'principal');
+  assert.match(principal, /useful wave is often 5–10 only when the work supports it/);
+  assert.match(principal, /bounded fronts directly to executors \(role=executor\)/);
+  assert.match(principal, /broad missions to coordinators \(role=coordinator\)/);
+  assert.match(principal, /known write zones directly to depth=1 executors \(role=executor\)/);
+  assert.match(principal, /coordinator only for broad missions.*multiple independent subdomains/);
+
+  for (const role of ['coordinator', 'reviewer']) {
+    const directive = buildRecursiveDivisionDirective(1, 3, role);
+    assert.match(directive, /At depth>=1, split only across 2–4 real independent subdomains per stage/);
+    assert.match(directive, /never by single file, function, test, or symptom/);
+    assert.doesNotMatch(directive, /5–10/);
+  }
+  assert.equal(MAX_RECURSIVE_SUBFRONTS_PER_STAGE, 4);
+});
+
+test('recursive subfront configuration cannot raise the absolute four-front hard cap', () => {
+  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 10 }), 4);
+  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 4 }), 4);
+  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 3 }), 3);
+  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 1 }), 4);
 });
 
 test('word-count budget invariant: AGENTS.md (--block) and every RULES-*.md file stay within <= 1600 words', () => {

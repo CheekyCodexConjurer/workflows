@@ -30,6 +30,7 @@ export const WORKFLOWS_AGENT_ROLES = Object.freeze([
 
 export const ABSOLUTE_MAX_ACTIVE_SUBAGENTS = 20;
 export const ABSOLUTE_MAX_DEPTH = 3;
+export const MAX_RECURSIVE_SUBFRONTS_PER_STAGE = 4;
 
 const REVIEWER_READ_ONLY_TOOL_NAMES = new Set([
   "read",
@@ -41,6 +42,7 @@ const REVIEWER_READ_ONLY_TOOL_NAMES = new Set([
   "list_mcp_resource_templates",
   "list_mcp_resources",
   "read_mcp_resource",
+  "mcp__codegraph__codegraph_explore",
   "session_event_read",
   "session_event_search",
   "session_event_trace",
@@ -477,16 +479,20 @@ export function buildRecursiveDivisionDirective(
 ) {
   const assignment =
     role === "principal"
-      ? "As the principal, assign bounded fronts directly to executors and broad missions to coordinators; choose the smallest structure that preserves useful parallel work. Evaluate the topology in every eligible turn and close it with a matching workfront plan and receipt, even when one local front needs no agent. "
+      ? "As the principal, assign bounded fronts directly to executors (role=executor) and broad missions to coordinators (role=coordinator); dispatch bounded fronts with known write zones directly to depth=1 executors (role=executor), and use a coordinator only for broad missions that still require discovery and decomposition across multiple independent subdomains (or a reviewer for independent reviews with distinct subdomains). Choose the smallest structure that preserves useful parallel work. Evaluate the topology in every eligible turn and close it with a matching workfront plan and receipt, even when one local front needs no agent. "
       : role === "reviewer"
-      ? "As an independent reviewer, stay read-only and delegate materially independent audit fronts only to reviewer children; retain responsibility for the integrated review. "
-      : "As a coordinator, assess your assigned mission and delegate every materially independent front whose parallel value exceeds coordination cost. Executors complete their assigned front without creating child trees. ";
+      ? "As an independent reviewer, stay read-only and delegate materially independent audit fronts only to reviewer children; retain responsibility for the integrated review. Number workfronts etapa=1 for a local stage or use the active mission stage (etapa=1..6). "
+      : "As a coordinator, assess your assigned mission and delegate every materially independent front whose parallel value exceeds coordination cost. Executors complete their assigned front without creating child trees. Number workfronts etapa=1 for a local stage or use the active mission stage (etapa=1..6). ";
+  const waveGuidance =
+    Number(depth) === 0
+      ? "There is no minimum number of agents. A useful wave is often 5–10 only when the work supports it; expand when additional independent fronts still produce a material parallel gain. Reuse an inactive compatible agent or existing context for assigned work. "
+      : "There is no minimum number of agents. At depth>=1, split only across 2–4 real independent subdomains per stage (never by single file, function, test, or symptom). Reuse an inactive compatible agent or existing context for assigned work. ";
   return (
     "MANDATORY VALUE-BASED DELEGATION: " +
     assignment +
     "Identify material, independently verifiable work fronts with no unresolved dependencies. " +
     "Delegate every front whose parallel execution has greater expected value than its coordination cost; merge small or overlapping work into one front and do not split merely to fill depth. " +
-    "There is no minimum number of agents. A useful wave is often 5–10 only when the work supports it; expand when additional independent fronts still produce a material parallel gain. Reuse an inactive compatible agent or existing context for assigned work. " +
+    waveGuidance +
     `Emit \`workfronts etapa=<1-6> ids=<a,b>\` and a matching \`topologia\` receipt for each assessment; a single local front closes with \`unica\`, and an explicit user instruction against subagents closes with \`instrucao_usuario\`. This assessment is not a minimum agent count. Before dispatch, emit the workfront plan in a separate assistant response with no child-creation tool calls; let that response complete, then issue child-creation calls in a later response. A plan in the same response as child calls does not authorize them. Use one unique id per assigned front. Child brief lines one to three are \`mode=<MODE> depth=<1..${maxDepth}>\`, \`front=<id>\`, and \`role=coordinator|executor|reviewer\`; a missing role safely defaults to executor. Reviewers are read-only and independent. ` +
     "The runtime atomically reserves active plus starting agents across the mission tree, up to the lesser of configured capacity and the absolute ceiling 20; this is not a cumulative creation limit. " +
     `Keep worthwhile independent fronts parallel and recurse only as justified up to depth=${maxDepth}; depth=${maxDepth} is terminal. Emit one topologia receipt per stage.`
@@ -877,9 +883,20 @@ function extractTextFromContent(content) {
   if (!content) return "";
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
-    return content.map((part) => extractTextFromContent(part)).join("\n");
+    return content
+      .map((part) => extractTextFromContent(part))
+      .filter(Boolean)
+      .join("\n");
   }
   if (typeof content === "object") {
+    if (
+      content.type === "reasoning" ||
+      content.type === "thinking" ||
+      content.type === "tool-call" ||
+      content.type === "tool_use"
+    ) {
+      return "";
+    }
     if (typeof content.text === "string") return content.text;
     if (typeof content.content === "string") return content.content;
     if (Array.isArray(content.content)) {
@@ -890,6 +907,41 @@ function extractTextFromContent(content) {
     }
   }
   return "";
+}
+
+function getSessionMessages(agentOrSession) {
+  const session = agentOrSession?.session ?? agentOrSession;
+  if (Array.isArray(session?.messages)) {
+    return session.messages;
+  }
+  if (typeof session?.deriveMessages === "function") {
+    try {
+      const derived = session.deriveMessages();
+      if (Array.isArray(derived)) return derived;
+    } catch {
+      // Ignore derivation errors on detached or mock sessions
+    }
+  }
+  if (Array.isArray(agentOrSession?.messages)) {
+    return agentOrSession.messages;
+  }
+  return [];
+}
+
+function getSessionEvents(agentOrSession) {
+  const session = agentOrSession?.session ?? agentOrSession;
+  if (Array.isArray(session?.events)) {
+    return session.events;
+  }
+  if (typeof session?.snapshotEvents === "function") {
+    try {
+      const events = session.snapshotEvents();
+      if (Array.isArray(events)) return events;
+    } catch {
+      // Ignore snapshot errors on detached or mock sessions
+    }
+  }
+  return [];
 }
 
 /**
@@ -904,11 +956,11 @@ export function parseTopologyReceipts(input) {
   const cleaned = stripSystemReminders(rawText);
   const receipts = [];
   const regex =
-    /topologia\s+etapa=(\d+)\s+frentes=([^\s`]+)\s+paralelas=(\d+)\s+despachados=(\d+)\s+profundidade=(\d+)\s+nao_divididas=([^\s`]+)/g;
+    /^\s*topologia\s+etapa=(\d+)\s+frentes=([^\s`]+)\s+paralelas=(\d+)\s+despachados=(\d+)\s+profundidade=(\d+)\s+nao_divididas=([^\s`]+)\s*$/gm;
 
   let match;
   while ((match = regex.exec(cleaned)) !== null) {
-    const raw = match[0];
+    const raw = match[0].trim();
     const etapa = Number(match[1]);
     const frentesRaw = match[2];
     const frentes = frentesRaw
@@ -1135,9 +1187,10 @@ function extractWorkflowAssignments(script, expectedMode, expectedDepth) {
 }
 
 function latestWorkfrontPlan(agent, exec, agentState) {
-  const currentPlans = parseWorkfrontPlans(
-    extractTurnAssistantText(exec)
-  );
+  const inlineText =
+    extractTurnAssistantText(exec) ||
+    extractCurrentStepAssistantText(agent, agentState);
+  const currentPlans = parseWorkfrontPlans(inlineText);
   if (currentPlans.length > 0) {
     for (let index = currentPlans.length - 1; index >= 0; index -= 1) {
       const candidate = currentPlans[index];
@@ -1152,21 +1205,215 @@ function latestWorkfrontPlan(agent, exec, agentState) {
     : null;
 }
 
+export function resolveMaxRecursiveSubfrontsPerStage(config) {
+  const configured = Number(config?.maxRecursiveSubfrontsPerStage);
+  return Number.isInteger(configured) && configured >= 2
+    ? Math.min(configured, MAX_RECURSIVE_SUBFRONTS_PER_STAGE)
+    : MAX_RECURSIVE_SUBFRONTS_PER_STAGE;
+}
+
+function isWorkfrontPlanWithinRecursiveLimit(agentState, plan, config) {
+  if (Number(agentState?.depth ?? 0) < 1) return true;
+  return (
+    Array.isArray(plan?.ids) &&
+    plan.ids.length <= resolveMaxRecursiveSubfrontsPerStage(config)
+  );
+}
+
+function isReceiptValidForStage(state, agentState, receipt) {
+  if (!state || !agentState || !receipt || typeof receipt !== "object") {
+    return false;
+  }
+  const plan = agentState.workfrontPlans?.get?.(receipt.etapa);
+  if (
+    !plan?.valid ||
+    !Array.isArray(plan.ids) ||
+    plan.ids.length === 0 ||
+    !isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config) ||
+    !receipt.validStage ||
+    !receipt.validDepth ||
+    !receipt.validFrentes ||
+    !receipt.validParallelism ||
+    !receipt.validClosedFrontEntries ||
+    !receipt.validReasons ||
+    !Array.isArray(receipt.frentes) ||
+    !Array.isArray(receipt.entries)
+  ) {
+    return false;
+  }
+  if (receipt.despachados > agentState.actualDispatchedTotal) return false;
+  const maxObservedDepth = Math.max(
+    Number(agentState.depth) || 0,
+    Number(agentState.maxObservedSubtreeDepth) || 0
+  );
+  if (receipt.profundidade > maxObservedDepth) return false;
+
+  const stageStarts = (state.delegations ?? []).filter(
+    (entry) =>
+      entry.parentId === agentState.agentId &&
+      entry.taskId === agentState.workflowTaskId &&
+      entry.planStage === receipt.etapa &&
+      entry.status !== "reserved" &&
+      entry.status !== "aborted"
+  );
+  if (stageStarts.some((entry) => entry.admission === "bypassed")) {
+    return false;
+  }
+  const assignedStartEntries = stageStarts.filter(
+    (entry) => entry.admission === "workfront" && entry.frontId
+  );
+  const assignedFrontIds = assignedStartEntries.map((entry) => entry.frontId);
+  const assignedFronts = new Set(assignedFrontIds);
+  if (assignedFronts.size !== assignedFrontIds.length) return false;
+
+  const closedFrontIds = receipt.entries.map((entry) => entry.frente).filter(Boolean);
+  const closedFronts = new Set(closedFrontIds);
+  if (closedFronts.size !== closedFrontIds.length) return false;
+  if (
+    assignedFrontIds.some((frontId) => !receipt.frentes.includes(frontId)) ||
+    closedFrontIds.some((frontId) => !receipt.frentes.includes(frontId)) ||
+    receipt.frentes.some(
+      (frontId) =>
+        Number(assignedFronts.has(frontId)) + Number(closedFronts.has(frontId)) !==
+        1
+    )
+  ) {
+    return false;
+  }
+  if (
+    plan.ids.length !== receipt.frentes.length ||
+    plan.ids.some((frontId) => !receipt.frentes.includes(frontId)) ||
+    receipt.frentes.some((frontId) => !plan.ids.includes(frontId))
+  ) {
+    return false;
+  }
+  if (
+    receipt.entries.some((entry) => entry.motivo === "unica") &&
+    (plan.ids.length > 1 || receipt.frentes.length > 1)
+  ) {
+    return false;
+  }
+  if (receipt.despachados !== stageStarts.length) return false;
+  return true;
+}
+
 function latestCompletedWorkfrontPlan(agentState) {
   // A plan becomes authorizing only when turn-stopping records it. Session
   // history is not enough: some hosts persist the active assistant response
   // before tools/pre-execute, which would let that response authorize itself.
   const stored = agentState?.latestWorkfrontPlan ?? null;
-  if (stored && !agentState?.completedWorkfrontStages?.has?.(stored.stage)) {
-    return stored;
+  if (!stored || agentState?.completedWorkfrontStages?.has?.(stored.stage)) {
+    return null;
   }
-  return null;
+  for (const stage of agentState?.workfrontPlans?.keys?.() ?? []) {
+    if (
+      stage < stored.stage &&
+      !agentState?.completedWorkfrontStages?.has?.(stage)
+    ) {
+      return null;
+    }
+  }
+  return stored;
 }
 
 function workfrontPathFor(parentState, frontId, rootId) {
   const parentPath = String(parentState?.workfrontPath ?? "").trim();
   const rootPath = String(rootId ?? parentState?.agentId ?? "task").trim();
   return parentPath ? `${parentPath}/${frontId}` : `${rootPath}/${frontId}`;
+}
+
+function applyAssignedChildRole(childState, record, role, explicitReadOnly = false) {
+  if (!childState || !record) return;
+  childState.frontId = record.frontId ?? null;
+  childState.frontPath = record.frontPath ?? null;
+  childState.planStage = record.planStage ?? null;
+  childState.workfrontPath = record.frontPath ?? childState.workfrontPath;
+  childState.role = role;
+  childState.isCoordinator = role === "coordinator";
+  const modeIsReadOnly =
+    childState.mode === "PLANNING" || childState.mode === "RESEARCH";
+  childState.readOnly =
+    role === "reviewer" || explicitReadOnly || modeIsReadOnly;
+  childState.readOnlyFromModeOnly =
+    modeIsReadOnly && role !== "reviewer" && !explicitReadOnly;
+}
+
+function reconcileChildWorkfrontAssignment(
+  state,
+  agentState,
+  assignedBrief,
+  explicitReadOnly = false
+) {
+  if (
+    !state ||
+    agentState.depth <= 0 ||
+    !agentState.parentId ||
+    !assignedBrief?.validRole
+  ) {
+    return false;
+  }
+  const current = state.delegations.findLast(
+    (entry) =>
+      entry.parentId === agentState.parentId &&
+      entry.childId === agentState.agentId &&
+      entry.admission === "workfront" &&
+      entry.status !== "aborted"
+  );
+  if (!current) return false;
+
+  const parentState = state.agents.get(agentState.parentId);
+  const requestedFrontId = assignedBrief.frontId;
+  const oldFrontId = current.frontId;
+  const sibling =
+    oldFrontId !== requestedFrontId
+      ? state.delegations.findLast(
+          (entry) =>
+            entry !== current &&
+            entry.parentId === current.parentId &&
+            entry.taskId === current.taskId &&
+            entry.planStage === current.planStage &&
+            entry.frontId === requestedFrontId &&
+            entry.admission === "workfront" &&
+            entry.status !== "aborted"
+        ) ?? null
+      : null;
+  if (oldFrontId !== requestedFrontId && !sibling) return false;
+
+  const oldFrontPath = current.frontPath;
+  const oldRole = current.role;
+  const oldSiblingPath = sibling?.frontPath ?? null;
+  const oldSiblingRole = sibling?.role ?? null;
+  current.frontId = requestedFrontId;
+  current.frontPath = workfrontPathFor(
+    parentState,
+    requestedFrontId,
+    current.rootId
+  );
+  current.role = assignedBrief.role;
+  applyAssignedChildRole(
+    agentState,
+    current,
+    assignedBrief.role,
+    explicitReadOnly
+  );
+
+  if (sibling) {
+    sibling.frontId = oldFrontId;
+    sibling.frontPath = workfrontPathFor(parentState, oldFrontId, sibling.rootId);
+    sibling.role = oldRole;
+    const siblingState = sibling.childId
+      ? state.agents.get(String(sibling.childId))
+      : null;
+    applyAssignedChildRole(siblingState, sibling, oldRole ?? "executor");
+  }
+
+  if (parentState?.workfrontAssignments instanceof Set) {
+    if (oldFrontPath) parentState.workfrontAssignments.delete(oldFrontPath);
+    if (oldSiblingPath) parentState.workfrontAssignments.delete(oldSiblingPath);
+    if (current.frontPath) parentState.workfrontAssignments.add(current.frontPath);
+    if (sibling?.frontPath) parentState.workfrontAssignments.add(sibling.frontPath);
+  }
+  return true;
 }
 
 function hasAssignedWorkfront(state, rootId, frontPath) {
@@ -1208,13 +1455,18 @@ const NON_USER_MESSAGE_SOURCE_KINDS = new Set([
   "delegation-enforcement",
   "runtime-context",
   "model-selection",
+  "time-context",
+  "repeat-tool-reminder",
+  "system-reminder",
+  "compaction",
+  "tool",
 ]);
 
 const RELAY_OR_SYSTEM_TEXT_PREFIX =
-  /^\s*(?:Agent\s+\S+\s+sent a message:|Background subagent\s+\S+\s+(?:finished|was stopped|ran out of room|declined|failed|ended abnormally)|\[dsh-delegation-enforcement\]|\[DSH Delegation Enforcement\]|MANDATORY (?:RECURSIVE DIVISION|VALUE-BASED DELEGATION):|\[model changed:)/i;
+  /^\s*(?:Agent\s+\S+\s+sent a message:|Background subagent\s+\S+\s+(?:finished|was stopped|ran out of room|declined|failed|ended abnormally)|\[dsh-delegation-enforcement\]|\[DSH Delegation Enforcement\]|MANDATORY (?:RECURSIVE DIVISION|VALUE-BASED DELEGATION):|\[model changed:|Current runtime context\.|Time sampled while preparing turn\s+\d+)/i;
 
 const RELAY_OR_SYSTEM_SEGMENT_TAIL =
-  /(?:^|\n)\s*(?:Agent\s+\S+\s+sent a message:|Background subagent\s+\S+\s+(?:finished|was stopped|ran out of room|declined|failed|ended abnormally)|\[dsh-delegation-enforcement\]|\[DSH Delegation Enforcement\]|MANDATORY (?:RECURSIVE DIVISION|VALUE-BASED DELEGATION):|\[model changed:)[\s\S]*$/i;
+  /(?:^|\n)\s*(?:Agent\s+\S+\s+sent a message:|Background subagent\s+\S+\s+(?:finished|was stopped|ran out of room|declined|failed|ended abnormally)|\[dsh-delegation-enforcement\]|\[DSH Delegation Enforcement\]|MANDATORY (?:RECURSIVE DIVISION|VALUE-BASED DELEGATION):|\[model changed:|Current runtime context\.|Time sampled while preparing turn\s+\d+)[\s\S]*$/i;
 
 /**
  * Returns true when a message or text chunk is a subagent relay (`send_message`),
@@ -1225,11 +1477,14 @@ function isChildRelayOrSystemMessage(msgOrText) {
   if (!msgOrText) return false;
   if (typeof msgOrText === "object") {
     const sourceKind = msgOrText?.source?.kind;
-    if (
-      typeof sourceKind === "string" &&
-      NON_USER_MESSAGE_SOURCE_KINDS.has(sourceKind)
-    ) {
-      return true;
+    if (typeof sourceKind === "string") {
+      if (NON_USER_MESSAGE_SOURCE_KINDS.has(sourceKind)) {
+        return true;
+      }
+      const role = msgOrText?.role ?? msgOrText?.author;
+      if (role === "user" && sourceKind !== "user") {
+        return true;
+      }
     }
   }
   const rawText =
@@ -1348,8 +1603,9 @@ export function detectWorkflowsContext(messagesOrText) {
       if (sub.hasUserNoDelegateInstruction) hasUserNoDelegateInstruction = true;
       if (sub.readOnly) readOnly = true;
     }
-    if (Array.isArray(obj.session?.messages)) {
-      const sub = detectWorkflowsContext(obj.session.messages);
+    const sessionMessages = getSessionMessages(obj);
+    if (sessionMessages.length > 0 && sessionMessages !== obj.messages) {
+      const sub = detectWorkflowsContext(sessionMessages);
       if (sub.mode) mode = sub.mode;
       if (sub.depth !== null && depth === null) depth = sub.depth;
       if (sub.isWorkflows) isWorkflows = true;
@@ -1495,6 +1751,8 @@ export function detectWorkflowsContext(messagesOrText) {
   const role =
     resolvedDepth === 0
       ? "principal"
+      : assignedRole === "reviewer"
+      ? "reviewer"
       : isCoordinator
       ? "coordinator"
       : "executor";
@@ -1613,6 +1871,11 @@ function createAgentState(agentId, initial = {}) {
     parentId: initial.parentId ?? null,
     depth: initial.depth ?? 0,
     workflowTaskId: initial.workflowTaskId ?? null,
+    sessionMessageCursor: initial.sessionMessageCursor ?? null,
+    _ignoreInitialSessionMessages: Boolean(initial._ignoreInitialSessionMessages),
+    frontId: initial.frontId ?? null,
+    frontPath: initial.frontPath ?? null,
+    planStage: initial.planStage ?? null,
     workfrontPath: initial.workfrontPath ?? "",
     mode: initial.mode ?? null,
     role: initial.role ?? (Number(initial.depth ?? 0) === 0 ? "principal" : "executor"),
@@ -1639,6 +1902,7 @@ function createAgentState(agentId, initial = {}) {
     workfrontPlans: new Map(),
     completedWorkfrontStages: new Set(),
     validatedWorkfrontReceipts: new Map(),
+    processedCompletedSteps: new Set(),
     workfrontAssignments: new Set(),
     unadmittedFrontStarts: 0,
     maxObservedSubtreeDepth: initial.depth ?? 0,
@@ -1681,6 +1945,12 @@ function ensureAgentState(state, agentId, agentObj = null) {
   if (!(agentState.validatedWorkfrontReceipts instanceof Map)) {
     agentState.validatedWorkfrontReceipts = new Map();
   }
+  if (!(agentState.processedCompletedSteps instanceof Set)) {
+    agentState.processedCompletedSteps = new Set();
+  }
+  if (!Number.isInteger(agentState.sessionMessageCursor)) {
+    agentState.sessionMessageCursor = null;
+  }
   if (isAuthoritativeRootAgent(agentObj)) {
     agentState.depth = 0;
     agentState.role = "principal";
@@ -1688,7 +1958,7 @@ function ensureAgentState(state, agentId, agentObj = null) {
     agentState.parentId = null;
   }
   if (agentObj) {
-    syncAgentMetadata(agentState, agentObj);
+    syncAgentMetadata(agentState, agentObj, null, state);
   }
   return agentState;
 }
@@ -1701,25 +1971,25 @@ function stripEmbeddedWorkflowRules(value) {
 }
 
 function currentUserTaskMarker(agentObj, extraMessagesOrPrompt = null) {
-  const sessionMessages = Array.isArray(agentObj?.session?.messages)
-    ? agentObj.session.messages
-    : Array.isArray(agentObj?.messages)
-    ? agentObj.messages
-    : [];
+  const sessionMessages = getSessionMessages(agentObj);
   const extraMessages = Array.isArray(extraMessagesOrPrompt)
     ? extraMessagesOrPrompt
     : [];
   const latestTaskUser = (messages) => {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
+    let ordinal = 0;
+    let latest = null;
+    for (let index = 0; index < messages.length; index += 1) {
       const message = messages[index];
       if ((message?.role ?? message?.author) !== "user") continue;
       if (isChildRelayOrSystemMessage(message)) continue;
       const content = stripEmbeddedWorkflowRules(
         extractTextFromContent(message?.content ?? message?.text ?? message)
       ).trim();
-      if (content) return { index, message, content };
+      if (!content) continue;
+      ordinal += 1;
+      latest = { index, ordinal, message, content };
     }
-    return null;
+    return latest;
   };
   const sessionTask = latestTaskUser(sessionMessages);
   const extraTask = latestTaskUser(extraMessages);
@@ -1732,9 +2002,15 @@ function currentUserTaskMarker(agentObj, extraMessagesOrPrompt = null) {
       extraTask.message?.id ?? extraTask.message?.messageId ?? ""
     );
     const sameTask =
-      (sessionId && extraId && sessionId === extraId) ||
-      sessionTask.content === extraTask.content;
-    if (!sameTask) task = extraTask;
+      sessionId && extraId
+        ? sessionId === extraId
+        : sessionTask.content === extraTask.content;
+    if (!sameTask) {
+      task = {
+        ...extraTask,
+        ordinal: sessionTask.ordinal + extraTask.ordinal,
+      };
+    }
   }
   if (task) {
     let hash = 2166136261;
@@ -1742,7 +2018,7 @@ function currentUserTaskMarker(agentObj, extraMessagesOrPrompt = null) {
       hash ^= task.content.charCodeAt(charIndex);
       hash = Math.imul(hash, 16777619);
     }
-    return `u${task.index}-${(hash >>> 0).toString(36)}`;
+    return `u${task.ordinal - 1}-${(hash >>> 0).toString(36)}`;
   }
 
   const prompt =
@@ -1759,7 +2035,26 @@ function currentUserTaskMarker(agentObj, extraMessagesOrPrompt = null) {
   return `p-${(hash >>> 0).toString(36)}`;
 }
 
-function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
+function latestUserSessionMessageIndex(agentObj) {
+  const messages = getSessionMessages(agentObj);
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if ((message?.role ?? message?.author) !== "user") continue;
+    if (isChildRelayOrSystemMessage(message)) continue;
+    if (!extractTextFromContent(message?.content ?? message?.text ?? message).trim()) {
+      continue;
+    }
+    return index;
+  }
+  return -1;
+}
+
+function syncAgentMetadata(
+  agentState,
+  agentObj,
+  extraMessagesOrPrompt = null,
+  enforcementState = null
+) {
   if (!agentObj && !extraMessagesOrPrompt) return agentState;
 
   if (isAuthoritativeRootAgent(agentObj)) {
@@ -1789,8 +2084,13 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
       agentState.workfrontPlans.clear();
       agentState.completedWorkfrontStages.clear();
       agentState.validatedWorkfrontReceipts.clear();
+      agentState.processedCompletedSteps.clear();
       agentState.workfrontAssignments.clear();
       agentState.unadmittedFrontStarts = 0;
+      const latestUserIndex = latestUserSessionMessageIndex(agentObj);
+      if (latestUserIndex >= 0) {
+        agentState.sessionMessageCursor = latestUserIndex + 1;
+      }
     }
   }
 
@@ -1812,14 +2112,15 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
   }
 
   const sources = [];
-  if (Array.isArray(agentObj?.session?.messages)) {
+  const sessionMessages = getSessionMessages(agentObj);
+  if (sessionMessages.length > 0) {
     sources.push(
-      ...agentObj.session.messages.filter(
+      ...sessionMessages.filter(
         (m) => !isChildRelayOrSystemMessage(m)
       )
     );
   }
-  if (Array.isArray(agentObj?.messages)) {
+  if (Array.isArray(agentObj?.messages) && agentObj.messages !== sessionMessages) {
     sources.push(
       ...agentObj.messages.filter((m) => !isChildRelayOrSystemMessage(m))
     );
@@ -1848,8 +2149,22 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
     }
   }
 
+  let detected = null;
+  let assignedBrief = null;
+  for (const source of [...sources].reverse()) {
+    const brief = parseAssignedBrief(
+      extractTextFromContent(source),
+      null,
+      agentState.depth
+    );
+    if (brief) {
+      assignedBrief = brief;
+      break;
+    }
+  }
+
   if (sources.length > 0) {
-    const detected = detectWorkflowsContext(sources);
+    detected = detectWorkflowsContext(sources);
     if (detected.mode) {
       agentState.mode = detected.mode;
     }
@@ -1874,6 +2189,13 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
       // The agent's own brief decides its role; inherited history must not override it.
       agentState.isMultiFront = Boolean(detected.isMultiFront);
       agentState.isCoordinator = Boolean(detected.isCoordinator);
+      if (
+        agentState.depth > 0 &&
+        detected.role &&
+        detected.role !== "principal"
+      ) {
+        agentState.role = detected.role;
+      }
     } else {
       if (detected.isMultiFront) {
         agentState.isMultiFront = true;
@@ -1913,6 +2235,14 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
   } else if (agentState.readOnlyFromModeOnly) {
     agentState.readOnly = false;
     agentState.readOnlyFromModeOnly = false;
+  }
+  if (assignedBrief?.validRole) {
+    reconcileChildWorkfrontAssignment(
+      enforcementState,
+      agentState,
+      assignedBrief,
+      Boolean(detected?.readOnly)
+    );
   }
   if (agentState.depth >= ABSOLUTE_MAX_DEPTH) {
     agentState.isCoordinator = false;
@@ -2713,8 +3043,8 @@ async function hasRunningChildren(ctx, state, agentId) {
 }
 
 function extractCurrentTaskAssistantHistory(agent) {
-  const messages = agent?.session?.messages;
-  if (!Array.isArray(messages)) return "";
+  const messages = getSessionMessages(agent);
+  if (!Array.isArray(messages) || messages.length === 0) return "";
   let latestUserIndex = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
@@ -2738,6 +3068,318 @@ function extractCurrentTaskAssistantHistory(agent) {
     )
     .filter(Boolean)
     .join("\n");
+}
+
+function isChildCreationToolCall(toolName, rawArgs) {
+  const name = String(toolName ?? "");
+  if (name === "subagent" || name === "subagent_fork") return true;
+  if (name === "workflow") {
+    const args = normalizeToolArgs(rawArgs);
+    const calls =
+      stripNonExecutableJs(String(args?.script ?? "")).match(/\bagent\s*\(/g) ??
+      [];
+    return calls.length > 0;
+  }
+  return false;
+}
+
+function hashTaskUserContent(content) {
+  let hash = 2166136261;
+  for (let charIndex = 0; charIndex < content.length; charIndex += 1) {
+    hash ^= content.charCodeAt(charIndex);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function findLatestTaskUserEventIndex(events, agentState = null) {
+  let latestUserIndex = -1;
+  let ordinal = 0;
+  let latestContent = "";
+  for (let index = 0; index < events.length; index += 1) {
+    const ev = events[index];
+    if (ev?.type !== "user/message") continue;
+    const msg = ev.data?.message ?? ev.data;
+    if (isChildRelayOrSystemMessage(msg)) continue;
+    const content = stripEmbeddedWorkflowRules(
+      extractTextFromContent(msg?.content ?? msg?.text ?? msg)
+    ).trim();
+    if (!content) continue;
+    ordinal += 1;
+    latestUserIndex = index;
+    latestContent = content;
+  }
+  const expectedTaskId =
+    agentState &&
+    agentState.depth === 0 &&
+    !isChildAgent(agentState.agent, agentState) &&
+    typeof agentState.workflowTaskId === "string" &&
+    agentState.workflowTaskId.startsWith("u")
+      ? agentState.workflowTaskId
+      : null;
+  if (expectedTaskId) {
+    if (latestUserIndex === -1) {
+      if (!expectedTaskId.startsWith("u0-")) {
+        return events.length;
+      }
+    } else {
+      const committedMarker = `u${ordinal - 1}-${hashTaskUserContent(latestContent)}`;
+      if (committedMarker !== expectedTaskId) {
+        return events.length;
+      }
+    }
+  }
+  return latestUserIndex;
+}
+
+function extractCurrentStepAssistantText(agent, agentState) {
+  const events = getSessionEvents(agent);
+  if (!Array.isArray(events) || events.length === 0) return "";
+  const latestUserIndex = findLatestTaskUserEventIndex(events, agentState);
+  const targetTurn = Number(agentState?._lastTurn);
+  const targetStep = Number(agentState?._lastStep);
+  const relevant = [];
+  for (let index = latestUserIndex + 1; index < events.length; index += 1) {
+    const ev = events[index];
+    if (ev?.type !== "assistant/message") continue;
+    if (
+      Number.isFinite(targetTurn) &&
+      Number.isFinite(targetStep) &&
+      targetStep > 0 &&
+      (Number(ev.data?.turn) !== targetTurn ||
+        Number(ev.data?.step) !== targetStep)
+    ) {
+      continue;
+    }
+    const text = extractTextFromContent(ev.data?.message ?? ev.data);
+    if (text) relevant.push(text);
+  }
+  return relevant.join("\n");
+}
+
+function syncCompletedSessionSteps(
+  state,
+  agent,
+  agentState,
+  { excludeTurnStep = null, allowSessionMessageFallback = false } = {}
+) {
+  if (!agentState) return false;
+  let events = getSessionEvents(agent);
+  if (!Array.isArray(events)) return false;
+  let sessionMessageFallback = false;
+  if (!events.some((ev) => ev?.type === "step/end")) {
+    if (!allowSessionMessageFallback) return false;
+    const sessionMessages = getSessionMessages(agent);
+    if (!Array.isArray(sessionMessages) || sessionMessages.length === 0) {
+      return false;
+    }
+    const cursor = Number.isInteger(agentState.sessionMessageCursor)
+      ? Math.max(0, Math.min(agentState.sessionMessageCursor, sessionMessages.length))
+      : Math.max(0, latestUserSessionMessageIndex(agent) + 1);
+    sessionMessageFallback = true;
+    events = [];
+    for (let index = cursor; index < sessionMessages.length; index += 1) {
+      const message = sessionMessages[index];
+      if (isChildRelayOrSystemMessage(message)) continue;
+      const role = message?.role ?? message?.author;
+      if (role !== "assistant") continue;
+      const contentBlocks = Array.isArray(message?.content)
+        ? message.content
+        : [];
+      if (
+        (Array.isArray(message?.tool_calls) && message.tool_calls.length > 0) ||
+        contentBlocks.some(
+          (block) => block?.type === "tool-call" || block?.type === "tool_use"
+        )
+      ) {
+        continue;
+      }
+      events.push({
+        type: "assistant/message",
+        data: { turn: 0, step: index, message },
+      });
+      events.push({ type: "step/end", data: { turn: 0, step: index } });
+    }
+    agentState.sessionMessageCursor = sessionMessages.length;
+    if (!events.some((ev) => ev?.type === "step/end")) return false;
+  }
+  const latestUserIndex = sessionMessageFallback
+    ? -1
+    : findLatestTaskUserEventIndex(events, agentState);
+  if (latestUserIndex >= events.length) {
+    return false;
+  }
+  const agentId = agentState.agentId;
+  let changed = false;
+
+  const tryCloseStepReceipts = (stepReceipts) => {
+    for (const receipt of stepReceipts) {
+      if (agentState.completedWorkfrontStages.has(receipt.etapa)) continue;
+      if (!isReceiptValidForStage(state, agentState, receipt)) continue;
+      agentState.completedWorkfrontStages.add(receipt.etapa);
+      agentState.validatedWorkfrontReceipts.set(receipt.etapa, receipt.raw);
+      if (agentState.latestWorkfrontPlan?.stage === receipt.etapa) {
+        agentState.latestWorkfrontPlan = null;
+      }
+      changed = true;
+    }
+  };
+
+  for (let index = latestUserIndex + 1; index < events.length; index += 1) {
+    const endEv = events[index];
+    if (endEv?.type !== "step/end") continue;
+    const turn = Number(endEv.data?.turn);
+    const step = Number(endEv.data?.step);
+    if (!Number.isFinite(turn) || !Number.isFinite(step)) continue;
+    const stepKey = `${turn}:${step}`;
+    const taskStepKey = `${agentState.workflowTaskId ?? "task"}:${turn}:${step}`;
+    if (
+      excludeTurnStep === stepKey ||
+      agentState.processedCompletedSteps.has(taskStepKey)
+    ) {
+      continue;
+    }
+    agentState.processedCompletedSteps.add(taskStepKey);
+
+    const stepTextChunks = [];
+    let stepHadChildCreationCall = false;
+    for (
+      let scanIdx = latestUserIndex + 1;
+      scanIdx <= index;
+      scanIdx += 1
+    ) {
+      const ev = events[scanIdx];
+      if (
+        Number(ev?.data?.turn) !== turn ||
+        Number(ev?.data?.step) !== step
+      ) {
+        continue;
+      }
+      if (ev?.type === "assistant/message") {
+        const msg = ev.data?.message ?? ev.data;
+        const text = extractTextFromContent(msg);
+        if (text) stepTextChunks.push(text);
+        const contentBlocks = Array.isArray(msg?.content) ? msg.content : [];
+        for (const block of contentBlocks) {
+          if (
+            (block?.type === "tool-call" || block?.type === "tool_use") &&
+            isChildCreationToolCall(
+              block.name,
+              block.arguments ?? block.input
+            )
+          ) {
+            stepHadChildCreationCall = true;
+          }
+        }
+      } else if (
+        ev?.type === "tool/call" &&
+        isChildCreationToolCall(ev.data?.name, ev.data?.arguments)
+      ) {
+        stepHadChildCreationCall = true;
+      }
+    }
+
+    const stepText = stepTextChunks.join("\n");
+    if (!stepText.trim()) continue;
+    const stepReceipts = parseTopologyReceipts(stepText);
+    const stepPlans = parseWorkfrontPlans(stepText);
+
+    tryCloseStepReceipts(stepReceipts);
+
+    if (!stepHadChildCreationCall && stepPlans.length > 0) {
+      for (const plan of stepPlans) {
+        if (!plan.valid) break;
+        const previousPlan = agentState.workfrontPlans.get(plan.stage);
+        const knownStages = [...agentState.workfrontPlans.keys()];
+        const canCloseEarlierStageInThisResponse = (stage) => {
+          const stagePlan = agentState.workfrontPlans.get(stage);
+          if (!stagePlan?.valid) return false;
+          const matchingReceipt = stepReceipts.find(
+            (receipt) => receipt.etapa === stage
+          );
+          if (
+            !matchingReceipt ||
+            !isReceiptValidForStage(state, agentState, matchingReceipt)
+          ) {
+            return false;
+          }
+          return (
+            stagePlan.ids.every((id) => matchingReceipt.frentes.includes(id)) &&
+            matchingReceipt.frentes.every((id) => stagePlan.ids.includes(id))
+          );
+        };
+        const earlierOpenStage = knownStages
+          .filter(
+            (stage) =>
+              stage < plan.stage &&
+              !agentState.completedWorkfrontStages.has(stage) &&
+              !canCloseEarlierStageInThisResponse(stage)
+          )
+          .sort((left, right) => left - right)[0];
+        const highestKnownStage = Math.max(0, ...knownStages);
+        const missingNextStage =
+          agentState.depth === 0 &&
+          !previousPlan &&
+          plan.stage > highestKnownStage + 1
+            ? highestKnownStage + 1
+            : null;
+        if (earlierOpenStage !== undefined || missingNextStage !== null) {
+          continue;
+        }
+        if (
+          previousPlan &&
+          previousPlan.ids.some((id) => !plan.ids.includes(id))
+        ) {
+          break;
+        }
+        const mergedIds = previousPlan
+          ? [...new Set([...previousPlan.ids, ...plan.ids])]
+          : plan.ids;
+        const nextPlan = { ...plan, ids: mergedIds };
+        if (!isWorkfrontPlanWithinRecursiveLimit(agentState, nextPlan, state.config)) {
+          continue;
+        }
+        const planChanged =
+          !previousPlan ||
+          previousPlan.stage !== nextPlan.stage ||
+          previousPlan.ids.length !== nextPlan.ids.length ||
+          previousPlan.ids.some((id, idx) => id !== nextPlan.ids[idx]);
+        agentState.workfrontPlans.set(nextPlan.stage, nextPlan);
+        agentState.latestWorkfrontPlan = nextPlan;
+        if (planChanged) changed = true;
+        tryCloseStepReceipts(stepReceipts);
+      }
+    }
+
+    tryCloseStepReceipts(stepReceipts);
+  }
+
+  if (changed) {
+    appendSessionRecord(agent, "plugin:workflows/delegation-state", {
+      depth: agentState.depth,
+      mode: agentState.mode,
+      role: agentState.role,
+      parentId: agentState.parentId,
+      workflowTaskId: agentState.workflowTaskId,
+      delegationsDispatched: agentState.actualDispatchedTotal,
+      actualDispatchedInStage: agentState.actualDispatchedInStage,
+      maxObservedSubtreeDepth: agentState.maxObservedSubtreeDepth,
+      workfrontPath: agentState.workfrontPath,
+      workfrontPlanAuthority: WORKFRONT_PLAN_AUTHORITY_MARKER,
+      workfrontPlans: [...agentState.workfrontPlans.entries()],
+      workfrontAssignments: [...agentState.workfrontAssignments],
+      completedWorkfrontStages: [...agentState.completedWorkfrontStages],
+      validatedWorkfrontReceipts: [
+        ...agentState.validatedWorkfrontReceipts,
+      ].map(([stage, raw]) => ({ stage, raw })),
+      unadmittedFrontStarts: agentState.unadmittedFrontStarts,
+      delegations: state.delegations
+        .filter((entry) => entry.parentId === agentId)
+        .map((entry) => ({ ...entry })),
+    });
+  }
+
+  return changed;
 }
 
 function extractTurnAssistantText(turn) {
@@ -2781,6 +3423,8 @@ export function apply(ctx, config = {}) {
     maxActiveSubagents: config.maxActiveSubagents ?? ABSOLUTE_MAX_ACTIVE_SUBAGENTS,
     maxCorrectionsPerTurn: config.maxCorrectionsPerTurn ?? 2,
     ...config,
+    maxRecursiveSubfrontsPerStage:
+      resolveMaxRecursiveSubfrontsPerStage(config),
     workerProviders,
     providerCooldownMs: Number.isFinite(Number(config.providerCooldownMs))
       ? Number(config.providerCooldownMs)
@@ -2795,14 +3439,20 @@ export function apply(ctx, config = {}) {
     const agent = payload?.agent ?? payload;
     const source = payload?.source ?? "create";
     const agentId = agent?.id ?? payload?.agentId ?? "default";
+    const hadAgentState = state.agents.has(String(agentId));
     const agentState = ensureAgentState(state, agentId, agent);
+    if (!hadAgentState) {
+      agentState.sessionMessageCursor = getSessionMessages(agent).length;
+      agentState._ignoreInitialSessionMessages = source === "resume";
+    }
 
     if (agentState.depth === 0 && !agentState.workfrontPath) {
       agentState.workfrontPath = String(agentId);
     }
 
-    if (source === "resume" && Array.isArray(agent?.session?.events)) {
-      for (const ev of agent.session.events) {
+    const sessionEvents = getSessionEvents(agent);
+    if (source === "resume" && sessionEvents.length > 0) {
+      for (const ev of sessionEvents) {
         const evType = ev?.type ?? ev?.plugin ?? ev?.name;
         if (
           evType === "plugin:workflows/delegation-state" ||
@@ -2905,7 +3555,12 @@ export function apply(ctx, config = {}) {
               plan.ids.every(
                 (id) => typeof id === "string" && /^[a-z0-9_-]+$/.test(id)
               ) &&
-              new Set(plan.ids).size === plan.ids.length;
+              new Set(plan.ids).size === plan.ids.length &&
+              isWorkfrontPlanWithinRecursiveLimit(
+                agentState,
+                plan,
+                state.config
+              );
             const validSavedPlans = new Map(
               savedPlans
                 .filter(([stage, plan]) => isValidSavedPlan(Number(stage), plan))
@@ -2943,9 +3598,8 @@ export function apply(ctx, config = {}) {
               validatedReceipts.set(stage, receipt.raw);
             }
 
-            for (let stage = 1; stage <= 6; stage += 1) {
-              const plan = validSavedPlans.get(stage);
-              if (!plan) break;
+            const restoreSavedPlan = (stage, plan) => {
+              if (!plan) return false;
               agentState.workfrontPlans.set(stage, plan);
               const hasValidatedCompletion =
                 savedCompletedStages.has(stage) &&
@@ -2956,10 +3610,21 @@ export function apply(ctx, config = {}) {
                   stage,
                   validatedReceipts.get(stage)
                 );
-                continue;
+                return true;
               }
               agentState.latestWorkfrontPlan = plan;
-              break;
+              return false;
+            };
+            if (agentState.depth === 0) {
+              for (let stage = 1; stage <= 6; stage += 1) {
+                if (!restoreSavedPlan(stage, validSavedPlans.get(stage))) break;
+              }
+            } else {
+              for (const [stage, plan] of [...validSavedPlans.entries()].sort(
+                ([left], [right]) => left - right
+              )) {
+                if (!restoreSavedPlan(stage, plan)) break;
+              }
             }
           }
           if (Array.isArray(data?.workfrontAssignments)) {
@@ -2971,7 +3636,8 @@ export function apply(ctx, config = {}) {
           }
         }
       }
-      syncAgentMetadata(agentState, agent);
+      syncAgentMetadata(agentState, agent, null, state);
+      syncCompletedSessionSteps(state, agent, agentState);
     }
 
     // Must return undefined so Cordis `ctx.serial("agent/created")` never bails
@@ -2991,7 +3657,7 @@ export function apply(ctx, config = {}) {
     }
 
     const agentState = ensureAgentState(state, agentId, agent);
-    syncAgentMetadata(agentState, agent, extraContext);
+    syncAgentMetadata(agentState, agent, extraContext, state);
 
     const step = payload?.step ?? 0;
     const turn = payload?.turn ?? null;
@@ -3011,7 +3677,14 @@ export function apply(ctx, config = {}) {
     // clearing would reopen unbounded retries on the single route.
     const isFreshStep =
       agentState._lastStep !== step || agentState._lastTurn !== turn;
+    if (agentState._ignoreInitialSessionMessages) {
+      agentState.sessionMessageCursor = getSessionMessages(agent).length;
+      agentState._ignoreInitialSessionMessages = false;
+    }
     if (isFreshStep) {
+      syncCompletedSessionSteps(state, agent, agentState, {
+        allowSessionMessageFallback: true,
+      });
       agentState.responseToolCalls = [];
     }
     agentState._lastStep = step;
@@ -3162,7 +3835,8 @@ export function apply(ctx, config = {}) {
     syncAgentMetadata(
       agentState,
       agent ?? exec,
-      exec?.messages ?? exec?.prompt ?? null
+      exec?.messages ?? exec?.prompt ?? null,
+      state
     );
 
     const maxDepth = resolveMaxDepth(ctx, state.config);
@@ -3351,6 +4025,7 @@ export function apply(ctx, config = {}) {
       activeMode !== "PLANNING" &&
       (toolName !== "workflow" || workflowAgentCalls > 0)
     ) {
+      syncCompletedSessionSteps(state, agent, agentState);
       const plan = latestCompletedWorkfrontPlan(agentState);
       const assignments =
         toolName === "workflow"
@@ -3466,6 +4141,12 @@ export function apply(ctx, config = {}) {
           "Delegation blocked: no completed separate assistant response contains a valid workfront plan `workfronts etapa=<1-6> ids=<a,b>`. A plan in the same response as child-creation calls cannot authorize those calls; emit the plan-only response first, let it complete, then create children in a later response."
         );
       }
+      if (!isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)) {
+        return denyWorkfrontAdmission(
+          "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED",
+          `Delegation blocked: etapa=${plan.stage} has ${plan.ids.length} planned fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`
+        );
+      }
       if (frontIds.length === 0) {
         return denyWorkfrontAdmission(
           "WORKFRONT_ASSIGNMENT_REQUIRED",
@@ -3504,9 +4185,21 @@ export function apply(ctx, config = {}) {
           `Delegation blocked: workfront plan for etapa=${plan.stage} cannot drop previously declared IDs.`
         );
       }
-      if (previousPlan) {
-        plan.ids = [...new Set([...previousPlan.ids, ...plan.ids])];
+      const mergedPlanIds = previousPlan
+        ? [...new Set([...previousPlan.ids, ...plan.ids])]
+        : plan.ids;
+      if (
+        !isWorkfrontPlanWithinRecursiveLimit(agentState, {
+          ...plan,
+          ids: mergedPlanIds,
+        }, state.config)
+      ) {
+        return denyWorkfrontAdmission(
+          "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED",
+          `Delegation blocked: etapa=${plan.stage} has ${mergedPlanIds.length} planned fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`
+        );
       }
+      plan.ids = mergedPlanIds;
       agentState.workfrontPlans.set(plan.stage, plan);
       agentState.latestWorkfrontPlan = plan;
 
@@ -3658,9 +4351,13 @@ export function apply(ctx, config = {}) {
     } else if (toolName === "read" && !ruleFile) {
       agentState.turnProductReads += 1;
     } else if (toolName === "write" || toolName === "edit") {
+      syncCompletedSessionSteps(state, agent, agentState);
       const workfrontPlan = latestWorkfrontPlan(agent, exec, agentState);
+      const receiptSourceText =
+        extractTurnAssistantText(exec) ||
+        extractCurrentStepAssistantText(agent, agentState);
       const currentStageReceipt = workfrontPlan
-        ? parseTopologyReceipts(extractTurnAssistantText(exec)).findLast(
+        ? parseTopologyReceipts(receiptSourceText).findLast(
             (receipt) => receipt.etapa === workfrontPlan.stage
           )
         : null;
@@ -3777,27 +4474,61 @@ export function apply(ctx, config = {}) {
       depth
     );
 
+    const childSessionMessages = getSessionMessages(childObj);
+    const firstChildUserMessage = childSessionMessages.find(
+      (msg) =>
+        (msg?.role ?? msg?.author) === "user" &&
+        !isChildRelayOrSystemMessage(msg)
+    );
     const childPrompt =
-      extractTextFromContent(childObj?.session?.messages?.[0]?.content) ||
+      extractTextFromContent(
+        firstChildUserMessage?.content ??
+          firstChildUserMessage ??
+          childSessionMessages?.[0]?.content ??
+          childSessionMessages?.[0]
+      ) ||
       String(childObj?.prompt ?? event?.prompt ?? event?.args?.prompt ?? "");
+    const explicitEventFrontId =
+      typeof event?.frontId === "string" && event.frontId.trim()
+        ? event.frontId.trim()
+        : null;
     const childFrontId =
       parseAssignedFrontId(childPrompt, parentState.mode, depth) ??
-      (typeof event?.frontId === "string" ? event.frontId : null);
-    const pendingFrontReservations = state.delegations.filter(
-      (entry) =>
-        entry.status === "reserved" &&
-        entry.parentId === parentId &&
-        childFrontId &&
-        entry.frontId === childFrontId
-    );
-    const frontReservation =
-      pendingFrontReservations.length === 1
+      explicitEventFrontId;
+    const existingDelegation = childId
+      ? state.delegations.findLast(
+          (entry) =>
+            entry.parentId === parentId &&
+            entry.childId === childId &&
+            entry.admission === "workfront" &&
+            entry.status !== "aborted"
+        ) ?? null
+      : null;
+    const pendingFrontReservations = existingDelegation
+      ? []
+      : state.delegations.filter(
+          (entry) =>
+            entry.status === "reserved" &&
+            entry.parentId === parentId &&
+            (childFrontId
+              ? entry.frontId === childFrontId
+              : !childPrompt.trim())
+        );
+    const frontReservation = existingDelegation
+      ? null
+      : childFrontId
+      ? pendingFrontReservations.length === 1
         ? pendingFrontReservations[0]
-        : null;
+        : null
+      : pendingFrontReservations[0] ?? null;
+    const isContinuationStart = Boolean(existingDelegation);
     const requiresWorkfrontAdmission =
       parentState.isWorkflows && parentState.mode !== "PLANNING";
     const role = requiresWorkfrontAdmission
-      ? frontReservation?.role ?? "executor"
+      ? frontReservation?.role ??
+        existingDelegation?.role ??
+        childState.role ??
+        "executor"
       : childState.role ?? "executor";
     childState.role =
       WORKFLOWS_AGENT_ROLES.includes(role) && role !== "principal"
@@ -3810,6 +4541,7 @@ export function apply(ctx, config = {}) {
 
     const rootId =
       frontReservation?.rootId ??
+      existingDelegation?.rootId ??
       resolveRootAgentIdForLineage(ctx, state, parentObj, parentState) ??
       parentId;
     const maxActive = resolveMaxActiveSubagents(ctx, state.config);
@@ -3837,9 +4569,11 @@ export function apply(ctx, config = {}) {
       state.activeSubagentCount
     );
 
-    parentState.actualDispatchedTotal += 1;
-    parentState.actualDispatchedInStage += 1;
-    parentState.turnDelegations += 1;
+    if (!isContinuationStart) {
+      parentState.actualDispatchedTotal += 1;
+      parentState.actualDispatchedInStage += 1;
+      parentState.turnDelegations += 1;
+    }
     parentState.maxObservedSubtreeDepth = Math.max(
       parentState.maxObservedSubtreeDepth,
       depth
@@ -3913,7 +4647,7 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    let record = frontReservation;
+    let record = frontReservation ?? existingDelegation;
     if (!record) {
       if (requiresWorkfrontAdmission) {
         parentState.unadmittedFrontStarts += 1;
@@ -3951,6 +4685,22 @@ export function apply(ctx, config = {}) {
           // Best effort: the turn-stopping gate also rejects bypassed starts.
         }
       }
+    } else if (isContinuationStart) {
+      record.runId = runId;
+      record.depth = depth;
+      record.provider = recordProvider;
+      record.model = recordModel;
+      record.endedAt = null;
+      record.stopReason = null;
+      record.status = "running";
+      if (!childState.mode && parentState.mode) {
+        childState.mode = parentState.mode;
+      }
+      if (parentState.isWorkflows) {
+        childState.isWorkflows = true;
+      }
+      childState.workfrontPath = record.frontPath;
+      childState.workflowTaskId = record.taskId;
     } else {
       record.runId = runId;
       record.childId = childId;
@@ -3961,10 +4711,17 @@ export function apply(ctx, config = {}) {
       record.taskId = parentState.workflowTaskId;
       record.admission = "workfront";
       record.status = "running";
+      if (!childState.mode && parentState.mode) {
+        childState.mode = parentState.mode;
+      }
+      if (parentState.isWorkflows) {
+        childState.isWorkflows = true;
+      }
       if (childState.workflowTaskId !== record.taskId) {
         childState.workfrontPlans.clear();
         childState.completedWorkfrontStages.clear();
         childState.validatedWorkfrontReceipts.clear();
+        childState.processedCompletedSteps.clear();
         childState.workfrontAssignments.clear();
         childState.latestWorkfrontPlan = null;
         childState.unadmittedFrontStarts = 0;
@@ -3974,10 +4731,18 @@ export function apply(ctx, config = {}) {
       parentState.workfrontAssignments.add(record.frontPath);
     }
 
+    if (record.admission === "workfront") {
+      applyAssignedChildRole(
+        childState,
+        record,
+        record.role ?? childState.role
+      );
+    }
+
     if (
       overDepth ||
       overMissionLimit ||
-      (requiresWorkfrontAdmission && !frontReservation)
+      (requiresWorkfrontAdmission && !frontReservation && !isContinuationStart)
     ) {
       try {
         childObj?.interrupt?.();
@@ -4114,7 +4879,7 @@ export function apply(ctx, config = {}) {
     const agentId = agent?.id ?? payload?.agentId ?? "default";
 
     const agentState = ensureAgentState(state, agentId, agent);
-    syncAgentMetadata(agentState, agent);
+    syncAgentMetadata(agentState, agent, null, state);
 
     // CRITICAL RULE 1: Never block or steer when children are still running
     if (await hasRunningChildren(ctx, state, agentId)) {
@@ -4129,12 +4894,83 @@ export function apply(ctx, config = {}) {
       )
     );
 
-    const turnText = extractTurnAssistantText(turn);
+    let turnText = extractTurnAssistantText(turn);
+    let sessionStepHadChildCreationCall = false;
+    if (!turnText && typeof payload?.turn === "number") {
+      const events = getSessionEvents(agent);
+      const latestUserIndex = findLatestTaskUserEventIndex(events, agentState);
+      const turnNumber = Number(payload.turn);
+      let stoppingStep = null;
+      for (let index = latestUserIndex + 1; index < events.length; index += 1) {
+        const ev = events[index];
+        if (Number(ev?.data?.turn) !== turnNumber) continue;
+        if (ev?.type === "step/end" || ev?.type === "assistant/message") {
+          const stepNum = Number(ev.data?.step);
+          if (Number.isFinite(stepNum)) {
+            stoppingStep = stepNum;
+          }
+        }
+      }
+      const stoppingStepKey =
+        stoppingStep !== null ? `${turnNumber}:${stoppingStep}` : null;
+      const stoppingTaskStepKey =
+        stoppingStep !== null
+          ? `${agentState.workflowTaskId ?? "task"}:${turnNumber}:${stoppingStep}`
+          : null;
+      syncCompletedSessionSteps(state, agent, agentState, {
+        excludeTurnStep: stoppingStepKey,
+        allowSessionMessageFallback: true,
+      });
+      if (stoppingTaskStepKey) {
+        agentState.processedCompletedSteps.add(stoppingTaskStepKey);
+      }
+      const stepChunks = [];
+      for (let index = latestUserIndex + 1; index < events.length; index += 1) {
+        const ev = events[index];
+        if (Number(ev?.data?.turn) !== turnNumber) continue;
+        if (
+          stoppingStep !== null &&
+          Number(ev?.data?.step) !== stoppingStep
+        ) {
+          continue;
+        }
+        if (ev?.type === "assistant/message") {
+          const msg = ev.data?.message ?? ev.data;
+          const text = extractTextFromContent(msg);
+          if (text) stepChunks.push(text);
+          const contentBlocks = Array.isArray(msg?.content) ? msg.content : [];
+          for (const block of contentBlocks) {
+            if (
+              (block?.type === "tool-call" || block?.type === "tool_use") &&
+              isChildCreationToolCall(
+                block.name,
+                block.arguments ?? block.input
+              )
+            ) {
+              sessionStepHadChildCreationCall = true;
+            }
+          }
+        } else if (
+          ev?.type === "tool/call" &&
+          isChildCreationToolCall(ev.data?.name, ev.data?.arguments)
+        ) {
+          sessionStepHadChildCreationCall = true;
+        }
+      }
+      turnText = stepChunks.join("\n");
+    } else {
+      syncCompletedSessionSteps(state, agent, agentState, {
+        allowSessionMessageFallback: true,
+      });
+    }
+
     const receipts = parseTopologyReceipts(turnText);
     const currentTurnPlans = parseWorkfrontPlans(turnText);
-    const responseHadChildCreationCall = agentState.responseToolCalls.some(
-      (call) => call.createsChildAgents === true
-    );
+    const responseHadChildCreationCall =
+      sessionStepHadChildCreationCall ||
+      agentState.responseToolCalls.some(
+        (call) => call.createsChildAgents === true
+      );
     let violationCode = null;
     let violationReason = null;
     let stageTransitionViolation = null;
@@ -4145,6 +4981,11 @@ export function apply(ctx, config = {}) {
       if (!plan.valid) {
         violationCode = "INVALID_WORKFRONT_PLAN";
         violationReason = `Workfront plan for etapa=${plan.stage} must contain unique lowercase IDs.`;
+        break;
+      }
+      if (!isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)) {
+        violationCode = "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED";
+        violationReason = `The etapa=${plan.stage} plan has ${plan.ids.length} fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`;
         break;
       }
       const previousPlan = agentState.workfrontPlans.get(plan.stage);
@@ -4159,16 +5000,34 @@ export function apply(ctx, config = {}) {
         continue;
       }
       const knownStages = [...agentState.workfrontPlans.keys()];
+      const canCloseEarlierStageInThisResponse = (stage) => {
+        const stagePlan = agentState.workfrontPlans.get(stage);
+        if (!stagePlan?.valid) return false;
+        const matchingReceipt = receipts.find((r) => r.etapa === stage);
+        if (
+          !matchingReceipt ||
+          !isReceiptValidForStage(state, agentState, matchingReceipt)
+        ) {
+          return false;
+        }
+        return (
+          stagePlan.ids.every((id) => matchingReceipt.frentes.includes(id)) &&
+          matchingReceipt.frentes.every((id) => stagePlan.ids.includes(id))
+        );
+      };
       const earlierOpenStage = knownStages
         .filter(
           (stage) =>
             stage < plan.stage &&
-            !agentState.completedWorkfrontStages.has(stage)
+            !agentState.completedWorkfrontStages.has(stage) &&
+            !canCloseEarlierStageInThisResponse(stage)
         )
         .sort((left, right) => left - right)[0];
       const highestKnownStage = Math.max(0, ...knownStages);
       const missingNextStage =
-        !previousPlan && plan.stage > highestKnownStage + 1
+        agentState.depth === 0 &&
+        !previousPlan &&
+        plan.stage > highestKnownStage + 1
           ? highestKnownStage + 1
           : null;
       if (earlierOpenStage !== undefined || missingNextStage !== null) {
@@ -4191,6 +5050,11 @@ export function apply(ctx, config = {}) {
       }
       if (previousPlan) {
         plan.ids = [...new Set([...previousPlan.ids, ...plan.ids])];
+      }
+      if (!isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)) {
+        violationCode = "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED";
+        violationReason = `The etapa=${plan.stage} plan has ${plan.ids.length} fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`;
+        break;
       }
       const planChanged =
         !previousPlan ||
@@ -4307,6 +5171,14 @@ export function apply(ctx, config = {}) {
       const closedStages = [];
       for (const receipt of receipts) {
         const plan = agentState.workfrontPlans.get(receipt.etapa);
+        if (
+          plan?.valid &&
+          !isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)
+        ) {
+          violationCode = "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED";
+          violationReason = `The etapa=${receipt.etapa} plan has ${plan.ids.length} fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`;
+          break;
+        }
         if (!plan?.valid) {
           if (
             agentState.role === "principal" ||
@@ -4402,22 +5274,7 @@ export function apply(ctx, config = {}) {
         closedStages.push(receipt.etapa);
       }
 
-      if (!violationCode && !stageTransitionViolation) {
-        for (const [stage, plan] of agentState.workfrontPlans) {
-          if (
-            agentState.completedWorkfrontStages.has(stage) ||
-            closedStages.includes(stage)
-          ) {
-            continue;
-          }
-          if (state.allWorkersExhausted) continue;
-          violationCode = "WORKFRONT_RECEIPT_REQUIRED";
-          violationReason = `Etapa=${stage} workfront plan (${plan.ids.join(", ")}) has no matching topology receipt; a delegated plan cannot be left unaccounted.`;
-          break;
-        }
-      }
-
-      if (!violationCode) {
+      if (!violationCode && closedStages.length > 0) {
         for (const stage of closedStages) {
           agentState.completedWorkfrontStages.add(stage);
           const receipt = receipts.find((item) => item.etapa === stage);
@@ -4433,32 +5290,45 @@ export function apply(ctx, config = {}) {
         ) {
           agentState.latestWorkfrontPlan = null;
         }
-        if (closedStages.length > 0) {
-          appendSessionRecord(
-            agent,
-            "plugin:workflows/delegation-state",
-            {
-              depth: agentState.depth,
-              mode: agentState.mode,
-              role: agentState.role,
-              parentId: agentState.parentId,
-              workflowTaskId: agentState.workflowTaskId,
-              workfrontPath: agentState.workfrontPath,
-              workfrontPlanAuthority: WORKFRONT_PLAN_AUTHORITY_MARKER,
-              workfrontPlans: [...agentState.workfrontPlans.entries()],
-              workfrontAssignments: [...agentState.workfrontAssignments],
-              completedWorkfrontStages: [
-                ...agentState.completedWorkfrontStages,
-              ],
-              validatedWorkfrontReceipts: [
-                ...agentState.validatedWorkfrontReceipts,
-              ].map(([stage, raw]) => ({ stage, raw })),
-              unadmittedFrontStarts: agentState.unadmittedFrontStarts,
-              delegations: state.delegations
-                .filter((entry) => entry.parentId === agentId)
-                .map((entry) => ({ ...entry })),
-            }
-          );
+        appendSessionRecord(
+          agent,
+          "plugin:workflows/delegation-state",
+          {
+            depth: agentState.depth,
+            mode: agentState.mode,
+            role: agentState.role,
+            parentId: agentState.parentId,
+            workflowTaskId: agentState.workflowTaskId,
+            workfrontPath: agentState.workfrontPath,
+            workfrontPlanAuthority: WORKFRONT_PLAN_AUTHORITY_MARKER,
+            workfrontPlans: [...agentState.workfrontPlans.entries()],
+            workfrontAssignments: [...agentState.workfrontAssignments],
+            completedWorkfrontStages: [
+              ...agentState.completedWorkfrontStages,
+            ],
+            validatedWorkfrontReceipts: [
+              ...agentState.validatedWorkfrontReceipts,
+            ].map(([stage, raw]) => ({ stage, raw })),
+            unadmittedFrontStarts: agentState.unadmittedFrontStarts,
+            delegations: state.delegations
+              .filter((entry) => entry.parentId === agentId)
+              .map((entry) => ({ ...entry })),
+          }
+        );
+      }
+
+      if (!violationCode && !stageTransitionViolation) {
+        for (const [stage, plan] of agentState.workfrontPlans) {
+          if (
+            agentState.completedWorkfrontStages.has(stage) ||
+            closedStages.includes(stage)
+          ) {
+            continue;
+          }
+          if (state.allWorkersExhausted) continue;
+          violationCode = "WORKFRONT_RECEIPT_REQUIRED";
+          violationReason = `Etapa=${stage} workfront plan (${plan.ids.join(", ")}) has no matching topology receipt; a delegated plan cannot be left unaccounted.`;
+          break;
         }
       }
     }
@@ -4479,15 +5349,16 @@ export function apply(ctx, config = {}) {
     const hasPairedAssessment = registeredWorkfrontPlans.some(
       (plan) =>
         plan.valid &&
-        receipts.some(
-          (receipt) =>
-            receipt.etapa === plan.stage &&
-            receipt.validStage &&
-            receipt.validDepth &&
-            receipt.validFrentes &&
-            receipt.validClosedFrontEntries &&
-            receipt.validReasons
-        )
+        (agentState.completedWorkfrontStages.has(plan.stage) ||
+          receipts.some(
+            (receipt) =>
+              receipt.etapa === plan.stage &&
+              receipt.validStage &&
+              receipt.validDepth &&
+              receipt.validFrentes &&
+              receipt.validClosedFrontEntries &&
+              receipt.validReasons
+          ))
     );
 
     if (!violationCode && needsTopologyAssessment && !hasPairedAssessment) {
@@ -4503,23 +5374,29 @@ export function apply(ctx, config = {}) {
           : agentState.role === "coordinator"
           ? "A coordinator must assess its assigned mission with a matching workfront plan and topology receipt before ending the turn. Dispatch each materially independent front whose parallel value exceeds coordination cost; keep a single bounded front local."
           : "The principal must assess the mission with a matching workfront plan and topology receipt before ending the turn. Assign bounded fronts directly to executors and broad missions to coordinators; a single local front requires no agent and closes with motivo=unica.";
-      if (
-        currentTurnPlanRegistered &&
-        hasValidPlan &&
-        currentTurnPlans.some((plan) => plan.valid) &&
-        parseTopologyReceipts(turnText).length === 0
-      ) {
-        violationReason +=
-          " The plan from this completed assistant response is now registered. Continue in a later assistant response by dispatching worthwhile listed fronts, then emit a truthful matching topology receipt.";
-      }
+    }
+
+    const isPlanRegistrationContinuation =
+      violationCode === "WORKFRONT_RECEIPT_REQUIRED" &&
+      currentTurnPlanRegistered &&
+      currentTurnPlans.some((plan) => plan.valid) &&
+      receipts.length === 0;
+    if (isPlanRegistrationContinuation) {
+      violationReason +=
+        " The plan from this completed assistant response is now registered. Continue in a later assistant response by dispatching worthwhile listed fronts, then emit a truthful matching topology receipt.";
     }
 
     if (!violationCode) {
       return;
     }
 
-    if (agentState.correctionCount < maxCorrections) {
-      agentState.correctionCount += 1;
+    if (
+      isPlanRegistrationContinuation ||
+      agentState.correctionCount < maxCorrections
+    ) {
+      if (!isPlanRegistrationContinuation) {
+        agentState.correctionCount += 1;
+      }
       agentState._steeredPending = true;
 
       const steerMessage = `[DSH Delegation Enforcement] Violation (${violationCode}): ${violationReason} Retry ${agentState.correctionCount}/${maxCorrections}: Comply with Workflows delegation policy by dispatching eligible subagents or correcting your topologia receipt.`;
@@ -4597,7 +5474,7 @@ export function apply(ctx, config = {}) {
     const agent = payload?.agent ?? null;
     const agentId = agent?.id ?? payload?.agentId ?? "default";
     const agentState = ensureAgentState(state, agentId, agent);
-    syncAgentMetadata(agentState, agent);
+    syncAgentMetadata(agentState, agent, null, state);
 
     if (effectiveAgentDepth(agent, agentState) === 0) {
       const provider = resolved?.provider ?? agent?.options?.provider;
@@ -4684,7 +5561,7 @@ export function apply(ctx, config = {}) {
     const agent = payload?.agent ?? null;
     const agentId = agent?.id ?? payload?.agentId ?? "default";
     const agentState = ensureAgentState(state, agentId, agent);
-    syncAgentMetadata(agentState, agent);
+    syncAgentMetadata(agentState, agent, null, state);
 
     const isWorker = shouldUseWorkerPool(
       effectiveAgentDepth(agent, agentState)

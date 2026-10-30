@@ -410,6 +410,112 @@ test("4. Fabricated despachados detection: catches receipt claiming despachados 
   assert.equal(state.steers.at(-1).code, "FABRICATED_RECEIPT_DESPACHADOS");
 });
 
+test("4a. An invalid earlier-stage receipt cannot authorize a later-stage plan in the same response", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+  const agent = {
+    id: "fabricated-stage-transition-root",
+    depth: 0,
+    session: {
+      header: { id: "fabricated-stage-transition-root", delegationDepth: 0 },
+      messages: [
+        { role: "user", content: "$workflows mode=DELIVER\nComplete the staged work." },
+      ],
+    },
+    steer() {},
+  };
+
+  await ctx.emit("agent/created", { agent });
+  await ctx.emit("agent/pre-step", { agent, step: 0, turn: 1 });
+  declareWorkfronts(agent, 1, ["a"]);
+  assert.equal(state.delegations.filter((entry) => entry.parentId === agent.id).length, 0);
+
+  await ctx.emit("agent/turn-stopping", {
+    agent,
+    turn: {
+      text: "topologia etapa=1 frentes=a paralelas=1 despachados=1 profundidade=1 nao_divididas=nenhuma\nworkfronts etapa=2 ids=b",
+    },
+  });
+
+  const agentState = state.agents.get(agent.id);
+  assert.equal(state.steers.at(-1).code, "FABRICATED_RECEIPT_DESPACHADOS");
+  assert.equal(agentState.completedWorkfrontStages.has(1), false);
+  assert.equal(agentState.workfrontPlans.has(2), false);
+  assert.equal(agentState.latestWorkfrontPlan.stage, 1);
+
+  // A stale stored later plan must still be non-authorizing while stage one is open.
+  const staleLaterPlan = { raw: "workfronts etapa=2 ids=b", stage: 2, ids: ["b"], valid: true };
+  agentState.workfrontPlans.set(2, staleLaterPlan);
+  agentState.latestWorkfrontPlan = staleLaterPlan;
+  await ctx.emit("agent/pre-step", { agent, step: 0, turn: 2 });
+  let nextCalls = 0;
+  const denied = await ctx.emit(
+    "tools/pre-execute",
+    {
+      agent,
+      name: "subagent",
+      arguments: { prompt: delegatedBrief("DELIVER", 1, "b", "executor") },
+    },
+    async () => {
+      nextCalls += 1;
+      return { kind: "allow" };
+    }
+  );
+  assert.equal(denied.kind, "deny");
+  assert.equal(denied.info.code, "WORKFRONT_PLAN_REQUIRED");
+  assert.equal(nextCalls, 0);
+});
+
+test("4b. Recursive workfront plans and admissions hard-cap four subfronts despite config overrides", async () => {
+  const ctx = createMockCtx();
+  apply(ctx, { maxRecursiveSubfrontsPerStage: 10 });
+  const state = getEnforcementState(ctx);
+  const coordinator = createWorkerAgent(
+    "recursive-subfront-limit-coordinator",
+    1,
+    {},
+    "coordinator"
+  );
+  await admitWorkerThroughNativeStart(ctx, coordinator);
+  const coordinatorState = state.agents.get(coordinator.id);
+  const oversizedIds = ["front_a", "front_b", "front_c", "front_d", "front_e"];
+
+  await ctx.emit("agent/turn-stopping", {
+    agent: coordinator,
+    turn: { text: `workfronts etapa=1 ids=${oversizedIds.join(",")}` },
+  });
+  assert.equal(coordinatorState.workfrontPlans.has(1), false);
+  assert.equal(state.steers.at(-1).code, "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED");
+
+  const oversizedPlan = {
+    raw: `workfronts etapa=1 ids=${oversizedIds.join(",")}`,
+    stage: 1,
+    ids: oversizedIds,
+    valid: true,
+  };
+  coordinatorState.workfrontPlans.set(1, oversizedPlan);
+  coordinatorState.latestWorkfrontPlan = oversizedPlan;
+  let nextCalls = 0;
+  const denied = await ctx.emit(
+    "tools/pre-execute",
+    {
+      agent: coordinator,
+      name: "subagent",
+      arguments: {
+        prompt: delegatedBrief("DELIVER", 2, "front_a", "executor"),
+      },
+    },
+    async () => {
+      nextCalls += 1;
+      return { kind: "allow" };
+    }
+  );
+  assert.equal(denied.kind, "deny");
+  assert.equal(denied.info.code, "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED");
+  assert.equal(nextCalls, 0);
+});
+
 test("5. Premature completion steering via agent.steer() with structured correction payload and invalid nao_divididas detection", async () => {
   const ctx = createMockCtx();
   apply(ctx);
@@ -986,6 +1092,12 @@ test("11. Workflow parallelism enforcement: blocks sequential await agent() in w
   });
   assert.equal(denySeqWf?.kind, "deny");
   assert.equal(denySeqWf?.info?.code, "SEQUENTIAL_IN_PARALLEL_PLAN");
+  await ctx.emit("agent/turn-stopping", {
+    agent: deliverAgent,
+    turn: {
+      text: "topologia etapa=1 frentes=seq_front_a,seq_front_b paralelas=1 despachados=0 profundidade=1 nao_divididas=seq_front_a:dependente,seq_front_b:dependente",
+    },
+  });
 
   declareWorkfronts(deliverAgent, 2, ["parallel_front_a", "parallel_front_b"]);
   const allowParallelWf = await ctx.emit("tools/pre-execute", {
@@ -2005,6 +2117,12 @@ test("19. tools/pre-execute routing and total-exhaustion block: every depth>=1 c
   assert.equal(workerExec.arguments.provider, "openai-codex");
   assert.equal(workerExec.arguments.model, "gpt-6-luna");
   assert.equal(workerExec.arguments.reasoning_effort, "max");
+  await ctx.emit("agent/turn-stopping", {
+    agent: brain,
+    turn: {
+      text: "topologia etapa=1 frentes=worker_front paralelas=1 despachados=0 profundidade=0 nao_divididas=worker_front:dependente",
+    },
+  });
 
   // Frozen argument objects cannot be mutated, so the exec container is replaced
   const depth1Spawner = createWorkerAgent("spawner-1", 1, {}, "coordinator");
@@ -2019,6 +2137,12 @@ test("19. tools/pre-execute routing and total-exhaustion block: every depth>=1 c
   assert.equal(frozenArgs.provider, undefined);
   assert.equal(frozenExec.arguments.provider, "openai-codex");
   assert.equal(frozenExec.arguments.model, "gpt-6-luna");
+  await ctx.emit("agent/turn-stopping", {
+    agent: depth1Spawner,
+    turn: {
+      text: "topologia etapa=1 frentes=frozen_front paralelas=1 despachados=0 profundidade=1 nao_divididas=frozen_front:dependente",
+    },
+  });
 
   // depth=1 never inherits the recorded depth=0 route, forked or not
   state.rootBrainRoute = {
@@ -2046,6 +2170,12 @@ test("19. tools/pre-execute routing and total-exhaustion block: every depth>=1 c
   assert.equal(coordinatorExec.arguments.provider, "openai-codex");
   assert.equal(coordinatorExec.arguments.model, "gpt-6-luna");
   assert.equal(coordinatorExec.arguments.reasoning_effort, "max");
+  await ctx.emit("agent/turn-stopping", {
+    agent: brain,
+    turn: {
+      text: "topologia etapa=2 frentes=mission_front paralelas=1 despachados=0 profundidade=0 nao_divididas=mission_front:dependente",
+    },
+  });
 
   // A depth=1 direct executor spawned from the depth=0 Brain shares that route
   declareWorkfronts(brain, 3, ["executor_front"]);
@@ -2061,6 +2191,12 @@ test("19. tools/pre-execute routing and total-exhaustion block: every depth>=1 c
   assert.equal(executorExec.arguments.provider, "openai-codex");
   assert.equal(executorExec.arguments.model, "gpt-6-luna");
   assert.equal(executorExec.arguments.reasoning_effort, "max");
+  await ctx.emit("agent/turn-stopping", {
+    agent: brain,
+    turn: {
+      text: "topologia etapa=3 frentes=executor_front paralelas=1 despachados=0 profundidade=0 nao_divididas=executor_front:dependente",
+    },
+  });
 
   // Both delegation tools route a childDepth>=1 worker to the single OpenAI
   // Codex route, so parent and child share the provider prefix cache.
@@ -2167,6 +2303,12 @@ test("19. tools/pre-execute routing and total-exhaustion block: every depth>=1 c
     state.toolBlocks.at(-1).code,
     "ALL_WORKER_PROVIDERS_EXHAUSTED"
   );
+  await ctx.emit("agent/turn-stopping", {
+    agent: brain,
+    turn: {
+      text: "topologia etapa=4 frentes=after_exhaustion paralelas=1 despachados=0 profundidade=0 nao_divididas=after_exhaustion:dependente",
+    },
+  });
 
   declareWorkfronts(brain, 5, ["exhausted_workflow_a", "exhausted_workflow_b"]);
   const blockedWorkflow = await ctx.emit("tools/pre-execute", {
@@ -4407,6 +4549,14 @@ test("37. Runtime guidance carries an absolute, verified rulesRoot and value-bas
     assert.match(directive, /recurse only as justified up to depth=3/);
     assert.match(directive, /depth=3 is terminal/);
   }
+  const principalDirective = enforcement.buildRecursiveDivisionDirective(0, 3, "principal");
+  assert.match(principalDirective, /known write zones directly to depth=1 executors/i);
+  assert.match(principalDirective, /coordinator only for broad missions.*multiple independent subdomains/i);
+
+  const recursiveDirective = enforcement.buildRecursiveDivisionDirective(1, 3, "reviewer");
+  assert.match(recursiveDirective, /At depth>=1, split only across 2–4 real independent subdomains per stage/);
+  assert.match(recursiveDirective, /never by single file, function, test, or symptom/);
+  assert.match(recursiveDirective, /local stage or use the active mission stage \(etapa=1\.\.6\)/);
 });
 
 test("38. Adding rulesRoot keeps the system prompt byte-stable and the per-turn guidance deterministic", async () => {
@@ -5111,7 +5261,12 @@ test("49. Simultaneous reservations from sibling coordinators share the root's 2
   };
   await ctx.emit("agent/created", { agent: root });
   await ctx.emit("agent/pre-step", { agent: root, step: 0 });
-  declareWorkfronts(root, 1, ["reservation_branch_a", "reservation_branch_b"]);
+  const rootFronts = [
+    "reservation_branch_a",
+    "reservation_branch_b",
+    ...Array.from({ length: 11 }, (_, index) => `reservation_executor_${index + 1}`),
+  ];
+  declareWorkfronts(root, 1, rootFronts);
 
   const startAdmittedChild = async (parent, childId, depth, frontId, role, runId) => {
     const prompt = delegatedBrief("DELIVER", depth, frontId, role);
@@ -5148,7 +5303,6 @@ test("49. Simultaneous reservations from sibling coordinators share the root's 2
         messages: [{ role: "user", content: prompt }],
       },
     }, "coordinator");
-    declareWorkfronts(root, 1, ["reservation_branch_a", "reservation_branch_b"]);
     const decision = await ctx.emit(
       "tools/pre-execute",
       { agent: root, name: "subagent", arguments: { prompt } },
@@ -5169,12 +5323,45 @@ test("49. Simultaneous reservations from sibling coordinators share the root's 2
     assert.equal(decision.kind, "allow");
     branches.push(branch);
   }
-  assert.equal(state.activeSubagentCount, 2, "both sibling coordinators consume the same root pool");
+
+  const executors = [];
+  for (let index = 0; index < 11; index += 1) {
+    const frontId = `reservation_executor_${index + 1}`;
+    const childId = `reservation-executor-${index + 1}`;
+    const prompt = delegatedBrief("DELIVER", 1, frontId, "executor");
+    const child = createWorkerAgent(childId, 1, {
+      parentId: root.id,
+      session: {
+        header: { id: childId, delegationDepth: 1, parentSession: root.id },
+        messages: [{ role: "user", content: prompt }],
+      },
+    }, "executor");
+    const decision = await ctx.emit(
+      "tools/pre-execute",
+      { agent: root, name: "subagent", arguments: { prompt } },
+      async () => {
+        await ctx.emit("agent/created", { agent: child });
+        await ctx.emit("subagent/start", {
+          runId: `sibling-executor-${childId}`,
+          childId,
+          parentId: root.id,
+          parent: root,
+          child,
+          prompt,
+          depth: 1,
+        });
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(decision.kind, "allow");
+    executors.push(child);
+  }
+  assert.equal(state.activeSubagentCount, 13, "the root has two coordinators and eleven active executors at depth one");
 
   const branchA = branches[0];
   const branchB = branches[1];
-  const branchAFronts = Array.from({ length: 10 }, (_, index) => `reserved_a_${index + 1}`);
-  const branchBFronts = Array.from({ length: 9 }, (_, index) => `reserved_b_${index + 1}`);
+  const branchAFronts = Array.from({ length: 4 }, (_, index) => `reserved_a_${index + 1}`);
+  const branchBFronts = Array.from({ length: 4 }, (_, index) => `reserved_b_${index + 1}`);
   declareWorkfronts(branchA, 2, branchAFronts);
   declareWorkfronts(branchB, 2, branchBFronts);
 
@@ -5200,7 +5387,7 @@ test("49. Simultaneous reservations from sibling coordinators share the root's 2
   });
   const observeExamined = () => {
     examinedCalls += 1;
-    if (examinedCalls === 19) resolveExamined();
+    if (examinedCalls === 8) resolveExamined();
   };
 
   const attempts = [
@@ -5218,7 +5405,7 @@ test("49. Simultaneous reservations from sibling coordinators share the root's 2
         const runId = `run-${childId}`;
         await startAdmittedChild(parent, childId, 2, frontId, "executor", runId);
         childStartCount += 1;
-        if (childStartCount === 18) resolveChildrenStarted();
+        if (childStartCount === 7) resolveChildrenStarted();
         await holdChildren;
         await ctx.emit("subagent/end", {
           runId,
@@ -5239,18 +5426,18 @@ test("49. Simultaneous reservations from sibling coordinators share the root's 2
 
   try {
     await allExamined;
-    assert.equal(nextCalls, 18, "only eighteen leaf reservations fit beside the two active sibling coordinators");
+    assert.equal(nextCalls, 7, "only seven leaf reservations fit beside thirteen active depth-one children");
     assert.equal(deniedCalls, 1);
     assert.equal(
       state.delegations.filter((entry) => entry.status === "reserved").length,
-      18,
+      7,
       "pending reservations from both branches are counted together before any leaf starts"
     );
-    assert.equal(state.activeSubagentCount, 2, "pending leaf calls do not masquerade as started children");
+    assert.equal(state.activeSubagentCount, 13, "pending leaf calls do not masquerade as started children");
     assert.equal(
       state.toolBlocks.filter((block) => block.code === "ACTIVATION_LIMIT_REACHED").length,
       1,
-      "the nineteenth sibling reservation is denied by the shared mission limit"
+      "the eighth sibling reservation is denied by the shared mission limit"
     );
   } finally {
     releaseReservations();
@@ -5261,10 +5448,12 @@ test("49. Simultaneous reservations from sibling coordinators share the root's 2
   assert.equal(state.peakConcurrency, 20);
   releaseChildren();
   await Promise.all(attempts);
-  for (const branch of branches) {
+  for (const child of [...branches, ...executors]) {
     await ctx.emit("subagent/end", {
-      runId: `sibling-branch-${branch.id}`,
-      childId: branch.id,
+      runId: child.id.startsWith("reservation-coordinator-")
+        ? `sibling-branch-${child.id}`
+        : `sibling-executor-${child.id}`,
+      childId: child.id,
       parentId: root.id,
       status: "completed",
     });
@@ -5327,4 +5516,169 @@ test("50. A downstream failure before native start aborts its reservation and co
     "the unstarted reservation is retained as an aborted audit record"
   );
   assert.equal(state.agents.get(root.id).actualDispatchedTotal, 0);
+});
+
+test("51. Session-message-only completed steps register a depth-one etapa=3 plan and advance after a separate receipt", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+  const coordinator = createWorkerAgent(
+    "message-only-stage-three-coordinator",
+    1,
+    {},
+    "coordinator"
+  );
+  await ctx.emit("agent/created", { agent: coordinator });
+  await ctx.emit("agent/pre-step", {
+    agent: coordinator,
+    step: 0,
+    turn: 1,
+    deferContext() {},
+  });
+
+  coordinator.session.messages.push({
+    role: "assistant",
+    content: "workfronts etapa=3 ids=stage_three_front",
+  });
+  coordinator.session.messages.push({
+    role: "assistant",
+    content: "Read the assigned review context.",
+    tool_calls: [{ name: "read", arguments: { file_path: "src/review.ts" } }],
+  });
+  let readNextCalls = 0;
+  const readResult = await ctx.emit(
+    "tools/pre-execute",
+    {
+      agent: coordinator,
+      name: "read",
+      arguments: { file_path: "src/review.ts" },
+    },
+    async () => {
+      readNextCalls += 1;
+      return { kind: "allow" };
+    }
+  );
+  assert.equal(readResult.kind, "allow");
+  assert.equal(readNextCalls, 1);
+  await ctx.emit("agent/pre-step", {
+    agent: coordinator,
+    step: 1,
+    turn: 1,
+    deferContext() {},
+  });
+  const coordinatorState = state.agents.get(coordinator.id);
+  assert.deepEqual(
+    coordinatorState.workfrontPlans.get(3)?.ids,
+    ["stage_three_front"],
+    "a completed intermediate assistant message is observed without session step events"
+  );
+
+  coordinator.session.messages.push({
+    role: "assistant",
+    content:
+      "topologia etapa=3 frentes=stage_three_front paralelas=1 despachados=0 profundidade=1 nao_divididas=stage_three_front:unica",
+  });
+  await ctx.emit("agent/pre-step", {
+    agent: coordinator,
+    step: 2,
+    turn: 1,
+    deferContext() {},
+  });
+  assert.equal(coordinatorState.completedWorkfrontStages.has(3), true);
+  assert.equal(coordinatorState.workfrontPlans.has(4), false);
+
+  coordinator.session.messages.push({
+    role: "assistant",
+    content: "workfronts etapa=4 ids=stage_four_front",
+  });
+  await ctx.emit("agent/pre-step", {
+    agent: coordinator,
+    step: 3,
+    turn: 1,
+    deferContext() {},
+  });
+  assert.deepEqual(coordinatorState.workfrontPlans.get(4)?.ids, ["stage_four_front"]);
+  assert.equal(coordinatorState.latestWorkfrontPlan?.stage, 4);
+});
+
+test("52. A resumed depth-one agent restores its first saved workfront plan at etapa=3", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const resumed = createWorkerAgent("resume-stage-three-reviewer", 1, {
+    session: {
+      header: { id: "resume-stage-three-reviewer", delegationDepth: 1 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=1\nfront=review_mission\nrole=reviewer\nIndependent review",
+        },
+      ],
+      events: [
+        {
+          type: "plugin:workflows/delegation-state",
+          data: {
+            depth: 1,
+            mode: "DELIVER",
+            role: "reviewer",
+            workfrontPlanAuthority: "completed_response_without_child_creation_v1",
+            workfrontPlans: [
+              [3, { stage: 3, ids: ["resume_review_front"], valid: true }],
+            ],
+            completedWorkfrontStages: [],
+            validatedWorkfrontReceipts: [],
+          },
+        },
+      ],
+    },
+  }, "reviewer");
+  await ctx.emit("agent/created", { agent: resumed, source: "resume" });
+
+  const resumedState = getEnforcementState(ctx).agents.get(resumed.id);
+  assert.deepEqual([...resumedState.workfrontPlans.keys()], [3]);
+  assert.deepEqual(resumedState.latestWorkfrontPlan?.ids, ["resume_review_front"]);
+  assert.equal(resumedState.latestWorkfrontPlan?.stage, 3);
+});
+
+test("53. Reviewers can use codegraph exploration but cannot use shell or write tools", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const reviewer = createWorkerAgent("reviewer-codegraph-readonly", 1, {}, "reviewer");
+  await ctx.emit("agent/created", { agent: reviewer });
+  await ctx.emit("agent/pre-step", {
+    agent: reviewer,
+    step: 0,
+    turn: 1,
+    deferContext() {},
+  });
+
+  let codegraphNextCalls = 0;
+  const codegraph = await ctx.emit(
+    "tools/pre-execute",
+    {
+      agent: reviewer,
+      name: "mcp__codegraph__codegraph_explore",
+      arguments: { query: "read-only review" },
+    },
+    async () => {
+      codegraphNextCalls += 1;
+      return { kind: "allow" };
+    }
+  );
+  assert.equal(codegraph.kind, "allow");
+  assert.equal(codegraphNextCalls, 1);
+
+  for (const name of ["pwsh", "write"]) {
+    let nextCalls = 0;
+    const blocked = await ctx.emit(
+      "tools/pre-execute",
+      { agent: reviewer, name, arguments: { command: "blocked", content: "x" } },
+      async () => {
+        nextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(blocked.kind, "deny", `${name} remains blocked for reviewers`);
+    assert.equal(nextCalls, 0);
+  }
 });
