@@ -36,10 +36,23 @@ const REPO_ROOT = resolve(__dirname, "..");
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), ".dsh");
 
 function declareWorkfronts(agent, etapa, ids) {
+  const content = `workfronts etapa=${etapa} ids=${ids.join(",")}`;
   agent.session.messages.push({
     role: "assistant",
-    content: `workfronts etapa=${etapa} ids=${ids.join(",")}`,
+    content,
   });
+  const agentState = agent.testEnforcementState?.agents.get(agent.id);
+  if (agentState) {
+    const previous = agentState.workfrontPlans.get(etapa);
+    const plan = {
+      raw: content,
+      stage: etapa,
+      ids: [...new Set([...(previous?.ids ?? []), ...ids])],
+      valid: new Set(ids).size === ids.length,
+    };
+    agentState.workfrontPlans.set(etapa, plan);
+    agentState.latestWorkfrontPlan = plan;
+  }
 }
 
 function delegatedBrief(mode, depth, front, role = "Role: Executor") {
@@ -252,6 +265,8 @@ function createDshRuntimeHarness(options = {}) {
         this.state = "inactive";
       },
     };
+
+    agent.testEnforcementState = enforcementState;
 
     agentRecords.push(agent);
     await ctx.emit("agent/created", { agent, source });
@@ -1001,14 +1016,20 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.ok(reusedAssignment.frontPath, "the original front path remains available for context reuse");
   });
 
-  it("Scenario G (Missing workfront plan): denies child creation and steers once before repeated retries", async () => {
-    const harness = createDshRuntimeHarness();
+  it("Scenario G (Completed workfront plan): rejects same-response creation, then admits a later clean plan", async () => {
+    const harness = createDshRuntimeHarness({ maxCorrectionsPerTurn: 3 });
     const root = await harness.createSessionAgent({
       id: "missing-plan-steer-root",
       depth: 0,
       prompt: "$workflows mode=DELIVER\nDelegate the independent implementation fronts.",
     });
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
+    const sameResponsePlan = "workfronts etapa=1 ids=implementation_front";
+    root.session.messages.push({
+      role: "assistant",
+      content: sameResponsePlan,
+      tool_calls: [{ name: "subagent" }],
+    });
 
     let nextCalls = 0;
     const attempt = () => harness.ctx.emit(
@@ -1026,20 +1047,877 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       }
     );
 
+    let sameResponseNextCalls = 0;
+    const sameResponseAttempt = await harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        text: sameResponsePlan,
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "implementation_front", "Role: Executor"),
+        },
+      },
+      async () => {
+        sameResponseNextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(sameResponseAttempt.kind, "deny");
+    assert.equal(sameResponseAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
+    assert.match(sameResponseAttempt.reason, /separate assistant response/i);
+    assert.equal(sameResponseNextCalls, 0, "current-response text cannot authorize child creation");
+
     const attempts = await Promise.all(Array.from({ length: 5 }, attempt));
     assert.ok(attempts.every((result) => result.kind === "deny"));
     assert.ok(attempts.every((result) => result.info.code === "WORKFRONT_PLAN_REQUIRED"));
+    assert.match(attempts[0].reason, /separate assistant response/i);
     assert.equal(nextCalls, 0, "the missing plan must block native child creation");
     assert.equal(root.steeredMessages.length, 1, "the runtime should correct the order immediately");
     assert.match(root.steeredMessages[0].content[0].text, /workfronts etapa=<1-6> ids=<a,b>/);
+    assert.match(root.steeredMessages[0].content[0].text, /separate assistant response with no child-creation tool calls/i);
 
-    declareWorkfronts(root, 1, ["implementation_front"]);
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: sameResponsePlan },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).latestWorkfrontPlan,
+      null,
+      "a plan from a response with a child-creation attempt must not be registered"
+    );
+    assert.equal(
+      root.session.events.some(
+        (event) =>
+          event.type === "plugin:workflows/delegation-state" &&
+          event.data?.workfrontPlans?.some(
+            ([stage, plan]) =>
+              stage === 1 && plan?.ids?.includes("implementation_front")
+          )
+      ),
+      false,
+      "a same-response creation attempt must not persist the plan for later turns"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "WORKFRONT_PLAN_AND_CREATION_SAME_RESPONSE",
+      "the completed response is rejected as a source of plan authorization"
+    );
+
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      step: 5,
+      turn: 1,
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).turnToolCalls.some(
+        (call) => call.createsChildAgents
+      ),
+      true,
+      "the turn-wide audit still retains earlier blocked child attempts"
+    );
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).responseToolCalls.some(
+        (call) => call.createsChildAgents
+      ),
+      false,
+      "a new assistant response starts with its own empty child-call record"
+    );
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: sameResponsePlan },
+    });
+    assert.deepEqual(
+      harness.enforcementState.agents.get(root.id).latestWorkfrontPlan.ids,
+      ["implementation_front"],
+      "a later plan-only response is recorded for subsequent child creation"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "WORKFRONT_RECEIPT_REQUIRED",
+      "a clean plan-only response continues with a receipt/dispatch correction"
+    );
+    const persistedPlanEvent = root.session.events.findLast(
+      (event) =>
+        event.type === "plugin:workflows/delegation-state" &&
+        event.data?.workfrontPlans?.some(
+          ([stage, plan]) =>
+            stage === 1 && plan?.ids?.includes("implementation_front")
+        )
+    );
+    assert.ok(persistedPlanEvent, "the completed plan is persisted for safe session resume");
+    assert.equal(
+      persistedPlanEvent.data.workfrontPlanAuthority,
+      "completed_response_without_child_creation_v1",
+      "the persisted plan carries the runtime validation marker required for resume"
+    );
+
+    const resumedHarness = createDshRuntimeHarness();
+    const resumedRoot = await resumedHarness.createSessionAgent({
+      id: "missing-plan-steer-resumed-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nDelegate the independent implementation fronts.",
+      source: "resume",
+      persistedEvents: [persistedPlanEvent],
+    });
+    await resumedHarness.ctx.emit("agent/pre-step", { agent: resumedRoot, step: 0 });
+    let resumedNextCalls = 0;
+    const resumedDispatch = await resumedHarness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: resumedRoot,
+        name: "subagent",
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "implementation_front", "Role: Executor"),
+        },
+      },
+      async () => {
+        resumedNextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(resumedDispatch.kind, "allow", "a resumed runtime accepts only the persisted completed plan");
+    assert.equal(resumedNextCalls, 1);
+
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 3 });
     const { childAgent } = await harness.spawnSubagent(root, {
       childId: "missing-plan-steer-child",
       frontId: "implementation_front",
       prompt: delegatedBrief("DELIVER", 1, "implementation_front", "Role: Executor"),
     });
     assert.equal(childAgent.depth, 1, "a valid plan should permit the assigned child");
+  });
+
+  it("Scenario G (Response boundary and task identity): only a clean completed response survives earlier blocked calls and duplicated history", async () => {
+    const harness = createDshRuntimeHarness();
+    const root = await harness.createSessionAgent({
+      id: "response-boundary-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nDelegate independent implementation fronts.",
+    });
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      step: 0,
+      turn: 1,
+    });
+    const rootState = harness.enforcementState.agents.get(root.id);
+    const initialWorkflowTaskId = rootState.workflowTaskId;
+
+    const planText = "workfronts etapa=1 ids=implementation_front";
+    root.session.messages.push({
+      role: "assistant",
+      content: planText,
+      tool_calls: [
+        { type: "tool-call", name: "read", arguments: { file_path: "src/a.ts" } },
+        { type: "tool-call", name: "grep", arguments: { path: "src", pattern: "front" } },
+      ],
+    });
+    const read = await harness.executeTool(root, "read", {
+      file_path: "src/a.ts",
+    });
+    assert.deepEqual(read, { ok: true });
+    const grep = await harness.executeTool(root, "grep", {
+      path: "src",
+      pattern: "front",
+    });
+    assert.deepEqual(grep, { ok: true });
+
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      step: 1,
+      turn: 1,
+      messages: [...root.session.messages],
+    });
+    assert.equal(rootState.workflowTaskId, initialWorkflowTaskId, "duplicated context does not change task identity");
+    assert.equal(rootState.latestWorkfrontPlan, null, "a message with tool calls is not itself the completed plan-only response");
+
+    const denied = await harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "implementation_front", "Role: Executor"),
+        },
+      },
+      async () => ({ kind: "allow" })
+    );
+    assert.equal(denied.kind, "deny");
+    assert.equal(denied.info.code, "WORKFRONT_PLAN_REQUIRED");
+
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      step: 2,
+      turn: 1,
+      messages: root.session.messages,
+    });
+    root.session.messages.push({ role: "assistant", content: planText });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: planText },
+    });
+    assert.deepEqual(rootState.latestWorkfrontPlan.ids, ["implementation_front"]);
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "WORKFRONT_RECEIPT_REQUIRED",
+      "the separate completed plan is accepted despite earlier blocked calls"
+    );
+
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      step: 3,
+      turn: 1,
+      messages: root.session.messages,
+    });
+    assert.equal(rootState.workflowTaskId, initialWorkflowTaskId, "the task remains stable across another duplicated prompt");
+    const { childAgent } = await harness.spawnSubagent(root, {
+      childId: "response-boundary-child",
+      frontId: "implementation_front",
+      prompt: delegatedBrief("DELIVER", 1, "implementation_front", "Role: Executor"),
+    });
+    assert.equal(childAgent.depth, 1);
+    assert.equal(
+      harness.enforcementState.delegations.find(
+        (entry) => entry.childId === childAgent.id
+      ).admission,
+      "workfront",
+      "the child start uses only the clean plan registered at turn stopping"
+    );
+  });
+
+  it("Scenario G (Read-only response boundary): completed plans after read and grep calls authorize a later child", async () => {
+    const harness = createDshRuntimeHarness();
+    const root = await harness.createSessionAgent({
+      id: "read-response-plan-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nDelegate the independent audit front.",
+    });
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      step: 0,
+      turn: 1,
+    });
+
+    const planText = "workfronts etapa=1 ids=audit_front";
+    root.session.messages.push({
+      role: "assistant",
+      content: planText,
+      tool_calls: [
+        { type: "tool-call", name: "read", arguments: { file_path: "src/a.ts" } },
+        { type: "tool-call", name: "grep", arguments: { path: "src", pattern: "audit" } },
+      ],
+    });
+    await harness.executeTool(root, "read", { file_path: "src/a.ts" });
+    await harness.executeTool(root, "grep", { path: "src", pattern: "audit" });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: planText },
+    });
+    assert.deepEqual(
+      harness.enforcementState.agents.get(root.id).latestWorkfrontPlan.ids,
+      ["audit_front"],
+      "read and grep tool calls do not make a completed plan response unsafe"
+    );
+
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      step: 1,
+      turn: 1,
+    });
+    const { childAgent } = await harness.spawnSubagent(root, {
+      childId: "read-response-plan-child",
+      frontId: "audit_front",
+      prompt: delegatedBrief("DELIVER", 1, "audit_front", "Role: Executor"),
+    });
+    assert.equal(childAgent.depth, 1);
+  });
+
+  it("Scenario G (Historical workfront plan): does not replay an unverified plan from session text", async () => {
+    const harness = createDshRuntimeHarness({ maxCorrectionsPerTurn: 6 });
+    const root = await harness.createSessionAgent({
+      id: "historical-unverified-plan-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nDelegate the independent implementation front.",
+    });
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 1 });
+
+    const historicalPlan = "workfronts etapa=1 ids=historical_front";
+    root.session.messages.push({
+      role: "assistant",
+      content: historicalPlan,
+      tool_calls: [{ name: "subagent" }],
+    });
+    const firstAttempt = await harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        text: historicalPlan,
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "historical_front", "Role: Executor"),
+        },
+      },
+      async () => ({ kind: "allow" })
+    );
+    assert.equal(firstAttempt.kind, "deny");
+    assert.equal(firstAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
+
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: historicalPlan },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).latestWorkfrontPlan,
+      null,
+      "a plan in the same response as a child-creation call is not registered"
+    );
+
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 2 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: "I will continue with the current mission." },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).latestWorkfrontPlan,
+      null,
+      "a later plan-less response cannot replay assistant history into runtime state"
+    );
+    assert.equal(
+      root.session.events.some(
+        (event) =>
+          event.type === "plugin:workflows/delegation-state" &&
+          event.data?.workfrontPlans?.some(
+            ([stage, plan]) =>
+              stage === 1 && plan?.ids?.includes("historical_front")
+          )
+      ),
+      false,
+      "unverified historical plan text is never persisted as authorization"
+    );
+
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 3 });
+    let laterNextCalls = 0;
+    const laterAttempt = await harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "historical_front", "Role: Executor"),
+        },
+      },
+      async () => {
+        laterNextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(laterAttempt.kind, "deny");
+    assert.equal(laterAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
+    assert.equal(laterNextCalls, 0, "historical text cannot authorize a later child start");
+
+    const legacyHarness = createDshRuntimeHarness();
+    const legacyRoot = await legacyHarness.createSessionAgent({
+      id: "legacy-unverified-plan-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nResume the existing implementation front.",
+      source: "resume",
+      persistedEvents: [
+        {
+          type: "plugin:workflows/delegation-state",
+          data: {
+            depth: 0,
+            mode: "DELIVER",
+            role: "principal",
+            workfrontPlans: [
+              [1, { stage: 1, ids: ["historical_front"], valid: true }],
+            ],
+          },
+        },
+      ],
+    });
+    assert.equal(
+      legacyHarness.enforcementState.agents.get(legacyRoot.id).latestWorkfrontPlan,
+      null,
+      "pre-fix persisted plan records without a validation marker are ignored"
+    );
+    await legacyHarness.ctx.emit("agent/pre-step", {
+      agent: legacyRoot,
+      step: 0,
+      turn: 1,
+    });
+    let legacyNextCalls = 0;
+    const legacyAttempt = await legacyHarness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: legacyRoot,
+        name: "subagent",
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "historical_front", "Role: Executor"),
+        },
+      },
+      async () => {
+        legacyNextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(legacyAttempt.kind, "deny");
+    assert.equal(legacyAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
+    assert.equal(legacyNextCalls, 0, "legacy unmarked state cannot authorize a resumed child start");
+  });
+
+  it("Scenario G (Empty stopped turn): an empty completion cannot replay the last assistant plan from session history", async () => {
+    const harness = createDshRuntimeHarness({ maxCorrectionsPerTurn: 6 });
+    const root = await harness.createSessionAgent({
+      id: "empty-turn-history-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nResume the staged delivery.",
+      source: "resume",
+    });
+    root.session.messages.push({
+      role: "assistant",
+      content: "workfronts etapa=1 ids=stale_front",
+    });
+
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      step: 0,
+      turn: 1,
+    });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: {},
+    });
+
+    const state = harness.enforcementState.agents.get(root.id);
+    assert.equal(state.workfrontPlans.size, 0, "history alone never registers a plan");
+    assert.equal(state.latestWorkfrontPlan, null, "an empty stopped turn cannot revive an old plan");
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "WORKFRONT_PLAN_REQUIRED",
+      "the principal still owes a current completed plan and receipt"
+    );
+
+    await harness.ctx.emit("agent/pre-step", {
+      agent: root,
+      step: 0,
+      turn: 2,
+    });
+    let nextCalls = 0;
+    const attempt = await harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "stale_front", "Role: Executor"),
+        },
+      },
+      async () => {
+        nextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(attempt.kind, "deny");
+    assert.equal(attempt.info.code, "WORKFRONT_PLAN_REQUIRED");
+    assert.equal(nextCalls, 0, "a historical plan cannot authorize a resumed child");
+  });
+
+  it("Scenario G (Stage transition): a later-stage plan waits for the prior stage receipt", async () => {
+    const harness = createDshRuntimeHarness({ maxCorrectionsPerTurn: 20 });
+    const root = await harness.createSessionAgent({
+      id: "stage-transition-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nComplete the staged delivery.",
+    });
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 1 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: "workfronts etapa=1 ids=stage_one" },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).latestWorkfrontPlan.stage,
+      1
+    );
+    assert.equal(harness.enforcementState.steers.at(-1).code, "WORKFRONT_RECEIPT_REQUIRED");
+
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 2 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: "workfronts etapa=2 ids=stage_two" },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).workfrontPlans.has(2),
+      false,
+      "the next stage is not persisted before the prior stage is validated"
+    );
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).latestWorkfrontPlan.stage,
+      1,
+      "later-stage text cannot replace the still-open plan"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "WORKFRONT_STAGE_ORDER_REQUIRED"
+    );
+
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 3 });
+    let nextCalls = 0;
+    const prematureDispatch = await harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "stage_two", "Role: Executor"),
+        },
+      },
+      async () => {
+        nextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(prematureDispatch.kind, "deny");
+    assert.equal(prematureDispatch.info.code, "UNPLANNED_WORKFRONT");
+    assert.equal(nextCalls, 0, "an unclosed earlier stage cannot authorize later work");
+
+    const validStageOneReceipt =
+      "topologia etapa=1 frentes=stage_one paralelas=1 despachados=0 profundidade=0 nao_divididas=stage_one:unica";
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 4 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: validStageOneReceipt },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(1),
+      true,
+      "a valid receipt closes the prior stage"
+    );
+    assert.equal(
+      harness.enforcementState.agents
+        .get(root.id)
+        .validatedWorkfrontReceipts.get(1),
+      validStageOneReceipt,
+      "stage completion persists the receipt that passed runtime validation"
+    );
+    const persistedStageCloseEvent = root.session.events.findLast(
+      (event) =>
+        event.type === "plugin:workflows/delegation-state" &&
+        event.data?.completedWorkfrontStages?.includes(1)
+    );
+    assert.equal(
+      persistedStageCloseEvent?.data?.validatedWorkfrontReceipts?.find(
+        (item) => item.stage === 1
+      )?.raw,
+      validStageOneReceipt,
+      "the persisted completion event carries its validated receipt evidence"
+    );
+
+    const orphanReceipt = "topologia etapa=2 frentes=stage_two paralelas=1 despachados=0 profundidade=0 nao_divididas=stage_two:unica";
+    root.session.messages.push({ role: "assistant", content: orphanReceipt });
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 5 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: orphanReceipt },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(2),
+      false,
+      "a receipt without its stage plan cannot close etapa=2"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "WORKFRONT_RECEIPT_MISMATCH"
+    );
+
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 6 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: "workfronts etapa=3 ids=stage_three" },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).workfrontPlans.has(3),
+      false,
+      "a validated etapa=1 receipt does not authorize skipping etapa=2"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "WORKFRONT_STAGE_ORDER_REQUIRED"
+    );
+
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 7 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: "workfronts etapa=2 ids=stage_two" },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).latestWorkfrontPlan.stage,
+      2,
+      "the next sequential stage is admitted after etapa=1 is validated"
+    );
+
+    const duplicateFrontReceipt =
+      "topologia etapa=2 frentes=stage_two,stage_two paralelas=1 despachados=0 profundidade=0 nao_divididas=stage_two:dependente";
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 8 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: duplicateFrontReceipt },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(2),
+      false,
+      "a structurally invalid receipt cannot mark a planned stage complete"
+    );
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).validatedWorkfrontReceipts.has(2),
+      false,
+      "an invalid receipt is not persisted as completion evidence"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "INVALID_TOPOLOGY_RECEIPT"
+    );
+
+    const zeroParallelReceipt =
+      "topologia etapa=2 frentes=stage_two paralelas=0 despachados=0 profundidade=0 nao_divididas=stage_two:dependente";
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 9 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: zeroParallelReceipt },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(2),
+      false,
+      "paralelas=0 cannot close a stage"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "INVALID_TOPOLOGY_RECEIPT"
+    );
+
+    const excessiveParallelReceipt =
+      "topologia etapa=2 frentes=stage_two paralelas=2 despachados=0 profundidade=0 nao_divididas=stage_two:dependente";
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 10 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: excessiveParallelReceipt },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(2),
+      false,
+      "paralelas cannot exceed the receipt's front count"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "INVALID_TOPOLOGY_RECEIPT"
+    );
+
+    const extraFrontReceipt =
+      "topologia etapa=2 frentes=stage_two,extra_front paralelas=1 despachados=0 profundidade=0 nao_divididas=stage_two:dependente,extra_front:unica";
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 11 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: extraFrontReceipt },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(2),
+      false,
+      "a receipt cannot close a front that was not authorized by its plan"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "WORKFRONT_RECEIPT_MISMATCH"
+    );
+
+    const unlistedClosedFrontReceipt =
+      "topologia etapa=2 frentes=stage_two paralelas=1 despachados=0 profundidade=0 nao_divididas=stage_two:dependente,ghost:dependente";
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 12 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: unlistedClosedFrontReceipt },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(2),
+      false,
+      "nao_divididas cannot close a front absent from frentes"
+    );
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).validatedWorkfrontReceipts.has(2),
+      false,
+      "a receipt with an unlisted closed front is not persisted"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "INVALID_TOPOLOGY_RECEIPT"
+    );
+
+    const duplicateClosedFrontReceipt =
+      "topologia etapa=2 frentes=stage_two paralelas=1 despachados=0 profundidade=0 nao_divididas=stage_two:dependente,stage_two:sequenciada";
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 13 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: duplicateClosedFrontReceipt },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(2),
+      false,
+      "nao_divididas cannot close the same front more than once"
+    );
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).validatedWorkfrontReceipts.has(2),
+      false,
+      "a receipt with duplicate closed fronts is not persisted"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "INVALID_TOPOLOGY_RECEIPT"
+    );
+
+    const emptyFrontItemReceipt =
+      "topologia etapa=2 frentes=stage_two, paralelas=1 despachados=0 profundidade=0 nao_divididas=stage_two:dependente";
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 14 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: emptyFrontItemReceipt },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(2),
+      false,
+      "an empty item in frentes cannot close a stage"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "INVALID_TOPOLOGY_RECEIPT"
+    );
+
+    const emptyReasonItemReceipt =
+      "topologia etapa=2 frentes=stage_two paralelas=1 despachados=0 profundidade=0 nao_divididas=stage_two:dependente,";
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 15 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: emptyReasonItemReceipt },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(2),
+      false,
+      "an empty item in nao_divididas cannot close a stage"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "INVALID_NAO_DIVIDIDAS_REASON"
+    );
+
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 16 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: { text: "workfronts etapa=3 ids=stage_three" },
+    });
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).workfrontPlans.has(3),
+      false,
+      "a malformed etapa=2 receipt cannot authorize a later stage"
+    );
+    assert.equal(
+      harness.enforcementState.steers.at(-1).code,
+      "WORKFRONT_STAGE_ORDER_REQUIRED"
+    );
+
+    const resumedHarness = createDshRuntimeHarness();
+    const resumedRoot = await resumedHarness.createSessionAgent({
+      id: "stage-transition-resumed-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nComplete the staged delivery.",
+      source: "resume",
+      persistedEvents: [
+        {
+          type: "plugin:workflows/delegation-state",
+          data: {
+            depth: 0,
+            mode: "DELIVER",
+            role: "principal",
+            workflowTaskId: harness.enforcementState.agents.get(root.id).workflowTaskId,
+            workfrontPlanAuthority: "completed_response_without_child_creation_v1",
+            workfrontPlans: [
+              [1, { stage: 1, ids: ["stage_one"], valid: true }],
+              [2, { stage: 2, ids: ["stage_two"], valid: true }],
+              [3, { stage: 3, ids: ["stage_three"], valid: true }],
+            ],
+            completedWorkfrontStages: [1, 2],
+            validatedWorkfrontReceipts: [
+              { stage: 1, raw: validStageOneReceipt },
+              { stage: 2, raw: zeroParallelReceipt },
+              { stage: 2, raw: extraFrontReceipt },
+              { stage: 2, raw: emptyFrontItemReceipt },
+              { stage: 2, raw: emptyReasonItemReceipt },
+              { stage: 2, raw: unlistedClosedFrontReceipt },
+              { stage: 2, raw: duplicateClosedFrontReceipt },
+            ],
+          },
+        },
+      ],
+    });
+    const resumedState = resumedHarness.enforcementState.agents.get(resumedRoot.id);
+    assert.equal(resumedState.workfrontPlans.has(3), false, "resume drops persisted plans that skipped etapa=2");
+    assert.equal(
+      resumedState.completedWorkfrontStages.has(2),
+      false,
+      "a claimed completed stage without its validated receipt is reopened"
+    );
+    assert.equal(
+      resumedState.latestWorkfrontPlan.stage,
+      2,
+      "resume preserves the earliest valid but unclosed stage"
+    );
+
+    const validResumeHarness = createDshRuntimeHarness();
+    const validResumedRoot = await validResumeHarness.createSessionAgent({
+      id: "stage-transition-valid-resumed-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nComplete the staged delivery.",
+      source: "resume",
+      persistedEvents: [
+        {
+          type: "plugin:workflows/delegation-state",
+          data: {
+            depth: 0,
+            mode: "DELIVER",
+            role: "principal",
+            workflowTaskId: harness.enforcementState.agents.get(root.id).workflowTaskId,
+            workfrontPlanAuthority: "completed_response_without_child_creation_v1",
+            workfrontPlans: [
+              [1, { stage: 1, ids: ["stage_one"], valid: true }],
+              [2, { stage: 2, ids: ["stage_two"], valid: true }],
+              [3, { stage: 3, ids: ["stage_three"], valid: true }],
+            ],
+            completedWorkfrontStages: [1, 2],
+            validatedWorkfrontReceipts: [
+              { stage: 1, raw: validStageOneReceipt },
+              {
+                stage: 2,
+                raw: "topologia etapa=2 frentes=stage_two paralelas=1 despachados=0 profundidade=0 nao_divididas=stage_two:unica",
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const validResumedState = validResumeHarness.enforcementState.agents.get(
+      validResumedRoot.id
+    );
+    assert.equal(
+      validResumedState.completedWorkfrontStages.has(2),
+      true,
+      "resume retains stages with matching validated receipt evidence"
+    );
+    assert.equal(
+      validResumedState.latestWorkfrontPlan.stage,
+      3,
+      "the next stage resumes after all prior plan and receipt evidence is valid"
+    );
+    assert.equal(
+      harness.enforcementState.agents.get(root.id).completedWorkfrontStages.has(2),
+      false,
+      "the malformed stage-two receipt did not close the live stage"
+    );
   });
 
   it("Scenario G (Failed immediate steer): retries the correction on a later turn without allowing creation", async () => {

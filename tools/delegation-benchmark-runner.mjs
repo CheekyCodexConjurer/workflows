@@ -192,6 +192,16 @@ class EnforcementHarness {
   }
 
   declareWorkfronts(agent, stage, ids) {
+    // Benchmark fixtures model a plan from a prior completed assistant turn.
+    // Keep it in the same runtime-owned state the pre-execute hook trusts;
+    // session text alone must not authorize a child start.
+    const agentState = this.enforcementState.agents.get(agent.id);
+    if (!agentState) {
+      throw new Error("Cannot declare a completed workfront plan for an unknown agent.");
+    }
+    const plan = { stage, ids: [...ids], valid: true };
+    agentState.workfrontPlans.set(stage, plan);
+    agentState.latestWorkfrontPlan = plan;
     agent.session.messages.push({
       role: "assistant",
       content: "workfronts etapa=" + stage + " ids=" + ids.join(","),

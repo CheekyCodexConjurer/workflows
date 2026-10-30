@@ -374,6 +374,7 @@ test('review checks stage 1 and 2 receipts, stage 5 rechecks, gate line comes fr
   requireMatch(stage3, /不因次数要求创建读取代理/, 'review: no fixed read count requires an agent');
   requireMatch(stage3, /despachados/, 'review: dispatch counts are checked');
   requireMatch(stage3, /派工前的 `workfronts` 计划/, 'review: the parent plan is checked before dispatch');
+  requireMatch(delegation, /单独的助手回复/, 'review: the plan is completed before child-creation calls');
   requireMatch(stage3, /获准的每个父级前线 ID 仅有一个新启动/, 'review: each approved parent front gets only one new start');
   requireMatch(stage3, /核计划、实际启动与 `despachados`/, 'review: workfront assignments and dispatch counts are checked against actual starts');
   requireMatch(delegation, /`sequenciada` 时限[^\n]*任何阶段记过 `sequenciada` 的前线必须在更晚阶段已派发，否则记 P2/, 'review: postponed fronts must be resolved before closure');

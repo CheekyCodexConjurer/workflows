@@ -57,6 +57,10 @@ function createMockCtx(overrides = {}) {
       return services.get(serviceName);
     },
     async emit(eventName, payload, next) {
+      const agent = payload?.agent;
+      if (agent && !agent.testEnforcementState) {
+        agent.testEnforcementState = getEnforcementState(this);
+      }
       const arr = listeners.get(eventName) || [];
       let lastResult;
       for (const fn of arr) {
@@ -67,13 +71,26 @@ function createMockCtx(overrides = {}) {
   };
 }
 
-function declareWorkfronts(agent, etapa, ids) {
+function declareWorkfronts(agent, etapa, ids, runtimeState = agent.testEnforcementState) {
   agent.session ??= {};
   agent.session.messages ??= [];
+  const content = `workfronts etapa=${etapa} ids=${ids.join(",")}`;
   agent.session.messages.push({
     role: "assistant",
-    content: `workfronts etapa=${etapa} ids=${ids.join(",")}`,
+    content,
   });
+  const agentState = runtimeState?.agents.get(agent.id);
+  if (agentState) {
+    const previous = agentState.workfrontPlans.get(etapa);
+    const plan = {
+      raw: content,
+      stage: etapa,
+      ids: [...new Set([...(previous?.ids ?? []), ...ids])],
+      valid: new Set(ids).size === ids.length,
+    };
+    agentState.workfrontPlans.set(etapa, plan);
+    agentState.latestWorkfrontPlan = plan;
+  }
 }
 
 function delegatedBrief(mode, depth, front, role = "Role: Executor") {
@@ -436,6 +453,18 @@ test("5. Premature completion steering via agent.steer() with structured correct
   assert.equal(parsed.length, 1);
   assert.equal(parsed[0].validReasons, false);
   assert.deepEqual(parsed[0].invalidReasons, ["preguica"]);
+});
+
+test("topology receipts reject unlisted or duplicated nao_divididas fronts", () => {
+  const unlistedFront = parseTopologyReceipts(
+    "topologia etapa=1 frentes=alpha paralelas=1 despachados=0 profundidade=0 nao_divididas=alpha:dependente,ghost:dependente"
+  );
+  const duplicateFront = parseTopologyReceipts(
+    "topologia etapa=1 frentes=alpha paralelas=1 despachados=0 profundidade=0 nao_divididas=alpha:dependente,alpha:sequenciada"
+  );
+
+  assert.equal(unlistedFront[0].validClosedFrontEntries, false);
+  assert.equal(duplicateFront[0].validClosedFrontEntries, false);
 });
 
 test("6. Bounded retry limit without infinite loop: stops steering after maxCorrectionsPerTurn (2) and records POLICY_VIOLATION_MAX_RETRIES", async () => {
@@ -1957,7 +1986,8 @@ test("19. tools/pre-execute routing and total-exhaustion block: every depth>=1 c
     depth: 0,
     session: { messages: [{ role: "user", content: "$workflows mode=DELIVER" }] },
   };
-  declareWorkfronts(brain, 1, ["worker_front"]);
+  await ctx.emit("agent/created", { agent: brain });
+  declareWorkfronts(brain, 1, ["worker_front"], state);
   const workerExec = {
     agent: brain,
     name: "subagent",
@@ -2745,7 +2775,8 @@ test("24. Model-selection disabled sessions (null projection / fixed-route tool 
       messages: [{ role: "user", content: "$workflows mode=DELIVER" }],
     },
   };
-  declareWorkfronts(resumedBrain, 1, ["map_structure"]);
+  await ctx.emit("agent/created", { agent: resumedBrain, source: "resume" });
+  declareWorkfronts(resumedBrain, 1, ["map_structure"], state);
   const subagentExec = {
     agent: resumedBrain,
     name: "subagent",
@@ -4369,6 +4400,8 @@ test("37. Runtime guidance carries an absolute, verified rulesRoot and value-bas
     assert.match(directive, /greater expected value than its coordination cost/);
     assert.match(directive, /do not split merely to fill depth/);
     assert.match(directive, /workfronts etapa=<1-6> ids=<a,b>/);
+    assert.match(directive, /separate assistant response with no child-creation tool calls/i);
+    assert.match(directive, /plan in the same response as child calls does not authorize them/i);
     assert.match(directive, /role=coordinator\|executor\|reviewer/);
     assert.match(directive, /not a cumulative creation limit/);
     assert.match(directive, /recurse only as justified up to depth=3/);
