@@ -3262,7 +3262,82 @@ export function apply(ctx, config = {}) {
             ),
           ].filter(Boolean);
       const frontIds = assignments.map((assignment) => assignment.frontId);
-      const denyWorkfrontAdmission = (code, reason) => {
+      const steerMissingWorkfrontPlan = async (reason) => {
+        const alreadySteered = state.steers.some(
+          (entry) =>
+            entry.agentId === agentId &&
+            entry.turnIndex === agentState.turnIndex &&
+            entry.code === "WORKFRONT_PLAN_REQUIRED"
+        );
+        const maxCorrections = state.config.maxCorrectionsPerTurn ?? 2;
+        if (alreadySteered || agentState.correctionCount >= maxCorrections) {
+          return;
+        }
+
+        agentState.correctionCount += 1;
+        agentState._steeredPending = true;
+        const steerMessage =
+          `[DSH Delegation Enforcement] Violation (WORKFRONT_PLAN_REQUIRED): ${reason} Stop further child-creation attempts. First emit a valid assistant message containing \`workfronts etapa=<1-6> ids=<a,b>\` for concrete independent fronts, then create children only for listed fronts. If no split has worthwhile parallel value, keep the work local and close with \`motivo=unica\`. Retry ${agentState.correctionCount}/${maxCorrections}.`;
+        const steerRecord = {
+          agentId,
+          turnIndex: agentState.turnIndex,
+          correctionCount: agentState.correctionCount,
+          reason,
+          code: "WORKFRONT_PLAN_REQUIRED",
+          timestamp: Date.now(),
+          message: steerMessage,
+        };
+
+        // Claim the one-per-turn steer before awaiting so concurrent child
+        // creation attempts cannot fan out duplicate corrective messages.
+        state.steers.push(steerRecord);
+        appendSessionRecord(
+          agent,
+          "plugin:workflows/delegation-enforcement",
+          {
+            kind: "steer",
+            ...steerRecord,
+            depth: agentState.depth,
+            mode: agentState.mode,
+            delegationsDispatched: agentState.actualDispatchedTotal,
+          }
+        );
+
+        if (typeof agent?.steer === "function") {
+          try {
+            await agent.steer({
+              id: newInjectedMessageId(),
+              role: "user",
+              content: [{ type: "text", text: steerMessage }],
+              source: {
+                kind: "delegation-enforcement",
+                form: "correction",
+                code: "WORKFRONT_PLAN_REQUIRED",
+                retry: agentState.correctionCount,
+              },
+            });
+          } catch (error) {
+            agentState._steeredPending = false;
+            steerRecord.steerError = String(error?.message ?? error);
+            appendSessionRecord(
+              agent,
+              "plugin:workflows/delegation-enforcement",
+              {
+                kind: "steer_failed",
+                agentId,
+                turnIndex: agentState.turnIndex,
+                code: "WORKFRONT_PLAN_REQUIRED",
+                reason: steerRecord.steerError,
+                timestamp: Date.now(),
+              }
+            );
+          }
+        } else {
+          agentState._steeredPending = false;
+        }
+      };
+
+      const denyWorkfrontAdmission = async (code, reason) => {
         state.toolBlocks.push({
           agentId,
           toolName,
@@ -3270,6 +3345,9 @@ export function apply(ctx, config = {}) {
           reason,
           timestamp: Date.now(),
         });
+        if (code === "WORKFRONT_PLAN_REQUIRED") {
+          await steerMissingWorkfrontPlan(reason);
+        }
         return {
           kind: "deny",
           reason,

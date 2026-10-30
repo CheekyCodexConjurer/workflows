@@ -1001,6 +1001,102 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.ok(reusedAssignment.frontPath, "the original front path remains available for context reuse");
   });
 
+  it("Scenario G (Missing workfront plan): denies child creation and steers once before repeated retries", async () => {
+    const harness = createDshRuntimeHarness();
+    const root = await harness.createSessionAgent({
+      id: "missing-plan-steer-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nDelegate the independent implementation fronts.",
+    });
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
+
+    let nextCalls = 0;
+    const attempt = () => harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "implementation_front", "Role: Executor"),
+        },
+      },
+      async () => {
+        nextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+
+    const attempts = await Promise.all(Array.from({ length: 5 }, attempt));
+    assert.ok(attempts.every((result) => result.kind === "deny"));
+    assert.ok(attempts.every((result) => result.info.code === "WORKFRONT_PLAN_REQUIRED"));
+    assert.equal(nextCalls, 0, "the missing plan must block native child creation");
+    assert.equal(root.steeredMessages.length, 1, "the runtime should correct the order immediately");
+    assert.match(root.steeredMessages[0].content[0].text, /workfronts etapa=<1-6> ids=<a,b>/);
+
+    declareWorkfronts(root, 1, ["implementation_front"]);
+    const { childAgent } = await harness.spawnSubagent(root, {
+      childId: "missing-plan-steer-child",
+      frontId: "implementation_front",
+      prompt: delegatedBrief("DELIVER", 1, "implementation_front", "Role: Executor"),
+    });
+    assert.equal(childAgent.depth, 1, "a valid plan should permit the assigned child");
+  });
+
+  it("Scenario G (Failed immediate steer): retries the correction on a later turn without allowing creation", async () => {
+    const harness = createDshRuntimeHarness();
+    const root = await harness.createSessionAgent({
+      id: "failed-missing-plan-steer-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nDelegate the independent implementation fronts.",
+    });
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
+
+    const originalSteer = root.steer.bind(root);
+    let shouldFail = true;
+    root.steer = async (message) => {
+      if (shouldFail) {
+        shouldFail = false;
+        throw new Error("simulated steer failure");
+      }
+      return originalSteer(message);
+    };
+
+    let nextCalls = 0;
+    const attempt = () => harness.ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        arguments: {
+          prompt: delegatedBrief("DELIVER", 1, "implementation_front", "Role: Executor"),
+        },
+      },
+      async () => {
+        nextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+
+    const firstAttempt = await attempt();
+    assert.equal(firstAttempt.kind, "deny");
+    assert.equal(firstAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
+    assert.equal(root.steeredMessages.length, 0);
+    assert.equal(harness.enforcementState.steers[0].steerError, "simulated steer failure");
+    assert.equal(harness.enforcementState.agents.get(root.id)._steeredPending, false);
+
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
+    const laterAttempt = await attempt();
+    assert.equal(laterAttempt.kind, "deny");
+    assert.equal(laterAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
+    assert.equal(root.steeredMessages.length, 1, "the later turn gets one fresh steer attempt");
+    assert.equal(nextCalls, 0, "neither failed nor retried steering may admit the unplanned child");
+    assert.deepEqual(
+      harness.enforcementState.steers.map((entry) => entry.turnIndex),
+      [1, 2],
+      "a failed steer must not poison the next turn's retry budget"
+    );
+  });
+
   it("Scenario G (Task-scoped fronts): a new user request invalidates old plans and permits the same front ID on a new path", async () => {
     const harness = createDshRuntimeHarness();
     const root = await harness.createSessionAgent({
