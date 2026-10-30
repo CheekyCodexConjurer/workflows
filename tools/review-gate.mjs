@@ -7,7 +7,7 @@
 // check:  node review-gate.mjs check
 //
 // Topologia line (canonical, one line, ASCII lowercase, keys in this order):
-//   topologia etapa=<1-6> frentes=<a,b,c> paralelas=<n> despachados=<n> profundidade=<0-4> nao_divididas=<frente:motivo,...|nenhuma>
+//   topologia etapa=<1-6> frentes=<a,b,c> paralelas=<n> despachados=<n> profundidade=<0-3> nao_divididas=<frente:motivo,...|nenhuma>
 // Example (single front, nothing split):
 //   topologia etapa=1 frentes=a paralelas=1 despachados=0 profundidade=0 nao_divididas=a:unica
 // The gate validates only the shape. The closed list of motives has a single
@@ -109,7 +109,7 @@ function topologiaProblem(line) {
   }
   if (nonNegativeInt(fields.get('despachados')) === null) return 'despachados deve ser inteiro nao negativo.';
   const profundidade = nonNegativeInt(fields.get('profundidade'));
-  if (profundidade === null || profundidade > 4) return 'profundidade deve ser inteiro de 0 a 4.';
+  if (profundidade === null || profundidade > 3) return 'profundidade deve ser inteiro de 0 a 3.';
   const naoDivididas = fields.get('nao_divididas');
   if (naoDivididas !== 'nenhuma') {
     for (const entry of naoDivididas.split(',')) {

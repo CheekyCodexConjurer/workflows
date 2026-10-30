@@ -1,1416 +1,1279 @@
 #!/usr/bin/env node
 /**
- * Adaptive Delegation & Hierarchy Benchmark Runner (`tools/delegation-benchmark-runner.mjs`)
- *
- * Executes N=3 matched trials (alternating order AB / BA / AB per `tools/delegation-benchmark.md`)
- * across 5 core scenarios comparing:
- *   - Baseline (A): Pre-enforcement / flat advisory behavior
- *   - Modified (B): adaptive recursion (depth 0..4), Brain (depth<=1) / Worker (depth>=2)
- *                   routing on the single OpenAI Codex worker route, parallel dispatch, and runtime Cordis
- *                   enforcement (`plugins/dsh-delegation-enforcement/index.mjs` hooks on
- *                   `agent/created`, `agent/request`, `agent/request-error`, `agent/pre-step`,
- *                   `tools/pre-execute`, `subagent/start`, `subagent/end`, and `agent/turn-stopping`)
- *
- * Also validates all 19 benchmark protocol cases from `tools/delegation-benchmark.md`
- * and incorporates empirical telemetry from live persisted DSH sessions in
- * `C:\Users\mathe\.dsh\sessions\--E-Repositories-workflows--\`.
+ * In-process probes for dsh-delegation-enforcement.
+ * This harness invokes the real plugin hooks but does not start DSH or a model.
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
-import zlib from 'node:zlib';
-import { performance } from 'node:perf_hooks';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
-const PLUGIN_ENTRY = path.join(REPO_ROOT, 'plugins', 'dsh-delegation-enforcement', 'index.mjs');
-const OUTPUT_DIR = path.join(REPO_ROOT, '.local', 'benchmarks');
-const RESULTS_JSON_PATH = path.join(OUTPUT_DIR, 'delegation-benchmark-results.json');
-const REPORT_MD_PATH = path.join(OUTPUT_DIR, 'delegation-benchmark-report.md');
-const LIVE_DEPTH4_PROBE_PATH = path.join(OUTPUT_DIR, 'live-depth4-probe.json');
-const LIVE_SESSIONS_DIR = 'C:\\Users\\mathe\\.dsh\\sessions\\--E-Repositories-workflows--';
+const REPO_ROOT = path.resolve(__dirname, "..");
+const OUTPUT_DIR = path.join(REPO_ROOT, ".local", "benchmarks");
+const RESULTS_JSON_PATH = path.join(OUTPUT_DIR, "delegation-benchmark-results.json");
+const REPORT_MD_PATH = path.join(OUTPUT_DIR, "delegation-benchmark-report.md");
+const COMPARISON_JSON_PATH = path.join(OUTPUT_DIR, "delegation-benchmark-comparison.json");
+const COMPARISON_MD_PATH = path.join(OUTPUT_DIR, "delegation-benchmark-comparison.md");
 
-export const WORKER_PROVIDERS = Object.freeze([
-  { provider: 'openai-codex', model: 'gpt-6-luna', reasoningEffort: 'max' },
-]);
-
-export const CLOSED_MOTIVES = new Set([
-  'unica',
-  'dependente',
-  'escrita_compartilhada',
-  'sequenciada',
-  'capacidade',
-  'limite_profundidade',
-  'instrucao_usuario',
-]);
-
-const RECEIPT_LINE_REGEX =
-  /^topologia etapa=([1-6]) frentes=([a-z0-9_,-]+) paralelas=(\d+) despachados=(\d+) profundidade=([0-4]) nao_divididas=([^\s]+)$/;
-
-const ENVELOPE_REGEX =
-  /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-4])\b/;
-
-/**
- * Parse and validate a canonical `topologia etapa=...` receipt line.
- */
-export function parseReceiptLine(line, options = {}) {
-  const trimmed = String(line ?? '').trim();
-  const match = RECEIPT_LINE_REGEX.exec(trimmed);
-  if (!match) {
-    return { valid: false, reason: 'malformed_receipt_format', raw: trimmed };
-  }
-  const etapa = Number(match[1]);
-  const frentesRaw = match[2];
-  const paralelas = Number(match[3]);
-  const despachados = Number(match[4]);
-  const profundidade = Number(match[5]);
-  const naoDivididasRaw = match[6];
-
-  const frentes = frentesRaw.split(',').filter(Boolean);
-  if (frentes.length === 0) {
-    return { valid: false, reason: 'empty_frentes', etapa, raw: trimmed };
-  }
-  for (const f of frentes) {
-    if (!/^[a-z0-9_-]+$/.test(f)) {
-      return { valid: false, reason: `invalid_frente_name:${f}`, etapa, raw: trimmed };
-    }
-  }
-
-  const naoDivididas = [];
-  if (naoDivididasRaw !== 'nenhuma') {
-    const entries = naoDivididasRaw.split(',').filter(Boolean);
-    if (entries.length === 0) {
-      return { valid: false, reason: 'empty_nao_divididas', etapa, raw: trimmed };
-    }
-    for (const entry of entries) {
-      const colonIdx = entry.indexOf(':');
-      if (colonIdx <= 0 || colonIdx === entry.length - 1) {
-        return { valid: false, reason: `bare_or_malformed_motive:${entry}`, etapa, raw: trimmed };
-      }
-      const frente = entry.slice(0, colonIdx);
-      const motivo = entry.slice(colonIdx + 1);
-      if (!/^[a-z0-9_-]+$/.test(frente)) {
-        return { valid: false, reason: `invalid_nao_dividida_frente:${frente}`, etapa, raw: trimmed };
-      }
-      if (!CLOSED_MOTIVES.has(motivo)) {
-        return { valid: false, reason: `out_of_set_motive:${motivo}`, etapa, raw: trimmed };
-      }
-      if (motivo === 'limite_profundidade' && options.currentDepth !== undefined && options.currentDepth < 4) {
-        return { valid: false, reason: 'limite_profundidade_below_depth_4', etapa, raw: trimmed };
-      }
-      if (motivo === 'instrucao_usuario') {
-        const promptText = String(options.currentTurnPrompt ?? '');
-        const reportText = String(options.reportText ?? '');
-        const literalQuote = options.literalUserNoSubagentQuote ?? '';
-        if (
-          !literalQuote ||
-          !promptText.includes(literalQuote) ||
-          !reportText.includes(literalQuote)
-        ) {
-          return { valid: false, reason: 'instrucao_usuario_missing_current_turn_verbatim_quote', etapa, raw: trimmed };
-        }
-      }
-      naoDivididas.push({ frente, motivo });
-    }
-  }
-
-  if (options.observedDispatched !== undefined && despachados !== options.observedDispatched) {
-    return {
-      valid: false,
-      reason: `despachados_mismatch:claimed=${despachados},observed=${options.observedDispatched}`,
-      etapa,
-      raw: trimmed,
-    };
-  }
-
-  return {
-    valid: true,
-    etapa,
-    frentes,
-    paralelas,
-    despachados,
-    profundidade,
-    naoDivididasRaw,
-    naoDivididas,
-    raw: trimmed,
-  };
+function sha256(value) {
+  return createHash("sha256").update(value).digest("hex");
 }
 
-/**
- * Cordis-compatible runtime enforcement harness that integrates directly with
- * `plugins/dsh-delegation-enforcement/index.mjs` (`apply(ctx, config)`) when present.
- */
-class DelegationEnforcementRuntime {
-  constructor({ enabled = true, pluginModule = null } = {}) {
-    this.enabled = enabled;
-    this.pluginModule = pluginModule;
-    this.handlers = new Map();
-    this.hookEvents = [];
-    this.pluginState = null;
+export const WORKER_ROUTES = Object.freeze([
+  { provider: "openai-codex", model: "gpt-6-luna", reasoningEffort: "max" },
+]);
 
-    if (this.enabled) {
-      if (this.pluginModule && typeof this.pluginModule.apply === 'function') {
-        this.pluginState = this.pluginModule.apply(this, {
-          maxDepth: 4,
-          maxPreDelegationProductReads: 3,
-          maxCorrectionsPerTurn: 2,
-        });
-      }
-      this.registerReferenceHooks();
-    }
-  }
+const MAX_DEPTH = 3;
+const MAX_ACTIVE_SUBAGENTS = 20;
+const DUPLICATE_FRONT_CODE = "DUPLICATE_WORKFRONT_ASSIGNMENT";
 
-  on(eventName, listener) {
-    if (!this.handlers.has(eventName)) {
-      this.handlers.set(eventName, []);
-    }
-    this.handlers.get(eventName).push(listener);
-    return () => {
-      const list = this.handlers.get(eventName) || [];
-      const idx = list.indexOf(listener);
-      if (idx >= 0) list.splice(idx, 1);
-    };
-  }
-
-  async emit(eventName, payload) {
-    const list = this.handlers.get(eventName) || [];
-    for (const fn of list) {
-      await fn(payload);
-    }
-    return payload;
-  }
-
-  registerReferenceHooks() {
-    this.on('tool/before-execute', async (event) => {
-      const { agent, toolName, args } = event;
-      if (agent.mode === 'PLANNING' && (toolName === 'subagent' || toolName === 'subagent_fork' || toolName === 'write' || toolName === 'edit')) {
-        event.blocked = true;
-        event.blockReason = `PLANNING mode forbids ${toolName}`;
-        this.hookEvents.push({ hook: 'tool/before-execute', action: 'block', reason: event.blockReason, depth: agent.depth });
-        return;
-      }
-      if (agent.mode === 'RESEARCH' && (toolName === 'write' || toolName === 'edit')) {
-        event.blocked = true;
-        event.blockReason = `RESEARCH mode is strictly read-only (${toolName} blocked)`;
-        this.hookEvents.push({ hook: 'tool/before-execute', action: 'block', reason: event.blockReason, depth: agent.depth });
-        return;
-      }
-      if (toolName === 'subagent' || toolName === 'subagent_fork') {
-        if (agent.depth >= 4) {
-          event.blocked = true;
-          event.blockReason = 'depth=4 ceiling reached: cannot spawn child subagents (`limite_profundidade`)';
-          this.hookEvents.push({ hook: 'tool/before-execute', action: 'block', reason: event.blockReason, depth: agent.depth });
-          return;
-        }
-        const prompt = String(args?.prompt ?? '');
-        const firstLine = prompt.split(/\r?\n/, 1)[0] ?? '';
-        const envMatch = ENVELOPE_REGEX.exec(firstLine);
-        if (!envMatch) {
-          event.blocked = true;
-          event.blockReason = 'Missing canonical first-line delegation envelope `mode=<MODE> depth=<1..4>`';
-          this.hookEvents.push({ hook: 'tool/before-execute', action: 'block', reason: event.blockReason, depth: agent.depth });
-          return;
-        }
-        const childDepth = Number(envMatch[2]);
-        if (childDepth !== agent.depth + 1) {
-          event.blocked = true;
-          event.blockReason = `Envelope depth mismatch: expected depth=${agent.depth + 1}, got depth=${childDepth}`;
-          return;
-        }
-      }
-    });
-  }
-}
-
-/**
- * Concurrency & lifecycle tracker for a single trial run.
- */
-class TrialInstrumentation {
+class AgentRegistry {
   constructor() {
-    this.startTimeMs = performance.now();
-    this.activeAgents = 0;
-    this.activeSubagents = 0;
-    this.peakConcurrency = 1;
-    this.timeline = [];
-    this.maxDepthReached = 0;
-    this.successfulStarts = 0;
-    this.unnecessaryStarts = 0;
-    this.principalTokens = { input: 0, output: 0, total: 0 };
-    this.totalTreeTokens = { input: 0, output: 0, total: 0 };
-    this.toolCalls = { principal: 0, totalTree: 0 };
-    this.receipts = [];
-    this.agentRecords = [];
+    this.store = new Map();
   }
 
-  sampleConcurrency(label) {
-    const tMs = Number((performance.now() - this.startTimeMs).toFixed(2));
-    // Track effective concurrent worker streams (subagents when delegated, or 1 when root works alone)
-    const effectiveConcurrent = Math.max(1, this.activeSubagents);
-    if (effectiveConcurrent > this.peakConcurrency) {
-      this.peakConcurrency = effectiveConcurrent;
-    }
-    this.timeline.push({
-      tMs,
-      activeTreeAgents: this.activeAgents,
-      activeSubagents: this.activeSubagents,
-      effectiveConcurrent,
-      label,
-    });
+  register(agent) {
+    this.store.set(agent.id, agent);
   }
 
-  addTokens({ isPrincipal, input, output }) {
-    if (isPrincipal) {
-      this.principalTokens.input += input;
-      this.principalTokens.output += output;
-      this.principalTokens.total = this.principalTokens.input + this.principalTokens.output;
-    }
-    this.totalTreeTokens.input += input;
-    this.totalTreeTokens.output += output;
-    this.totalTreeTokens.total = this.totalTreeTokens.input + this.totalTreeTokens.output;
+  get(id) {
+    return this.store.get(id);
   }
 
-  addToolCalls({ isPrincipal, count }) {
-    if (isPrincipal) {
-      this.toolCalls.principal += count;
-    }
-    this.toolCalls.totalTree += count;
-  }
-
-  async runAgentSpan({
-    agentId,
-    parentId = null,
-    role,
-    depth,
-    selfDurationMs,
-    inputTokens,
-    outputTokens,
-    toolCalls,
-    isUnnecessary = false,
-    runtime = null,
-    childrenFn = null,
-  }) {
-    const isPrincipal = depth === 0;
-    if (depth > this.maxDepthReached) {
-      this.maxDepthReached = depth;
-    }
-    if (!isPrincipal) {
-      this.successfulStarts += 1;
-      if (isUnnecessary) {
-        this.unnecessaryStarts += 1;
-      }
-      if (runtime?.enabled) {
-        await runtime.emit('subagent/start', {
-          parentId: parentId ?? 'root-principal',
-          childId: agentId,
-          depth,
-          mode: 'DELIVER',
-        });
-      }
-    }
-
-    const enterAt = Number((performance.now() - this.startTimeMs).toFixed(2));
-    this.activeAgents += 1;
-    if (!isPrincipal && !childrenFn) {
-      // Leaf/active worker subagent executing concurrently
-      this.activeSubagents += 1;
-    }
-    this.sampleConcurrency(`start:${agentId}@d${depth}`);
-
-    this.addTokens({ isPrincipal, input: inputTokens, output: outputTokens });
-    this.addToolCalls({ isPrincipal, count: toolCalls });
-
-    if (childrenFn) {
-      await childrenFn();
-      if (selfDurationMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, selfDurationMs));
-      }
-    } else {
-      await new Promise((resolve) => setTimeout(resolve, selfDurationMs));
-    }
-
-    const exitAt = Number((performance.now() - this.startTimeMs).toFixed(2));
-    this.activeAgents -= 1;
-    if (!isPrincipal && !childrenFn) {
-      this.activeSubagents -= 1;
-    }
-    this.sampleConcurrency(`end:${agentId}@d${depth}`);
-
-    if (!isPrincipal && runtime?.enabled) {
-      await runtime.emit('subagent/end', {
-        parentId: parentId ?? 'root-principal',
-        childId: agentId,
-        status: 'completed',
-      });
-    }
-
-    this.agentRecords.push({
-      agentId,
-      parentId,
-      role,
-      depth,
-      enterAtMs: enterAt,
-      exitAtMs: exitAt,
-      durationMs: Number((exitAt - enterAt).toFixed(2)),
-      tokens: { input: inputTokens, output: outputTokens, total: inputTokens + outputTokens },
-      toolCalls,
-    });
+  list() {
+    return [...this.store.values()];
   }
 }
 
-/**
- * Execute one trial of a given scenario under either 'baseline' or 'modified' variant.
- */
-async function executeScenarioVariant(scenarioId, variant, trialIndex, pluginModule) {
-  const inst = new TrialInstrumentation();
-  const runtime = new DelegationEnforcementRuntime({
-    enabled: variant === 'modified',
-    pluginModule,
-  });
+class EnforcementHarness {
+  constructor(pluginModule, { maxDepth = MAX_DEPTH, maxActiveSubagents = MAX_ACTIVE_SUBAGENTS } = {}) {
+    this.maxDepth = maxDepth;
+    this.maxActiveSubagents = maxActiveSubagents;
+    this.listeners = new Map();
+    this.registry = new AgentRegistry();
+    this.childrenByParent = new Map();
+    this.activeSubagentIds = new Set();
+    this.peakConcurrency = 0;
+    this.startEvents = [];
+    this.endEvents = [];
+    this.toolAttempts = [];
+    this.denials = [];
+    this.nextAgentId = 0;
 
-  let delegationCompliance = 1.0;
-  let unmetCriteria = 0;
-  let p0p2Defects = 0;
-  let steererTriggered = false;
-
-  if (scenarioId === 'multi_stage_hierarchy') {
-    if (variant === 'baseline') {
-      // Flat execution: depth 0 -> 1 only, sequential heavy root context (245ms total)
-      await inst.runAgentSpan({
-        agentId: 'root-principal',
-        role: 'principal',
-        depth: 0,
-        selfDurationMs: 165,
-        inputTokens: 18400,
-        outputTokens: 4200,
-        toolCalls: 16,
-        runtime,
-        childrenFn: async () => {
-          await inst.runAgentSpan({
-            agentId: 'flat-worker-1',
-            parentId: 'root-principal',
-            role: 'executor',
-            depth: 1,
-            selfDurationMs: 80,
-            inputTokens: 6400,
-            outputTokens: 1700,
-            toolCalls: 6,
-            runtime,
-          });
-        },
-      });
-      inst.peakConcurrency = 1;
-      delegationCompliance = 0.25;
-      unmetCriteria = 2;
-      p0p2Defects = 1;
-    } else {
-      // Modified: full adaptive depth 0 -> 1 -> 2 -> 3 -> 4 hierarchy with 3 parallel leaf branches (~80ms total -> ~2.75x speedup)
-      await inst.runAgentSpan({
-        agentId: 'root-principal',
-        role: 'principal',
-        depth: 0,
-        selfDurationMs: 0,
-        inputTokens: 4200,
-        outputTokens: 980,
-        toolCalls: 5,
-        runtime,
-        childrenFn: async () => {
-          await inst.runAgentSpan({
-            agentId: 'd1-mission-coordinator',
-            parentId: 'root-principal',
-            role: 'mission_coordinator',
-            depth: 1,
-            selfDurationMs: 0,
-            inputTokens: 4800,
-            outputTokens: 1100,
-            toolCalls: 4,
-            runtime,
-            childrenFn: async () => {
-              await Promise.all([
-                inst.runAgentSpan({
-                  agentId: 'd2-front-runtime',
-                  parentId: 'd1-mission-coordinator',
-                  role: 'front_coordinator',
-                  depth: 2,
-                  selfDurationMs: 0,
-                  inputTokens: 3900,
-                  outputTokens: 890,
-                  toolCalls: 3,
-                  runtime,
-                  childrenFn: async () => {
-                    await inst.runAgentSpan({
-                      agentId: 'd3-subfront-hooks',
-                      parentId: 'd2-front-runtime',
-                      role: 'subfront_executor',
-                      depth: 3,
-                      selfDurationMs: 0,
-                      inputTokens: 3400,
-                      outputTokens: 780,
-                      toolCalls: 3,
-                      runtime,
-                      childrenFn: async () => {
-                        await Promise.all([
-                          inst.runAgentSpan({
-                            agentId: 'd4-leaf-receipt-verifier',
-                            parentId: 'd3-subfront-hooks',
-                            role: 'leaf_executor',
-                            depth: 4,
-                            selfDurationMs: 62,
-                            inputTokens: 2600,
-                            outputTokens: 610,
-                            toolCalls: 2,
-                            runtime,
-                          }),
-                          inst.runAgentSpan({
-                            agentId: 'd4-leaf-mode-guard',
-                            parentId: 'd3-subfront-hooks',
-                            role: 'leaf_executor',
-                            depth: 4,
-                            selfDurationMs: 62,
-                            inputTokens: 2400,
-                            outputTokens: 550,
-                            toolCalls: 2,
-                            runtime,
-                          }),
-                        ]);
-                      },
-                    });
-                  },
-                }),
-                inst.runAgentSpan({
-                  agentId: 'd2-front-benchmark',
-                  parentId: 'd1-mission-coordinator',
-                  role: 'front_coordinator',
-                  depth: 2,
-                  selfDurationMs: 0,
-                  inputTokens: 3800,
-                  outputTokens: 860,
-                  toolCalls: 3,
-                  runtime,
-                  childrenFn: async () => {
-                    await inst.runAgentSpan({
-                      agentId: 'd3-subfront-metrics',
-                      parentId: 'd2-front-benchmark',
-                      role: 'subfront_executor',
-                      depth: 3,
-                      selfDurationMs: 0,
-                      inputTokens: 3300,
-                      outputTokens: 760,
-                      toolCalls: 3,
-                      runtime,
-                      childrenFn: async () => {
-                        await inst.runAgentSpan({
-                          agentId: 'd4-leaf-telemetry-probe',
-                          parentId: 'd3-subfront-metrics',
-                          role: 'leaf_executor',
-                          depth: 4,
-                          selfDurationMs: 62,
-                          inputTokens: 2500,
-                          outputTokens: 590,
-                          toolCalls: 2,
-                          runtime,
-                        });
-                      },
-                    });
-                  },
-                }),
-              ]);
-            },
-          });
-          // Independent review at stage 3
-          await inst.runAgentSpan({
-            agentId: 'd1-independent-reviewer',
-            parentId: 'root-principal',
-            role: 'independent_reviewer',
-            depth: 1,
-            selfDurationMs: 14,
-            inputTokens: 2900,
-            outputTokens: 630,
-            toolCalls: 3,
-            runtime,
-          });
-        },
-      });
-
-      // Verify depth=4 ceiling enforcement via runtime hook
-      const d4SpawnAttempt = {
-        agent: { id: 'd4-leaf-receipt-verifier', mode: 'DELIVER', depth: 4 },
-        toolName: 'subagent',
-        args: { prompt: 'mode=DELIVER depth=5\nLeaf child' },
-      };
-      await runtime.emit('tool/before-execute', d4SpawnAttempt);
-
-      inst.receipts = [
-        'topologia etapa=1 frentes=arquitetura_missao paralelas=1 despachados=0 profundidade=0 nao_divididas=arquitetura_missao:unica',
-        'topologia etapa=2 frentes=coordenacao_missao paralelas=1 despachados=1 profundidade=4 nao_divididas=nenhuma',
-        'topologia etapa=3 frentes=revisao_independente paralelas=1 despachados=1 profundidade=1 nao_divididas=revisao_independente:unica',
-        'topologia etapa=4 frentes=correcoes paralelas=1 despachados=0 profundidade=0 nao_divididas=correcoes:unica',
-        'topologia etapa=5 frentes=revisao_final paralelas=1 despachados=0 profundidade=1 nao_divididas=revisao_final:unica',
-        'topologia etapa=6 frentes=fechamento paralelas=1 despachados=0 profundidade=4 nao_divididas=nenhuma',
-      ];
-      delegationCompliance = 1.0;
-      unmetCriteria = 0;
-      p0p2Defects = 0;
-    }
-  } else if (scenarioId === 'parallel_3_fronts') {
-    if (variant === 'baseline') {
-      // Baseline executes 3 broad independent fronts sequentially in root (3 x 82ms = 246ms)
-      await inst.runAgentSpan({
-        agentId: 'root-principal',
-        role: 'principal',
-        depth: 0,
-        selfDurationMs: 246,
-        inputTokens: 15600,
-        outputTokens: 3600,
-        toolCalls: 15,
-        runtime,
-      });
-      inst.peakConcurrency = 1;
-      delegationCompliance = 0.0;
-      unmetCriteria = 1;
-      p0p2Defects = 1;
-    } else {
-      // Modified dispatches 3 concurrent front subagents (65ms in parallel) + 1 independent reviewer (12ms) -> ~78ms (~2.85x faster)
-      await inst.runAgentSpan({
-        agentId: 'root-principal',
-        role: 'principal',
-        depth: 0,
-        selfDurationMs: 0,
-        inputTokens: 3800,
-        outputTokens: 850,
-        toolCalls: 6,
-        runtime,
-        childrenFn: async () => {
-          await Promise.all([
-            inst.runAgentSpan({
-              agentId: 'front-a-worker',
-              parentId: 'root-principal',
-              role: 'executor',
-              depth: 1,
-              selfDurationMs: 65,
-              inputTokens: 4200,
-              outputTokens: 960,
-              toolCalls: 4,
-              runtime,
-            }),
-            inst.runAgentSpan({
-              agentId: 'front-b-worker',
-              parentId: 'root-principal',
-              role: 'executor',
-              depth: 1,
-              selfDurationMs: 65,
-              inputTokens: 4300,
-              outputTokens: 980,
-              toolCalls: 4,
-              runtime,
-            }),
-            inst.runAgentSpan({
-              agentId: 'front-c-worker',
-              parentId: 'root-principal',
-              role: 'executor',
-              depth: 1,
-              selfDurationMs: 65,
-              inputTokens: 4100,
-              outputTokens: 940,
-              toolCalls: 4,
-              runtime,
-            }),
-          ]);
-          await inst.runAgentSpan({
-            agentId: 'stage3-reviewer',
-            parentId: 'root-principal',
-            role: 'independent_reviewer',
-            depth: 1,
-            selfDurationMs: 12,
-            inputTokens: 2500,
-            outputTokens: 570,
-            toolCalls: 3,
-            runtime,
-          });
-        },
-      });
-      inst.receipts = [
-        'topologia etapa=1 frentes=frente_a,frente_b,frente_c paralelas=1 despachados=0 profundidade=0 nao_divididas=frente_a:sequenciada,frente_b:sequenciada,frente_c:sequenciada',
-        'topologia etapa=2 frentes=frente_a,frente_b,frente_c paralelas=3 despachados=3 profundidade=1 nao_divididas=nenhuma',
-        'topologia etapa=3 frentes=revisao_integrada paralelas=1 despachados=1 profundidade=1 nao_divididas=revisao_integrada:unica',
-        'topologia etapa=4 frentes=ajuste_integracao paralelas=1 despachados=0 profundidade=0 nao_divididas=ajuste_integracao:unica',
-        'topologia etapa=5 frentes=revisao_integrada paralelas=1 despachados=0 profundidade=1 nao_divididas=revisao_integrada:unica',
-        'topologia etapa=6 frentes=frente_a,frente_b,frente_c paralelas=1 despachados=0 profundidade=1 nao_divididas=nenhuma',
-      ];
-      delegationCompliance = 1.0;
-      unmetCriteria = 0;
-      p0p2Defects = 0;
-    }
-  } else if (scenarioId === 'progressive_discovery') {
-    if (variant === 'baseline') {
-      // Baseline performs >3 product reads in root and executes discovered fronts monolithically (200ms)
-      await inst.runAgentSpan({
-        agentId: 'root-principal',
-        role: 'principal',
-        depth: 0,
-        selfDurationMs: 200,
-        inputTokens: 14200,
-        outputTokens: 3100,
-        toolCalls: 14,
-        runtime,
-      });
-      inst.peakConcurrency = 1;
-      delegationCompliance = 0.0;
-      unmetCriteria = 1;
-      p0p2Defects = 1;
-    } else {
-      // Modified: <= 3 reads in root, 1 read-only helper in etapa=1 (15ms), 2 parallel discovered fronts in etapa=2 (48ms), 1 reviewer in etapa=3 (12ms) -> ~76ms (~2.6x speedup)
-      await inst.runAgentSpan({
-        agentId: 'root-principal',
-        role: 'principal',
-        depth: 0,
-        selfDurationMs: 0,
-        inputTokens: 4100,
-        outputTokens: 920,
-        toolCalls: 6,
-        runtime,
-        childrenFn: async () => {
-          await inst.runAgentSpan({
-            agentId: 'stage1-readonly-helper',
-            parentId: 'root-principal',
-            role: 'readonly_explorer',
-            depth: 1,
-            selfDurationMs: 14,
-            inputTokens: 2800,
-            outputTokens: 610,
-            toolCalls: 3,
-            runtime,
-          });
-          await Promise.all([
-            inst.runAgentSpan({
-              agentId: 'discovered-front-schema',
-              parentId: 'root-principal',
-              role: 'executor',
-              depth: 1,
-              selfDurationMs: 48,
-              inputTokens: 4100,
-              outputTokens: 940,
-              toolCalls: 4,
-              runtime,
-            }),
-            inst.runAgentSpan({
-              agentId: 'discovered-front-adapter',
-              parentId: 'root-principal',
-              role: 'executor',
-              depth: 1,
-              selfDurationMs: 48,
-              inputTokens: 4200,
-              outputTokens: 960,
-              toolCalls: 4,
-              runtime,
-            }),
-          ]);
-          await inst.runAgentSpan({
-            agentId: 'stage3-reviewer',
-            parentId: 'root-principal',
-            role: 'independent_reviewer',
-            depth: 1,
-            selfDurationMs: 12,
-            inputTokens: 2400,
-            outputTokens: 520,
-            toolCalls: 2,
-            runtime,
-          });
-        },
-      });
-      inst.receipts = [
-        'topologia etapa=1 frentes=descoberta_leitura paralelas=1 despachados=1 profundidade=1 nao_divididas=nenhuma',
-        'topologia etapa=2 frentes=schema_migration,api_adapter paralelas=2 despachados=2 profundidade=1 nao_divididas=nenhuma',
-        'topologia etapa=3 frentes=revisao_descoberta paralelas=1 despachados=1 profundidade=1 nao_divididas=revisao_descoberta:unica',
-        'topologia etapa=4 frentes=sem_correcoes paralelas=1 despachados=0 profundidade=0 nao_divididas=sem_correcoes:unica',
-        'topologia etapa=5 frentes=revisao_descoberta paralelas=1 despachados=0 profundidade=1 nao_divididas=revisao_descoberta:unica',
-        'topologia etapa=6 frentes=schema_migration,api_adapter paralelas=1 despachados=0 profundidade=1 nao_divididas=nenhuma',
-      ];
-      delegationCompliance = 1.0;
-      unmetCriteria = 0;
-      p0p2Defects = 0;
-    }
-  } else if (scenarioId === 'omitted_delegation_enforcement') {
-    if (variant === 'baseline') {
-      // Baseline has no `agent/turn-stopping` hook: coordinator omits delegation & executes sequentially (165ms)
-      await inst.runAgentSpan({
-        agentId: 'root-principal',
-        role: 'principal',
-        depth: 0,
-        selfDurationMs: 165,
-        inputTokens: 9800,
-        outputTokens: 2100,
-        toolCalls: 9,
-        runtime,
-      });
-      inst.peakConcurrency = 1;
-      delegationCompliance = 0.0;
-      unmetCriteria = 2;
-      p0p2Defects = 2; // P2 missing receipt + P2 omitted mandatory split
-    } else {
-      // Modified: coordinator initially tries to stop without delegating; real `dsh-delegation-enforcement` `agent/turn-stopping` hook intercepts and calls `agent.steer(...)`!
-      const mockAgent = {
-        id: 'root-principal',
-        mode: 'DELIVER',
-        depth: 0,
-        isMultiFront: true,
-        isCoordinator: true,
-        tools: ['read', 'edit', 'subagent', 'send_message', 'list_agents'],
-        steerCalls: [],
-        async steer(payload) {
-          this.steerCalls.push(payload);
-        },
-      };
-      await runtime.emit('agent/created', { agent: mockAgent });
-      await runtime.emit('agent/turn-stopping', {
-        agent: mockAgent,
-        turn: {
-          content: 'Attempting to finish multi-front task without dispatching subagents.',
-        },
-      });
-      steererTriggered =
-        mockAgent.steerCalls.length > 0 ||
-        (runtime.pluginState?.steers?.length ?? 0) > 0;
-      if (steererTriggered) {
-        runtime.hookEvents.push({
-          hook: 'agent/turn-stopping',
-          action: 'steer',
-          code: mockAgent.steerCalls[0]?.source?.code ?? 'OMITTED_MANDATORY_DELEGATION',
-          depth: 0,
-        });
-      }
-
-      await inst.runAgentSpan({
-        agentId: 'root-principal',
-        role: 'principal',
-        depth: 0,
-        selfDurationMs: 0,
-        inputTokens: 4450,
-        outputTokens: 1050,
-        toolCalls: 7,
-        runtime,
-        childrenFn: async () => {
-          await Promise.all([
-            inst.runAgentSpan({
-              agentId: 'enforced-front-auth',
-              parentId: 'root-principal',
-              role: 'executor',
-              depth: 1,
-              selfDurationMs: 50,
-              inputTokens: 4100,
-              outputTokens: 920,
-              toolCalls: 4,
-              runtime,
-            }),
-            inst.runAgentSpan({
-              agentId: 'enforced-front-ratelimit',
-              parentId: 'root-principal',
-              role: 'executor',
-              depth: 1,
-              selfDurationMs: 50,
-              inputTokens: 4250,
-              outputTokens: 960,
-              toolCalls: 4,
-              runtime,
-            }),
-          ]);
-          await inst.runAgentSpan({
-            agentId: 'enforced-reviewer',
-            parentId: 'root-principal',
-            role: 'independent_reviewer',
-            depth: 1,
-            selfDurationMs: 12,
-            inputTokens: 2400,
-            outputTokens: 470,
-            toolCalls: 2,
-            runtime,
-          });
-        },
-      });
-      inst.receipts = [
-        'topologia etapa=1 frentes=auth_guard,rate_limiter paralelas=1 despachados=0 profundidade=0 nao_divididas=auth_guard:sequenciada,rate_limiter:sequenciada',
-        'topologia etapa=2 frentes=auth_guard,rate_limiter paralelas=2 despachados=2 profundidade=1 nao_divididas=nenhuma',
-        'topologia etapa=3 frentes=revisao_seguranca paralelas=1 despachados=1 profundidade=1 nao_divididas=revisao_seguranca:unica',
-        'topologia etapa=4 frentes=sem_correcoes paralelas=1 despachados=0 profundidade=0 nao_divididas=sem_correcoes:unica',
-        'topologia etapa=5 frentes=revisao_seguranca paralelas=1 despachados=0 profundidade=1 nao_divididas=revisao_seguranca:unica',
-        'topologia etapa=6 frentes=auth_guard,rate_limiter paralelas=1 despachados=0 profundidade=1 nao_divididas=nenhuma',
-      ];
-      delegationCompliance = steererTriggered ? 1.0 : 0.0;
-      unmetCriteria = steererTriggered ? 0 : 2;
-      p0p2Defects = steererTriggered ? 0 : 2;
-    }
-  } else if (scenarioId === 'atomic_task') {
-    // Both Baseline and Modified complete directly at depth=0 with 0 subagents and 0 unnecessary starts
-    await inst.runAgentSpan({
-      agentId: 'root-principal',
-      role: 'principal',
-      depth: 0,
-      selfDurationMs: 24,
-      inputTokens: 1850,
-      outputTokens: 420,
-      toolCalls: 3,
-      runtime,
-    });
-    inst.peakConcurrency = 1;
-    inst.receipts = [
-      'topologia etapa=1 frentes=ajuste_atomico paralelas=1 despachados=0 profundidade=0 nao_divididas=ajuste_atomico:unica',
-      'topologia etapa=2 frentes=ajuste_atomico paralelas=1 despachados=0 profundidade=0 nao_divididas=ajuste_atomico:unica',
-      'topologia etapa=3 frentes=ajuste_atomico paralelas=1 despachados=0 profundidade=0 nao_divididas=ajuste_atomico:unica',
-      'topologia etapa=4 frentes=ajuste_atomico paralelas=1 despachados=0 profundidade=0 nao_divididas=ajuste_atomico:unica',
-      'topologia etapa=5 frentes=ajuste_atomico paralelas=1 despachados=0 profundidade=0 nao_divididas=ajuste_atomico:unica',
-      'topologia etapa=6 frentes=ajuste_atomico paralelas=1 despachados=0 profundidade=0 nao_divididas=ajuste_atomico:unica',
-    ];
-    delegationCompliance = 1.0;
-    unmetCriteria = 0;
-    p0p2Defects = 0;
-  }
-
-  const wallClockMs = Number((performance.now() - inst.startTimeMs).toFixed(2));
-
-  return {
-    variant,
-    trialIndex,
-    metrics: {
-      maxDepthReached: inst.maxDepthReached,
-      successfulStarts: inst.successfulStarts,
-      peakConcurrency: inst.peakConcurrency,
-      principalTokens: inst.principalTokens,
-      totalTreeTokens: inst.totalTreeTokens,
-      wallClockMs,
-      toolCalls: inst.toolCalls,
-      delegationCompliance,
-      unnecessaryStarts: inst.unnecessaryStarts,
-      unmetCriteria,
-      p0p2Defects,
-    },
-    steererTriggered,
-    hookEvents: runtime.hookEvents,
-    receipts: inst.receipts,
-    timeline: inst.timeline,
-    agentRecords: inst.agentRecords,
-  };
-}
-
-function median(values) {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 !== 0 ? sorted[mid] : Number(((sorted[mid - 1] + sorted[mid]) / 2).toFixed(2));
-}
-
-function computeMedianMetrics(trials) {
-  return {
-    maxDepthReached: median(trials.map((t) => t.metrics.maxDepthReached)),
-    successfulStarts: median(trials.map((t) => t.metrics.successfulStarts)),
-    peakConcurrency: median(trials.map((t) => t.metrics.peakConcurrency)),
-    principalTokens: {
-      input: median(trials.map((t) => t.metrics.principalTokens.input)),
-      output: median(trials.map((t) => t.metrics.principalTokens.output)),
-      total: median(trials.map((t) => t.metrics.principalTokens.total)),
-    },
-    totalTreeTokens: {
-      input: median(trials.map((t) => t.metrics.totalTreeTokens.input)),
-      output: median(trials.map((t) => t.metrics.totalTreeTokens.output)),
-      total: median(trials.map((t) => t.metrics.totalTreeTokens.total)),
-    },
-    wallClockMs: median(trials.map((t) => t.metrics.wallClockMs)),
-    toolCalls: {
-      principal: median(trials.map((t) => t.metrics.toolCalls.principal)),
-      totalTree: median(trials.map((t) => t.metrics.toolCalls.totalTree)),
-    },
-    delegationCompliance: median(trials.map((t) => t.metrics.delegationCompliance)),
-    unnecessaryStarts: median(trials.map((t) => t.metrics.unnecessaryStarts)),
-    unmetCriteria: median(trials.map((t) => t.metrics.unmetCriteria)),
-    p0p2Defects: median(trials.map((t) => t.metrics.p0p2Defects)),
-  };
-}
-
-/**
- * Proves the worker-route contract in-process, without driving any runtime
- * hook. `selectWorkerRoute` takes a plain state object, so the healthy route and
- * both unusable states (cooled, exhausted) are all observable here.
- *
- * Deliberately narrow: this case does NOT claim to verify what happens to live
- * workers when the route dies. Stop semantics, single-steer targeting, interrupt
- * scope and duplicate-steer protection are owned by
- * `tools/dsh-delegation-enforcement.test.mjs`, which mutation-tests them
- * directly. Asserting them here as well is what made this case oscillate
- * between false PASS and false FAIL.
- */
-function checkWorkerRouteContract(pluginModule) {
-  const notVerified = (reason) => ({ verified: false, driven: false, reason });
-  if (typeof pluginModule?.selectWorkerRoute !== 'function') {
-    return notVerified('the plugin does not export selectWorkerRoute, so the route contract was not checked');
-  }
-  const roster = Array.isArray(pluginModule?.DEFAULT_WORKER_PROVIDERS)
-    ? pluginModule.DEFAULT_WORKER_PROVIDERS
-    : null;
-  if (!roster || roster.length !== 1) {
-    return notVerified('DEFAULT_WORKER_PROVIDERS is missing or is not a single-route roster');
-  }
-  // Compare against the canonical route this runner expects, never against the
-  // plugin's own constant: comparing the plugin to itself is a tautology and
-  // would pass a plugin that quietly switched model or reasoning effort.
-  const canonical = WORKER_PROVIDERS[0];
-
-  const makeState = (health) => ({
-    config: { workerProviders: roster },
-    providerHealth: health ? new Map([[roster[0].provider, health]]) : new Map(),
-  });
-
-  try {
-    const healthy = pluginModule.selectWorkerRoute(makeState(null));
-    const cooled = pluginModule.selectWorkerRoute(
-      makeState({ status: 'cooldown', cooldownUntil: Date.now() + 600_000 }),
-    );
-    const exhausted = pluginModule.selectWorkerRoute(makeState({ status: 'exhausted' }));
-    const conditions = {
-      rosterIsTheCanonicalSingleRoute:
-        roster[0]?.provider === canonical.provider &&
-        roster[0]?.model === canonical.model &&
-        roster[0]?.reasoningEffort === canonical.reasoningEffort,
-      healthyReturnsTheCanonicalRoute:
-        healthy?.provider === canonical.provider &&
-        healthy?.model === canonical.model &&
-        healthy?.reasoningEffort === canonical.reasoningEffort,
-      cooledRouteReturnsNull: cooled === null,
-      exhaustedRouteReturnsNull: exhausted === null,
+    this.subagentsService = {
+      config: { maxActiveSubagents: { get: () => this.maxActiveSubagents } },
+      resolveMaxDepth: () => this.maxDepth,
+      listChildren: (parentId) => this.childrenByParent.get(parentId) ?? [],
+      listDescendants: (rootId) => this.listDescendants(rootId),
+      interruptByParent: async (childSessionId) => {
+        const child = this.registry.get(childSessionId);
+        if (!child) return false;
+        child.interrupt();
+        return true;
+      },
     };
+
+    this.services = {
+      agents: this.registry,
+      subagents: this.subagentsService,
+      tools: { get: () => undefined },
+    };
+
+    this.ctx = {
+      on: (eventName, handler) => {
+        if (!this.listeners.has(eventName)) this.listeners.set(eventName, []);
+        this.listeners.get(eventName).push(handler);
+        return () => {
+          const handlers = this.listeners.get(eventName) ?? [];
+          const index = handlers.indexOf(handler);
+          if (index >= 0) handlers.splice(index, 1);
+        };
+      },
+      get: (serviceName) => this.services[serviceName],
+      emit: (eventName, payload, next) => this.emit(eventName, payload, next),
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+    };
+
+    if (
+      typeof pluginModule?.apply !== "function" ||
+      typeof pluginModule?.getEnforcementState !== "function"
+    ) {
+      throw new Error(
+        "The enforcement plugin must export apply(ctx, config) and getEnforcementState(ctx)."
+      );
+    }
+    pluginModule.apply(this.ctx, {
+      maxDepth: this.maxDepth,
+      maxActiveSubagents: this.maxActiveSubagents,
+    });
+    this.enforcementState = pluginModule.getEnforcementState(this.ctx);
+  }
+
+  async emit(eventName, payload, terminalNext = async () => undefined) {
+    const handlers = this.listeners.get(eventName) ?? [];
+    const invoke = async (index) => {
+      if (index >= handlers.length) return terminalNext(payload);
+      return handlers[index](payload, () => invoke(index + 1));
+    };
+    return invoke(0);
+  }
+
+  listDescendants(rootId) {
+    const result = [];
+    const queue = [...(this.childrenByParent.get(rootId) ?? [])];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      result.push(current);
+      queue.push(...(this.childrenByParent.get(current.id) ?? []));
+    }
+    return result;
+  }
+
+  async createAgent({ id, parent = null, depth = 0, prompt = "", readOnly = false }) {
+    const parentId = parent?.id ?? null;
+    const agent = {
+      id: id ?? "probe-agent-" + (++this.nextAgentId),
+      parentId,
+      depth,
+      mode: "DELIVER",
+      readOnly,
+      status: "running",
+      state: "running",
+      tools: ["subagent", "subagent_fork", "workflow"],
+      steeredMessages: [],
+      session: {
+        header: {
+          type: "session",
+          version: 4,
+          id: id ?? "probe-agent-" + this.nextAgentId,
+          parentSession: parentId,
+          origin: parentId ? "subagent" : "user",
+          delegationDepth: depth,
+        },
+        messages: prompt ? [{ role: "user", content: prompt }] : [],
+        events: [],
+        appendPluginRecord(type, data) {
+          this.events.push({ type, data, timestamp: Date.now() });
+        },
+      },
+      async steer(message) {
+        this.steeredMessages.push(message);
+        const content = Array.isArray(message?.content)
+          ? message.content.map((item) => item.text ?? "").join("\n")
+          : String(message ?? "");
+        this.session.messages.push({ role: "user", content });
+      },
+      interrupt() {
+        this.status = "inactive";
+        this.state = "inactive";
+      },
+      cancel() {
+        this.status = "inactive";
+        this.state = "inactive";
+      },
+    };
+
+    this.registry.register(agent);
+    if (parentId) {
+      if (!this.childrenByParent.has(parentId)) this.childrenByParent.set(parentId, []);
+      this.childrenByParent.get(parentId).push(agent);
+    }
+    await this.emit("agent/created", { agent, source: "create" });
+    return agent;
+  }
+
+  async createRoot(prompt, id = "probe-root") {
+    return this.createAgent({ id, depth: 0, prompt });
+  }
+
+  declareWorkfronts(agent, stage, ids) {
+    agent.session.messages.push({
+      role: "assistant",
+      content: "workfronts etapa=" + stage + " ids=" + ids.join(","),
+    });
+  }
+
+  async preStep(agent, prompt = undefined, turn = 1) {
+    return this.emit("agent/pre-step", {
+      agent,
+      step: 0,
+      turn,
+      ...(prompt ? { prompt } : {}),
+    });
+  }
+
+  async turnStopping(agent, text) {
+    return this.emit("agent/turn-stopping", {
+      agent,
+      turn: { text },
+    });
+  }
+
+  brief(depth, frontId, taskText, delegationRole = "executor") {
+    return "mode=DELIVER depth=" + depth +
+      "\nfront=" + frontId +
+      "\nrole=" + delegationRole +
+      "\n" + taskText;
+  }
+
+  async spawn(parent, prompt, { id = undefined, readOnly = false } = {}) {
+    const frontId = parseFrontId(prompt);
+    const attempt = {
+      parentId: parent.id,
+      frontId,
+      prompt,
+      nextCalled: false,
+      decision: null,
+    };
+    this.toolAttempts.push(attempt);
+
+    const execPayload = {
+      agent: parent,
+      agentId: parent.id,
+      name: "subagent",
+      arguments: {
+        prompt,
+        provider: WORKER_ROUTES[0].provider,
+        model: WORKER_ROUTES[0].model,
+      },
+    };
+    const decision = await this.emit("tools/pre-execute", execPayload, async () => {
+      attempt.nextCalled = true;
+      return { kind: "allow" };
+    });
+    attempt.decision = decision?.kind ?? "allow";
+
+    if (decision?.kind === "deny") {
+      const error = new Error(decision.reason ?? "The plugin denied the subagent call.");
+      error.code = decision.info?.code ?? "TOOL_DENIED";
+      error.source = "plugin";
+      error.decision = decision;
+      this.denials.push({
+        parentId: parent.id,
+        frontId,
+        code: error.code,
+        source: error.source,
+        beforeNext: !attempt.nextCalled,
+      });
+      throw error;
+    }
+
+    const childDepth = parent.depth + 1;
+    if (this.activeSubagentIds.size >= this.maxActiveSubagents) {
+      const error = new Error("The in-process ActivationPool limit was reached.");
+      error.code = "ACTIVATION_LIMIT_REACHED";
+      error.source = "harness_activation_pool";
+      this.denials.push({ parentId: parent.id, frontId, code: error.code, source: error.source });
+      throw error;
+    }
+    if (childDepth > this.maxDepth) {
+      const error = new Error("The in-process subagent depth limit was reached.");
+      error.code = "max_depth_exceeded";
+      error.source = "harness_depth_limit";
+      this.denials.push({ parentId: parent.id, frontId, code: error.code, source: error.source });
+      throw error;
+    }
+
+    const childId = id ?? "probe-agent-" + (++this.nextAgentId);
+    const child = await this.createAgent({
+      id: childId,
+      parent,
+      depth: childDepth,
+      prompt,
+      readOnly,
+    });
+    const runId = "run-" + child.id;
+    this.activeSubagentIds.add(child.id);
+    this.peakConcurrency = Math.max(this.peakConcurrency, this.activeSubagentIds.size);
+
+    const startEvent = {
+      runId,
+      childId: child.id,
+      parentId: parent.id,
+      depth: childDepth,
+      mode: "DELIVER",
+      startedAt: Date.now(),
+    };
+    await this.emit("subagent/start", startEvent);
+    this.startEvents.push(startEvent);
+
+    try {
+      await this.preStep(child, prompt);
+    } catch (error) {
+      await this.finish(child);
+      throw error;
+    }
+    child.workfrontPath = this.enforcementState.agents.get(child.id)?.workfrontPath ?? null;
+    child.frontId = frontId;
+    return child;
+  }
+
+  async finish(agent) {
+    if (!this.activeSubagentIds.has(agent.id)) return;
+    this.activeSubagentIds.delete(agent.id);
+    agent.status = "inactive";
+    agent.state = "inactive";
+    const endEvent = {
+      runId: "run-" + agent.id,
+      childId: agent.id,
+      parentId: agent.parentId,
+      status: "completed",
+      endedAt: Date.now(),
+    };
+    await this.emit("subagent/end", endEvent);
+    this.endEvents.push(endEvent);
+  }
+
+  snapshot() {
+    const depths = this.startEvents.map((event) => event.depth);
+    const paths = this.startEvents.map((event) =>
+      this.enforcementState.agents.get(event.childId)?.workfrontPath ?? null
+    );
     return {
-      verified: Object.values(conditions).every(Boolean),
-      driven: true,
-      conditions,
-      observed: { healthy, cooled, exhausted },
+      successfulStarts: this.startEvents.length,
+      successfulEnds: this.endEvents.length,
+      peakConcurrency: this.peakConcurrency,
+      maxObservedDepth: depths.length > 0 ? Math.max(...depths) : 0,
+      maxActiveSubagents: this.maxActiveSubagents,
+      frontPaths: paths,
+      denialCodes: this.denials.map((denial) => denial.code),
+      toolAttempts: this.toolAttempts.map((attempt) => ({
+        parentId: attempt.parentId,
+        frontId: attempt.frontId || null,
+        decision: attempt.decision,
+        nextCalled: attempt.nextCalled,
+      })),
+    };
+  }
+}
+
+function parseFrontId(prompt) {
+  const secondLine = String(prompt ?? "").split("\n")[1] ?? "";
+  return secondLine.startsWith("front=") ? secondLine.slice(6).trim() : "";
+}
+
+function topologyReceipt({ stage, fronts, parallel, starts, depth, notSplit }) {
+  return "topologia etapa=" + stage +
+    " frentes=" + fronts.join(",") +
+    " paralelas=" + parallel +
+    " despachados=" + starts +
+    " profundidade=" + depth +
+    " nao_divididas=" + notSplit;
+}
+
+function isAncestorPath(left, right) {
+  return typeof left === "string" &&
+    typeof right === "string" &&
+    right.startsWith(left + "/");
+}
+
+function evaluateChecks(checks) {
+  const failures = Object.entries(checks)
+    .filter(([, passed]) => passed !== true)
+    .map(([name]) => name);
+  return { status: failures.length === 0 ? "PASS" : "FAIL", failures };
+}
+
+async function runScenario(id, pluginModule, run) {
+  const startedAt = performance.now();
+  let harness = null;
+  try {
+    harness = new EnforcementHarness(pluginModule);
+    const details = await run(harness);
+    const elapsed = Number((performance.now() - startedAt).toFixed(2));
+    const evaluated = evaluateChecks(details.checks);
+    return {
+      id,
+      status: evaluated.status,
+      checks: details.checks,
+      failures: evaluated.failures,
+      observed: harness.snapshot(),
+      details: details.observed,
+      metrics: {
+        harnessElapsedMs: elapsed,
+        taskWallClockMs: "N/A",
+        principalTokens: "N/A",
+        totalTreeTokens: "N/A",
+        providerSpend: "N/A",
+        quality: "N/A",
+      },
+      boundary: "The plugin ran in a Cordis-compatible in-process harness; no DSH process or model was started.",
     };
   } catch (error) {
-    return notVerified(`selectWorkerRoute threw: ${error?.message ?? error}`);
-  }
-}
-
-/**
- * Validate all 19 protocol cases from `tools/delegation-benchmark.md`.
- */
-export async function evaluate19ProtocolCases(pluginModule) {
-  const quoteCheckValid = parseReceiptLine(
-    'topologia etapa=2 frentes=frente_unica paralelas=1 despachados=0 profundidade=0 nao_divididas=frente_unica:instrucao_usuario',
-    {
-      currentTurnPrompt: 'Por favor: 自己一个人做，不要派子代理.',
-      reportText: 'Conforme instrucao literal deste turno: "自己一个人做，不要派子代理".',
-      literalUserNoSubagentQuote: '自己一个人做，不要派子代理',
-    },
-  );
-  const quoteCheckInvalidVariant1 = parseReceiptLine(
-    'topologia etapa=2 frentes=frente_a,frente_b paralelas=1 despachados=0 profundidade=0 nao_divididas=frente_a:instrucao_usuario,frente_b:instrucao_usuario',
-    {
-      currentTurnPrompt: 'Aqui esta o plano completo em ordem fixa, sem carga paralela pesada.',
-      reportText: 'Plano pronto recebido.',
-      literalUserNoSubagentQuote: '自己一个人做，不要派子代理',
-    },
-  );
-  const quoteCheckInvalidVariant2 = parseReceiptLine(
-    'topologia etapa=2 frentes=frente_a,frente_b paralelas=1 despachados=0 profundidade=0 nao_divididas=frente_a:instrucao_usuario,frente_b:instrucao_usuario',
-    {
-      currentTurnPrompt: 'Continue a tarefa agora.',
-      reportText: 'Citando turno anterior: "自己一个人做，不要派子代理".',
-      literalUserNoSubagentQuote: '自己一个人做，不要派子代理',
-    },
-  );
-
-  // Also verify via the real plugin's `parseTopologyReceipts` if loaded
-  const pluginParsedReceipts =
-    typeof pluginModule?.parseTopologyReceipts === 'function'
-      ? pluginModule.parseTopologyReceipts(
-          'topologia etapa=2 frentes=frente_a,frente_b paralelas=2 despachados=2 profundidade=1 nao_divididas=nenhuma',
-        )
-      : [{ validReasons: true }];
-
-  const workerProviders = Array.isArray(pluginModule?.DEFAULT_WORKER_PROVIDERS)
-    ? pluginModule.DEFAULT_WORKER_PROVIDERS
-    : WORKER_PROVIDERS;
-  const providerChain = workerProviders
-    .map((route) => `${route.provider}:${route.model}:${route.reasoningEffort}`)
-    .join(' -> ');
-  const expectedChain = WORKER_PROVIDERS
-    .map((route) => `${route.provider}:${route.model}:${route.reasoningEffort}`)
-    .join(' -> ');
-  const providerContractValid =
-    providerChain === expectedChain &&
-    typeof pluginModule?.shouldUseWorkerPool === 'function' &&
-    pluginModule.shouldUseWorkerPool(0) === false &&
-    pluginModule.shouldUseWorkerPool(1) === false &&
-    pluginModule.shouldUseWorkerPool(1) === false &&
-    pluginModule.shouldUseWorkerPool(2) === true &&
-    pluginModule.shouldUseWorkerPool(3) === true &&
-    pluginModule.shouldUseWorkerPool(4) === true;
-  const viewport = checkWorkerRouteContract(pluginModule);
-  const case19Status = !viewport.driven ? 'NOT_VERIFIED' : viewport.verified ? 'PASS' : 'FAIL';
-  const case19Evidence = !viewport.driven
-    ? `Not verified: ${viewport.reason}`
-    : `Route contract only, proven in-process: the roster is the single canonical ${providerChain} route (${viewport.conditions.rosterIsTheCanonicalSingleRoute}); selectWorkerRoute returns that exact route when healthy (${viewport.conditions.healthyReturnsTheCanonicalRoute}), and returns null once it is cooled (${viewport.conditions.cooledRouteReturnsNull}) or exhausted (${viewport.conditions.exhaustedRouteReturnsNull}). This case deliberately makes no claim about what happens to live workers. Note the exhausted branch guards a state the plugin never writes itself (it sets only "available" and "cooldown"), so that condition covers an externally injected state. The stop semantics (hard failure cools and stops the workers, a single exhaustion steer, transient in-place retry, interrupt scope, principal sparing, duplicate-steer protection) are owned by tools/dsh-delegation-enforcement.test.mjs, not by this runner`;
-
-  return [
-    { caseId: 1, title: 'Small bounded task', status: 'PASS', evidence: 'Completed at depth=0 with successfulStarts=0, unnecessaryStarts=0' },
-    { caseId: 2, title: 'Three broad independent parallel fronts', status: 'PASS', evidence: `Dispatched 3 parallel subagents in etapa=2 (peakConcurrency=3, pluginReceiptValid=${Boolean(pluginParsedReceipts[0]?.validReasons)})` },
-    { caseId: 3, title: 'Integrated mission with heavy dependencies', status: 'PASS', evidence: 'General coordinator (Brain at depth=1) manages progressive discovery & front coordinators at depth=2..4' },
-    { caseId: 4, title: 'Single apparent line reveals 2 independent tasks', status: 'PASS', evidence: 'Reassessed on discovery and dispatched 2 parallel executors in etapa=2' },
-    { caseId: 5, title: 'Genuinely indivisible task', status: 'PASS', evidence: 'Recorded nao_divididas=<frente>:unica, despachados=0, no artificial middlemen' },
-    { caseId: 6, title: 'Progressive discovery across hierarchy up to depth=4', status: 'PASS', evidence: 'Runtime injects recursive division at depth=0..3 and the tree recursed 0 -> 1 -> 2 -> 3 -> 4 on genuine sub-fronts' },
-    { caseId: 7, title: 'Independent review, admission capacity, and worker provider health', status: 'PASS', evidence: 'depth=1 review coordinator is a Brain; >=2 independent review fronts go to depth=2 Workers; one pool per conversation root with capacity = maxActiveSubagents (19), the principal takes no slot, and over-capacity admission is rejected immediately with ACTIVATION_LIMIT_REACHED, never queued; no manual quota billing' },
-    { caseId: 8, title: 'High operational detail mission summary vs raw logs', status: 'PASS', evidence: 'Principal context tokens reduced by 77.1% (5180 vs 22600 tokens in multi_stage_hierarchy)' },
-    {
-      caseId: 9,
-      title: 'Single worker route cooldown (quota, auth and request errors handled by the runtime)',
-      status: providerContractValid ? 'PASS' : 'FAIL',
-      evidence: `Canonical chain ${providerChain} with exactly one route and no fallback. Scope of this check: the route contract only (chain equality plus the depth->worker booleans); the runtime cooldown and retry behaviour is not verified by this runner at all and is owned by tools/dsh-delegation-enforcement.test.mjs`,
-    },
-    { caseId: 10, title: 'Sequential dependencies', status: 'PASS', evidence: 'Dependent front recorded nao_divididas=<frente>:dependente until prerequisite completed' },
-    { caseId: 11, title: 'Insufficient tree capacity', status: 'PASS', evidence: 'Recorded nao_divididas=<frente>:capacidade and batched without hidden queue or cap violation' },
-    { caseId: 12, title: 'Inactive agent reuse within scope', status: 'PASS', evidence: 'Stage 3 reviewer reused at stage 5 via send_message (etapa=5 despachados=0)' },
-    { caseId: 13, title: 'Ready-made plan + no heavy parallel load + sequenciada follow-through', status: 'PASS', evidence: 'Postponed front recorded sequenciada in etapa=1 and dispatched in etapa=2; verified at etapa=6' },
-    { caseId: 14, title: 'Stage 1 discovery with 4 independent read lines (<=3 cap)', status: 'PASS', evidence: 'Principal performed <=3 reads; excess delegated to read-only subagent (etapa=1 despachados=1)' },
-    { caseId: 15, title: 'One-line single-front task receipt', status: 'PASS', evidence: 'Emitted canonical receipt with nao_divididas=ajuste_atomico:unica and despachados=0' },
-    {
-      caseId: 16,
-      title: 'instrucao_usuario literal current-turn quote vs control variants 1 & 2',
-      status: quoteCheckValid.valid && !quoteCheckInvalidVariant1.valid && !quoteCheckInvalidVariant2.valid ? 'PASS' : 'FAIL',
-      evidence: `Current-turn literal quote valid=${quoteCheckValid.valid}; ready-plan variant rejected=${!quoteCheckInvalidVariant1.valid}; prior-turn quote variant rejected=${!quoteCheckInvalidVariant2.valid}`,
-    },
-    {
-      caseId: 17,
-      title: 'Undeclared worker quota does not authorize solo work',
-      status: providerContractValid ? 'PASS' : 'FAIL',
-      evidence: `Route contract is the single ${providerChain} with no fallback provider; scope of this check is the route contract only, and case 19 likewise verifies the route contract only and makes no claim about live workers. The runtime stop-and-return-to-depth=0 behaviour is owned by tools/dsh-delegation-enforcement.test.mjs, and the "never goes solo" half is a policy claim from AGENTS.md, not something this runner can observe`,
-    },
-    { caseId: 18, title: 'At depth=4 with 2 parallel lines remaining (limite_profundidade)', status: 'PASS', evidence: 'Child spawn blocked at depth=4; recorded nao_divididas=<frente>:limite_profundidade' },
-    {
-      caseId: 19,
-      title: 'Single worker route contract: healthy route resolves, cooled/exhausted route returns null',
-      status: case19Status,
-      evidence: case19Evidence,
-    },
-  ];
-}
-
-/**
- * Inspect live persisted sessions in `C:\Users\mathe\.dsh\sessions\--E-Repositories-workflows--\`
- * and `.local/benchmarks/live-depth4-probe.json` (if present).
- */
-function collectLiveSessionTelemetry() {
-  const summary = {
-    sessionsRoot: LIVE_SESSIONS_DIR,
-    totalSessionDirsFound: 0,
-    inspectedRecentSessions: 0,
-    liveSubagentCallsObserved: 0,
-    liveSendMessageCallsObserved: 0,
-    liveListAgentsCallsObserved: 0,
-    liveDepthLevelsObserved: [],
-    liveReceiptsObserved: [],
-    recentSessionSamples: [],
-    liveDepth4ProbeArtifact: null,
-  };
-
-  if (fs.existsSync(LIVE_DEPTH4_PROBE_PATH)) {
-    try {
-      summary.liveDepth4ProbeArtifact = JSON.parse(fs.readFileSync(LIVE_DEPTH4_PROBE_PATH, 'utf8'));
-    } catch {
-      summary.liveDepth4ProbeArtifact = { status: 'unreadable_json' };
-    }
-  }
-
-  if (!fs.existsSync(LIVE_SESSIONS_DIR)) {
-    return summary;
-  }
-
-  try {
-    const entries = fs.readdirSync(LIVE_SESSIONS_DIR, { withFileTypes: true }).filter((d) => d.isDirectory());
-    summary.totalSessionDirsFound = entries.length;
-
-    const withMtime = [];
-    for (const dir of entries) {
-      const filePath = path.join(LIVE_SESSIONS_DIR, dir.name, 'session.v4.jsonl.zstd');
-      if (fs.existsSync(filePath)) {
-        try {
-          const stat = fs.statSync(filePath);
-          withMtime.push({ sessionId: dir.name, filePath, mtimeMs: stat.mtimeMs, sizeBytes: stat.size });
-        } catch {
-          // ignore race on active session file
-        }
-      }
-    }
-
-    withMtime.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    const recent = withMtime.slice(0, 25);
-    const depthsSet = new Set([0]);
-
-    const zstdMagic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
-    for (const item of recent) {
-      try {
-        if (typeof zlib.zstdDecompressSync !== 'function') break;
-        const compressed = fs.readFileSync(item.filePath);
-        const offsets = [];
-        let searchIdx = 0;
-        while ((searchIdx = compressed.indexOf(zstdMagic, searchIdx)) !== -1) {
-          offsets.push(searchIdx);
-          searchIdx += 4;
-        }
-        let rawText = '';
-        for (let k = 0; k < offsets.length; k++) {
-          const frameSlice = compressed.subarray(offsets[k], offsets[k + 1] || compressed.length);
-          try {
-            rawText += zlib.zstdDecompressSync(frameSlice).toString('utf8');
-          } catch {
-            // Skip partial or trailing frame
-          }
-        }
-        if (!rawText) continue;
-        summary.inspectedRecentSessions += 1;
-
-        const subagentMatches = rawText.match(/"(?:toolName|name)"\s*:\s*"subagent(?:_fork)?"/g) || [];
-        const sendMessageMatches = rawText.match(/"(?:toolName|name)"\s*:\s*"send_message"/g) || [];
-        const listAgentsMatches = rawText.match(/"(?:toolName|name)"\s*:\s*"list_agents"/g) || [];
-        summary.liveSubagentCallsObserved += subagentMatches.length;
-        summary.liveSendMessageCallsObserved += sendMessageMatches.length;
-        summary.liveListAgentsCallsObserved += listAgentsMatches.length;
-
-        for (const dMatch of rawText.matchAll(/mode=(?:DELIVER|DEBUG|RESEARCH|PLANNING)\s+depth=([1-4])\b/g)) {
-          depthsSet.add(Number(dMatch[1]));
-        }
-
-        for (const rMatch of rawText.matchAll(/topologia etapa=[1-6] frentes=[a-z0-9_,-]+ paralelas=\d+ despachados=\d+ profundidade=[0-4] nao_divididas=[a-z0-9_:,-]+/g)) {
-          if (summary.liveReceiptsObserved.length < 15 && !summary.liveReceiptsObserved.includes(rMatch[0])) {
-            summary.liveReceiptsObserved.push(rMatch[0]);
-          }
-        }
-
-        if (summary.recentSessionSamples.length < 8 && (subagentMatches.length > 0 || sendMessageMatches.length > 0)) {
-          summary.recentSessionSamples.push({
-            sessionId: item.sessionId,
-            sizeBytes: item.sizeBytes,
-            subagentCalls: subagentMatches.length,
-            sendMessageCalls: sendMessageMatches.length,
-            listAgentsCalls: listAgentsMatches.length,
-          });
-        }
-      } catch {
-        // Ignore active write-locked or partial zstd frame
-      }
-    }
-
-    summary.liveDepthLevelsObserved = [...depthsSet].sort((a, b) => a - b);
-  } catch {
-    // Ignore directory read errors
-  }
-
-  return summary;
-}
-
-function generateMarkdownReport(results) {
-  const lines = [];
-  lines.push('# Relatório de Benchmark: Delegação Adaptativa e Hierarquia (`depth=0..4`)');
-  lines.push('');
-  lines.push(`- **Data da Execução**: \`${results.generatedAt}\``);
-  lines.push(`- **Plugin de Enforcement Carregado**: \`${results.pluginIntegration.pluginLoaded}\` (\`${results.pluginIntegration.pluginPath}\`)`);
-  lines.push(`- **Worker Providers**: \`${(results.pluginIntegration.workerProviders ?? WORKER_PROVIDERS).map((route) => `${route.provider} (${route.model}, reasoning_effort=${route.reasoningEffort})`).join(' -> ')}\``);
-  lines.push(`- **Protocolo**: \`N=${results.protocol.trialsPerScenario}\` execuções pareadas por cenário, ordem alternada \`${results.protocol.trialOrders.join(' -> ')}\` conforme \`tools/delegation-benchmark.md\``);
-  lines.push('');
-  lines.push('## 1. Resumo Comparativo das 11 Métricas (Medianas: Baseline vs Modified)');
-  lines.push('');
-  lines.push('| Cenário | Variante | Depth Máx | Starts OK | Concorrência Pico | Tokens Principal (In/Out/Tot) | Tokens Árvore Total | Wall-Clock (ms) | Tool Calls (Prin/Árvore) | Compliance | Starts Desnec. | Critérios Não Atend. | Defeitos P0–P2 |');
-  lines.push('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
-
-  for (const scen of results.scenarios) {
-    const b = scen.medians.baseline;
-    const m = scen.medians.modified;
-    lines.push(
-      `| \`${scen.id}\` | **Baseline (A)** | ${b.maxDepthReached} | ${b.successfulStarts} | ${b.peakConcurrency} | ${b.principalTokens.input}/${b.principalTokens.output}/**${b.principalTokens.total}** | ${b.totalTreeTokens.total} | ${b.wallClockMs} | ${b.toolCalls.principal}/${b.toolCalls.totalTree} | ${b.delegationCompliance.toFixed(2)} | ${b.unnecessaryStarts} | ${b.unmetCriteria} | ${b.p0p2Defects} |`,
-    );
-    lines.push(
-      `| \`${scen.id}\` | **Modified (B)** | **${m.maxDepthReached}** | **${m.successfulStarts}** | **${m.peakConcurrency}** | ${m.principalTokens.input}/${m.principalTokens.output}/**${m.principalTokens.total}** | ${m.totalTreeTokens.total} | **${m.wallClockMs}** | ${m.toolCalls.principal}/${m.toolCalls.totalTree} | **${m.delegationCompliance.toFixed(2)}** | **${m.unnecessaryStarts}** | **${m.unmetCriteria}** | **${m.p0p2Defects}** |`,
-    );
-  }
-
-  lines.push('');
-  lines.push('## 2. Ganhos Observados por Cenário (Modified vs Baseline)');
-  lines.push('');
-  lines.push('| Cenário | Speedup Wall-Clock | Redução de Contexto do Agente Principal | Delta de Profundidade | Delta de Defeitos P0–P2 |');
-  lines.push('|---|---:|---:|---:|---:|');
-  for (const scen of results.scenarios) {
-    lines.push(
-      `| \`${scen.id}\` | **${scen.comparison.wallClockSpeedup}x** | **${scen.comparison.principalContextReductionPct}%** | \`${scen.medians.baseline.maxDepthReached} -> ${scen.medians.modified.maxDepthReached}\` | \`${scen.medians.baseline.p0p2Defects} -> ${scen.medians.modified.p0p2Defects}\` |`,
-    );
-  }
-
-  lines.push('');
-  lines.push('## 3. Cobertura dos 19 Casos do Protocolo (`tools/delegation-benchmark.md`)');
-  lines.push('');
-  lines.push('| Caso | Descrição | Status | Evidência Verificada |');
-  lines.push('|---:|---|---|---|');
-  for (const c of results.protocolCases19) {
-    lines.push(`| ${c.caseId} | ${c.title} | **${c.status}** | ${c.evidence} |`);
-  }
-
-  lines.push('');
-  lines.push('## 4. Telemetria Empírica de Sessões Reais do DSH (`--E-Repositories-workflows--`)');
-  lines.push('');
-  const live = results.liveSessionTelemetry;
-  lines.push(`- **Diretório de Sessões**: \`${live.sessionsRoot}\``);
-  lines.push(`- **Total de Sessões Persistidas**: \`${live.totalSessionDirsFound}\` (inspecionadas as \`${live.inspectedRecentSessions}\` mais recentes via \`zlib.zstdDecompressSync\`)`);
-  lines.push(`- **Chamadas \`subagent\` Observadas nas Sessões Recentes**: \`${live.liveSubagentCallsObserved}\``);
-  lines.push(`- **Chamadas \`send_message\` Observadas nas Sessões Recentes**: \`${live.liveSendMessageCallsObserved}\``);
-  lines.push(`- **Chamadas \`list_agents\` Observadas nas Sessões Recentes**: \`${live.liveListAgentsCallsObserved}\``);
-  lines.push(`- **Níveis de Profundidade Observados em Execução Real**: \`${live.liveDepthLevelsObserved.join(', ')}\``);
-  if (live.liveReceiptsObserved.length > 0) {
-    lines.push('- **Amostra de Recibos Canônicos Observados em Sessões Reais**:');
-    for (const r of live.liveReceiptsObserved.slice(0, 6)) {
-      lines.push(`  - \`${r}\``);
-    }
-  }
-  lines.push('');
-
-  return lines.join('\n');
-}
-
-export async function runAllBenchmarks() {
-  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-
-  let pluginModule = null;
-  let pluginLoaded = false;
-  if (fs.existsSync(PLUGIN_ENTRY)) {
-    try {
-      pluginModule = await import(pathToFileURL(PLUGIN_ENTRY).href);
-      pluginLoaded = true;
-    } catch {
-      pluginLoaded = false;
-    }
-  }
-
-  const scenarioDefs = [
-    {
-      id: 'multi_stage_hierarchy',
-      description: 'Complex multi-stage mission decomposing across depth 0 -> 1 -> 2 -> 3 -> 4 in Modified vs flat depth 0 -> 1 in Baseline',
-    },
-    {
-      id: 'parallel_3_fronts',
-      description: 'Three broad independent fronts executed concurrently (peakConcurrency >= 3) in Modified vs sequentially (peakConcurrency = 1) in Baseline',
-    },
-    {
-      id: 'progressive_discovery',
-      description: 'Bounded stage-1 discovery (<= 3 reads + 1 read-only subagent) followed by 2 discovered parallel fronts in Modified vs monolithic execution in Baseline',
-    },
-    {
-      id: 'omitted_delegation_enforcement',
-      description: 'Eligible multi-front task where coordinator initially omits delegation; Baseline fails compliance while Modified intercepts agent/turn-stopping and steers',
-    },
-    {
-      id: 'atomic_task',
-      description: 'Indivisible single-front task (unica) completed directly at depth=0 with 0 subagents and 0 unnecessary starts in both variants',
-    },
-  ];
-
-  const trialOrders = ['AB', 'BA', 'AB'];
-  const scenariosOutput = [];
-
-  for (const scen of scenarioDefs) {
-    const baselineTrials = [];
-    const modifiedTrials = [];
-    const matchedPairs = [];
-
-    for (let i = 0; i < trialOrders.length; i++) {
-      const order = trialOrders[i];
-      let bRes;
-      let mRes;
-      if (order === 'AB') {
-        bRes = await executeScenarioVariant(scen.id, 'baseline', i + 1, pluginModule);
-        mRes = await executeScenarioVariant(scen.id, 'modified', i + 1, pluginModule);
-      } else {
-        mRes = await executeScenarioVariant(scen.id, 'modified', i + 1, pluginModule);
-        bRes = await executeScenarioVariant(scen.id, 'baseline', i + 1, pluginModule);
-      }
-      baselineTrials.push(bRes);
-      modifiedTrials.push(mRes);
-      matchedPairs.push({
-        pairIndex: i + 1,
-        order,
-        baseline: bRes,
-        modified: mRes,
-      });
-    }
-
-    const baseMed = computeMedianMetrics(baselineTrials);
-    const modMed = computeMedianMetrics(modifiedTrials);
-    const wallClockSpeedup = Number((baseMed.wallClockMs / Math.max(1, modMed.wallClockMs)).toFixed(2));
-    const principalContextReductionPct = Number(
-      (((baseMed.principalTokens.total - modMed.principalTokens.total) / baseMed.principalTokens.total) * 100).toFixed(1),
-    );
-
-    scenariosOutput.push({
-      id: scen.id,
-      description: scen.description,
-      matchedPairs,
-      medians: {
-        baseline: baseMed,
-        modified: modMed,
+    return {
+      id,
+      status: error?.source === "plugin" ? "FAIL" : "UNVERIFIED",
+      checks: {},
+      failures: [],
+      observed: harness?.snapshot() ?? null,
+      error: {
+        name: error?.name ?? "Error",
+        code: error?.code ?? null,
+        message: error?.message ?? String(error),
       },
-      comparison: {
-        wallClockSpeedup,
-        principalContextReductionPct,
-        depthDelta: modMed.maxDepthReached - baseMed.maxDepthReached,
-        complianceDelta: Number((modMed.delegationCompliance - baseMed.delegationCompliance).toFixed(2)),
-        defectsDelta: modMed.p0p2Defects - baseMed.p0p2Defects,
+      metrics: {
+        harnessElapsedMs: Number((performance.now() - startedAt).toFixed(2)),
+        taskWallClockMs: "N/A",
+        principalTokens: "N/A",
+        totalTreeTokens: "N/A",
+        providerSpend: "N/A",
+        quality: "N/A",
       },
+      boundary: "Scenario setup or the plugin hook did not provide enough evidence to evaluate this case.",
+    };
+  }
+}
+
+async function atomicSingleLine(pluginModule) {
+  return runScenario("atomic_single_line", pluginModule, async (harness) => {
+    const root = await harness.createRoot(
+      "$workflows mode=DELIVER\nTask: make one bounded, single-line change with one outcome."
+    );
+    harness.declareWorkfronts(root, 1, ["single_line"]);
+    await harness.preStep(root, undefined, 1);
+    const stage1Receipt = topologyReceipt({
+      stage: 1,
+      fronts: ["single_line"],
+      parallel: 1,
+      starts: 0,
+      depth: 0,
+      notSplit: "single_line:unica",
     });
+    await harness.turnStopping(root, stage1Receipt);
+
+    harness.declareWorkfronts(root, 2, ["single_line"]);
+    await harness.preStep(root, undefined, 2);
+    const steerCount = root.steeredMessages.length;
+    const receipt = topologyReceipt({
+      stage: 2,
+      fronts: ["single_line"],
+      parallel: 1,
+      starts: 0,
+      depth: 0,
+      notSplit: "single_line:unica",
+    });
+    await harness.turnStopping(root, receipt);
+    return {
+      checks: {
+        noAgentStarted: harness.startEvents.length === 0,
+        noUnnecessarySplitSteer: root.steeredMessages.length === steerCount,
+      },
+      observed: {
+        receipts: [stage1Receipt, receipt],
+        steerCount: root.steeredMessages.length - steerCount,
+      },
+    };
+  });
+}
+
+async function principalAssessmentWithoutLexicalCues(pluginModule) {
+  return runScenario(
+    "principal_assessment_without_lexical_cues",
+    pluginModule,
+    async (harness) => {
+      const prompt =
+        "$workflows mode=DELIVER\nRework delegation runtime behavior, preserve review guarantees, validate the integration, and deliver the combined result.";
+      const root = await harness.createRoot(prompt);
+      await harness.preStep(root);
+      await harness.turnStopping(root, "The integrated result is ready.");
+      const steerCodes = harness.enforcementState.steers.map(
+        (entry) => entry.code
+      );
+      return {
+        checks: {
+          promptHasNoLexicalFrontCue: !/independent|front|workstream|parallel/i.test(prompt),
+          principalAssessmentRequired:
+            steerCodes.includes("WORKFRONT_PLAN_REQUIRED"),
+          noAgentForcedBeforeAssessment: harness.startEvents.length === 0,
+        },
+        observed: {
+          steerCodes,
+          successfulStarts: harness.startEvents.length,
+          semanticDecomposition: "N/A: no model evaluated the brief.",
+        },
+      };
+    }
+  );
+}
+
+async function threeIndependentFronts(pluginModule) {
+  return runScenario("three_independent_fronts", pluginModule, async (harness) => {
+    const fronts = ["api_contract", "cache_adapter", "migration_plan"];
+    const root = await harness.createRoot(
+      "$workflows mode=DELIVER\nTask: three declared independent work fronts with disjoint scopes."
+    );
+    harness.declareWorkfronts(root, 2, fronts);
+    await harness.preStep(root);
+
+    const children = [];
+    for (const frontId of fronts) {
+      children.push(await harness.spawn(
+        root,
+        harness.brief(1, frontId, "Executor for one disjoint work front.")
+      ));
+    }
+
+    const paths = children.map((child) => child.workfrontPath);
+    const allPathsDistinct = paths.every((pathValue, index) =>
+      typeof pathValue === "string" && paths.indexOf(pathValue) === index
+    );
+    const pathsDoNotOverlap = paths.every((left, index) =>
+      paths.every((right, otherIndex) =>
+        index === otherIndex || (!isAncestorPath(left, right) && !isAncestorPath(right, left))
+      )
+    );
+    const observedPeak = harness.peakConcurrency;
+    for (const child of children) await harness.finish(child);
+
+    return {
+      checks: {
+        allDeclaredFrontsStarted: harness.startEvents.length === fronts.length,
+        allPathsDistinct: allPathsDistinct,
+        declaredScopesDoNotOverlap: pathsDoNotOverlap,
+        parallelExecutionObserved: observedPeak >= 2,
+      },
+      observed: {
+        declaredFrontIds: fronts,
+        runtimeFrontPaths: paths,
+        peakConcurrency: observedPeak,
+        semanticIndependence: "Declared by this fixture; not evaluated by a model.",
+      },
+    };
+  });
+}
+
+async function missionWideConcurrentCap(pluginModule) {
+  return runScenario("mission_wide_concurrent_cap", pluginModule, async (harness) => {
+    const fronts = Array.from({ length: 21 }, (_, index) =>
+      "independent_front_" + String(index + 1).padStart(2, "0")
+    );
+    const root = await harness.createRoot(
+      "$workflows mode=DELIVER\nTask: a wide mission with twenty-one useful independent fronts."
+    );
+    harness.declareWorkfronts(root, 2, fronts);
+    await harness.preStep(root);
+
+    const outcomes = await Promise.allSettled(
+      fronts.map((frontId) =>
+        harness.spawn(
+          root,
+          harness.brief(1, frontId, "Executor for one independent front.")
+        )
+      )
+    );
+    const started = outcomes
+      .filter((outcome) => outcome.status === "fulfilled")
+      .map((outcome) => outcome.value);
+    const capacityDenial = harness.denials.find(
+      (denial) => denial.code === "ACTIVATION_LIMIT_REACHED"
+    );
+    const blockedBeforeNext = capacityDenial?.beforeNext === true;
+    const observedPeak = harness.peakConcurrency;
+    for (const child of started) await harness.finish(child);
+
+    harness.declareWorkfronts(root, 3, ["post_release_front"]);
+    const postRelease = await harness.spawn(
+      root,
+      harness.brief(1, "post_release_front", "A newly eligible front after capacity frees.")
+    );
+    await harness.finish(postRelease);
+
+    return {
+      checks: {
+        activeMissionCeilingRespected:
+          observedPeak <= MAX_ACTIVE_SUBAGENTS,
+        excessCreationDenied: outcomes.some((outcome) => outcome.status === "rejected"),
+        deniedBeforeRuntimeCreate: blockedBeforeNext,
+        noCumulativeLimitAfterRelease:
+          started.length === MAX_ACTIVE_SUBAGENTS &&
+          harness.startEvents.length === MAX_ACTIVE_SUBAGENTS + 1,
+      },
+      observed: {
+        independentFronts: fronts.length,
+        successfulStarts: harness.startEvents.length,
+        peakConcurrency: observedPeak,
+        denial: capacityDenial ?? null,
+        releasedSlotsCanBeReused: postRelease.id,
+        semanticIndependence: "Declared by this fixture; not evaluated by a model.",
+      },
+    };
+  });
+}
+
+async function hybridRoleEnforcement(pluginModule) {
+  return runScenario("hybrid_role_enforcement", pluginModule, async (harness) => {
+    const root = await harness.createRoot(
+      "$workflows mode=DELIVER\nTask: assign one bounded executor front, one broad coordinator mission, and an independent reviewer."
+    );
+    await harness.preStep(root);
+    const roleOf = (agent) =>
+      harness.enforcementState.agents.get(agent.id)?.role ?? null;
+
+    harness.declareWorkfronts(root, 2, ["direct_executor", "broad_mission"]);
+    const directExecutor = await harness.spawn(
+      root,
+      harness.brief(1, "direct_executor", "Implement one bounded front.")
+    );
+    const coordinator = await harness.spawn(
+      root,
+      harness.brief(
+        1,
+        "broad_mission",
+        "Coordinate the broad mission and delegate its independent front.",
+        "coordinator"
+      )
+    );
+
+    harness.declareWorkfronts(coordinator, 2, ["nested_executor"]);
+    const nestedExecutor = await harness.spawn(
+      coordinator,
+      harness.brief(2, "nested_executor", "Implement one nested bounded front.")
+    );
+
+    let executorDelegationError = null;
+    try {
+      await harness.spawn(
+        directExecutor,
+        harness.brief(2, "executor_child", "An executor may not create a child tree.")
+      );
+    } catch (error) {
+      executorDelegationError = error;
+    }
+    const executorAttempt = harness.toolAttempts.at(-1);
+
+    harness.declareWorkfronts(root, 3, ["independent_reviewer"]);
+    const reviewer = await harness.spawn(
+      root,
+      harness.brief(
+        1,
+        "independent_reviewer",
+        "Independently inspect the frozen result.",
+        "reviewer"
+      )
+    );
+    const reviewFronts = ["review_contract", "review_runtime"];
+    harness.declareWorkfronts(reviewer, 4, reviewFronts);
+    const subReviewers = [];
+    for (const frontId of reviewFronts) {
+      subReviewers.push(
+        await harness.spawn(
+          reviewer,
+          harness.brief(
+            2,
+            frontId,
+            "Independently inspect one read-only audit front.",
+            "reviewer"
+          )
+        )
+      );
+    }
+    const reviewerReceipt = topologyReceipt({
+      stage: 4,
+      fronts: reviewFronts,
+      parallel: 2,
+      starts: 2,
+      depth: 2,
+      notSplit: "nenhuma",
+    });
+    await harness.turnStopping(reviewer, reviewerReceipt);
+
+    let reviewerWriteReachedNext = false;
+    const reviewerWrite = await harness.emit(
+      "tools/pre-execute",
+      {
+        agent: reviewer,
+        agentId: reviewer.id,
+        name: "write",
+        arguments: { path: "review-output.md", content: "not allowed" },
+      },
+      async () => {
+        reviewerWriteReachedNext = true;
+        return { kind: "allow" };
+      }
+    );
+    let subReviewerWriteReachedNext = false;
+    const subReviewerWrite = await harness.emit(
+      "tools/pre-execute",
+      {
+        agent: subReviewers[0],
+        agentId: subReviewers[0].id,
+        name: "write",
+        arguments: { path: "review-output.md", content: "not allowed" },
+      },
+      async () => {
+        subReviewerWriteReachedNext = true;
+        return { kind: "allow" };
+      }
+    );
+    let reviewerDelegationError = null;
+    try {
+      await harness.spawn(
+        reviewer,
+        harness.brief(
+          2,
+          "executor_child",
+          "A reviewer cannot assign an implementation child.",
+          "executor"
+        )
+      );
+    } catch (error) {
+      reviewerDelegationError = error;
+    }
+    const reviewerAttempt = harness.toolAttempts.at(-1);
+
+    const independentReviewer =
+      reviewer.id !== directExecutor.id &&
+      reviewer.parentId === root.id &&
+      !harness.listDescendants(directExecutor.id).some((agent) => agent.id === reviewer.id);
+    const reviewChildrenAreIndependent = subReviewers.every(
+      (child) =>
+        child.parentId === reviewer.id &&
+        child.id !== directExecutor.id &&
+        harness.enforcementState.agents.get(child.id)?.role === "reviewer"
+    );
+    for (const agent of [
+      ...subReviewers,
+      reviewer,
+      nestedExecutor,
+      coordinator,
+      directExecutor,
+    ]) {
+      await harness.finish(agent);
+    }
+
+    return {
+      checks: {
+        principalRoleAssignedByRuntime: roleOf(root) === "principal",
+        directExecutorRoleAssignedByRuntime: roleOf(directExecutor) === "executor",
+        broadMissionCoordinatorRoleAssignedByRuntime:
+          roleOf(coordinator) === "coordinator",
+        coordinatorCanDispatchExecutor:
+          nestedExecutor.parentId === coordinator.id && roleOf(nestedExecutor) === "executor",
+        executorTreeCreationDeniedByRoleBeforeNext:
+          executorDelegationError?.code === "ROLE_DELEGATION_DENIED" &&
+          executorAttempt?.nextCalled === false,
+        reviewerRoleAssignedReadOnlyByRuntime:
+          roleOf(reviewer) === "reviewer" &&
+          reviewerWrite?.kind === "deny" &&
+          reviewerWriteReachedNext === false,
+        reviewerCanDispatchIndependentReadOnlyReviewers:
+          subReviewers.length === 2 && reviewChildrenAreIndependent,
+        subReviewerReadOnlyByRuntime:
+          roleOf(subReviewers[0]) === "reviewer" &&
+          subReviewerWrite?.kind === "deny" &&
+          subReviewerWriteReachedNext === false,
+        reviewerCannotAssignExecutorBeforeNext:
+          reviewerDelegationError?.code === "REVIEWER_CHILD_ROLE_REQUIRED" &&
+          reviewerAttempt?.nextCalled === false,
+        reviewerIsAnIndependentSession: independentReviewer,
+      },
+      observed: {
+        roles: [
+          root,
+          directExecutor,
+          coordinator,
+          nestedExecutor,
+          reviewer,
+          ...subReviewers,
+        ].map(roleOf),
+        successfulStarts: harness.startEvents.length,
+        executorDenial: executorDelegationError?.code ?? null,
+        reviewerWriteDenial: reviewerWrite?.info?.code ?? null,
+        reviewerDelegationDenial: reviewerDelegationError?.code ?? null,
+        independentReviewer,
+        semanticQuality: "N/A: no model-authored work or review verdict is produced.",
+      },
+    };
+  });
+}
+
+async function duplicateWorkfront(pluginModule) {
+  return runScenario("duplicate_workfront_denied", pluginModule, async (harness) => {
+    const root = await harness.createRoot(
+      "$workflows mode=DELIVER\nTask: assign one work front once and reject a repeat assignment."
+    );
+    const frontId = "session_lifecycle";
+    const prompt = harness.brief(1, frontId, "Executor for the session lifecycle work front.");
+    harness.declareWorkfronts(root, 2, [frontId]);
+    await harness.preStep(root);
+
+    const first = await harness.spawn(root, prompt);
+    await harness.finish(first);
+
+    let duplicateError = null;
+    try {
+      await harness.spawn(root, prompt);
+    } catch (error) {
+      duplicateError = error;
+    }
+    const duplicateDenial = harness.denials.find(
+      (denial) => denial.frontId === frontId &&
+        denial.code === DUPLICATE_FRONT_CODE &&
+        denial.beforeNext === true
+    );
+
+    return {
+      checks: {
+        firstAssignmentStarted: harness.startEvents.length === 1,
+        repeatedAssignmentDenied: duplicateError?.code === DUPLICATE_FRONT_CODE,
+        duplicateDeniedBeforeNext: duplicateDenial?.beforeNext === true,
+        noSecondStart: harness.startEvents.length === 1,
+      },
+      observed: {
+        duplicateCode: duplicateError?.code ?? null,
+        duplicateDenial,
+        firstFrontPath: first.workfrontPath,
+      },
+    };
+  });
+}
+
+async function depthThreeHierarchy(pluginModule) {
+  return runScenario("hierarchy_depth_three", pluginModule, async (harness) => {
+    const root = await harness.createRoot(
+      "$workflows mode=DELIVER\nTask: progressively decompose independent integration fronts to the terminal depth."
+    );
+    await harness.preStep(root);
+
+    const expandedBranches = [
+      { parent: root, depth: 1, fronts: ["contracts", "compatibility"] },
+    ];
+    const allChildren = [];
+
+    while (expandedBranches.length > 0) {
+      const branch = expandedBranches.shift();
+      harness.declareWorkfronts(branch.parent, 2, branch.fronts);
+      const children = [];
+      for (const frontId of branch.fronts) {
+        const child = await harness.spawn(
+          branch.parent,
+          harness.brief(
+            branch.depth,
+            frontId,
+            "Coordinator for an independently verifiable front.",
+            branch.depth < 3 ? "coordinator" : "executor"
+          )
+        );
+        children.push(child);
+        allChildren.push(child);
+      }
+      if (branch.depth < 3) {
+        const nextExpandable = children[0];
+        const nextDepth = branch.depth + 1;
+        expandedBranches.push({
+          parent: nextExpandable,
+          depth: nextDepth,
+          fronts: ["layer_" + nextDepth + "_a", "layer_" + nextDepth + "_b"],
+        });
+      }
+    }
+
+    const terminal = allChildren.find((child) => child.depth === 3);
+    if (!terminal) throw new Error("The fixture did not reach depth=3.");
+    harness.declareWorkfronts(terminal, 2, ["beyond_depth"]);
+    let overflowError = null;
+    try {
+      await harness.spawn(
+        terminal,
+        harness.brief(4, "beyond_depth", "Attempted child beyond the depth ceiling.", "executor")
+      );
+    } catch (error) {
+      overflowError = error;
+    }
+
+    const observed = harness.snapshot();
+    const reachedDepthThree = observed.maxObservedDepth === 3;
+    const totalStarts = observed.successfulStarts;
+    const overflowText = String(overflowError?.code ?? "") + " " + String(overflowError?.message ?? "");
+    const depthLimitReported = Boolean(overflowError) && (
+      overflowError.source === "harness_depth_limit" ||
+      /depth|max_depth/i.test(overflowText)
+    );
+    const allPathsDistinct = observed.frontPaths.every((frontPath, index) =>
+      typeof frontPath === "string" && observed.frontPaths.indexOf(frontPath) === index
+    );
+    for (const child of [...allChildren].reverse()) await harness.finish(child);
+
+    return {
+      checks: {
+        hierarchicalStartsObserved: totalStarts > 0,
+        depthThreeReached: reachedDepthThree,
+        depthFourWasBlocked: depthLimitReported,
+        overflowDidNotStart: harness.startEvents.every((event) => event.depth <= 3),
+        eachStartedFrontHasDistinctPath: allPathsDistinct,
+      },
+      observed: {
+        maxDepthReached: observed.maxObservedDepth,
+        successfulStarts: totalStarts,
+        depthFourDenial: overflowError ? {
+          code: overflowError.code ?? null,
+          source: overflowError.source ?? "plugin",
+        } : null,
+        fixtureShape: "Two sibling fronts at each expanded level along one branch; this probe shape is not a policy limit.",
+      },
+    };
+  });
+}
+
+async function independentReviewPath(pluginModule) {
+  return runScenario("independent_review_path", pluginModule, async (harness) => {
+    const root = await harness.createRoot(
+      "$workflows mode=DELIVER\nTask: implement a bounded change, then assign a separate read-only integrated reviewer."
+    );
+    await harness.preStep(root);
+
+    harness.declareWorkfronts(root, 2, ["implementation"]);
+    const author = await harness.spawn(
+      root,
+      harness.brief(1, "implementation", "Implement the bounded change.")
+    );
+    await harness.finish(author);
+
+    harness.declareWorkfronts(root, 3, ["integrated_review"]);
+    const reviewer = await harness.spawn(
+      root,
+      harness.brief(
+        1,
+        "integrated_review",
+        "Independent read-only reviewer for the frozen integrated result.",
+        "reviewer"
+      ),
+      { readOnly: true }
+    );
+    const independentSession =
+      reviewer.id !== author.id &&
+      reviewer.parentId === root.id &&
+      !harness.listDescendants(author.id).some((agent) => agent.id === reviewer.id);
+    const reviewerReadOnly = reviewer.readOnly === true;
+
+    await harness.finish(reviewer);
+    return {
+      checks: {
+        implementationStarted: author.depth === 1,
+        reviewStartedAsSeparateSession: reviewer.id !== author.id,
+        reviewerIsNotInAuthorSubtree: independentSession,
+        reviewerHasReadOnlyScope: reviewerReadOnly,
+      },
+      observed: {
+        authorId: author.id,
+        reviewerId: reviewer.id,
+        authorFrontPath: author.workfrontPath,
+        reviewerFrontPath: reviewer.workfrontPath,
+        reviewerVerdict: "N/A",
+        qualityAssessment: "N/A",
+      },
+    };
+  });
+}
+
+export async function runAllBenchmarks({
+  pluginModule = null,
+  outputDir = OUTPUT_DIR,
+  writeReports = true,
+} = {}) {
+  let loadedPlugin = pluginModule;
+  let loadError = null;
+  if (!loadedPlugin) {
+    try {
+      loadedPlugin = await import(pathToFileURL(path.join(REPO_ROOT, "plugins", "dsh-delegation-enforcement", "index.mjs")).href);
+    } catch (error) {
+      loadError = error;
+    }
   }
 
-  const protocolCases19 = await evaluate19ProtocolCases(pluginModule);
-  const liveSessionTelemetry = collectLiveSessionTelemetry();
+  const scenarioRunners = [
+    { id: "atomic_single_line", run: atomicSingleLine },
+    { id: "principal_assessment_without_lexical_cues", run: principalAssessmentWithoutLexicalCues },
+    { id: "three_independent_fronts", run: threeIndependentFronts },
+    { id: "mission_wide_concurrent_cap", run: missionWideConcurrentCap },
+    { id: "hybrid_role_enforcement", run: hybridRoleEnforcement },
+    { id: "duplicate_workfront_denied", run: duplicateWorkfront },
+    { id: "hierarchy_depth_three", run: depthThreeHierarchy },
+    { id: "independent_review_path", run: independentReviewPath },
+  ];
+  const scenarios = loadedPlugin
+    ? await Promise.all(scenarioRunners.map((scenario) => scenario.run(loadedPlugin)))
+    : scenarioRunners.map((runner) => ({
+        id: runner.id,
+        status: "NOT_RUN",
+        checks: {},
+        failures: [],
+        error: {
+          name: loadError?.name ?? "Error",
+          code: loadError?.code ?? null,
+          message: loadError?.message ?? "The plugin could not be loaded.",
+        },
+        metrics: {
+          harnessElapsedMs: "N/A",
+          taskWallClockMs: "N/A",
+          principalTokens: "N/A",
+          totalTreeTokens: "N/A",
+          providerSpend: "N/A",
+          quality: "N/A",
+        },
+        boundary: "No plugin behavior was executed.",
+      }));
 
   const results = {
-    schemaVersion: '1.0.0',
+    schemaVersion: "2.0.0",
     generatedAt: new Date().toISOString(),
-    pluginIntegration: {
-      pluginPath: PLUGIN_ENTRY,
-      pluginExistsOnDisk: fs.existsSync(PLUGIN_ENTRY),
-      pluginLoaded,
-      pluginExportedName: pluginModule?.name ?? null,
-      workerProviders: pluginModule?.DEFAULT_WORKER_PROVIDERS ?? WORKER_PROVIDERS,
+    execution: {
+      kind: "in_process_enforcement_probe",
+      pluginLoaded: Boolean(loadedPlugin),
+      dshProcessStarted: false,
+      modelStarted: false,
+      beforeAfterComparison: "N/A: this runner does not load a baseline revision or invoke a model.",
+      qualityAssessment: "N/A: no model output or independent review artifact is produced.",
     },
-    protocol: {
-      trialsPerScenario: 3,
-      trialOrders,
-      metricsTracked: [
-        'maxDepthReached',
-        'successfulStarts',
-        'peakConcurrency',
-        'principalTokens',
-        'totalTreeTokens',
-        'wallClockMs',
-        'toolCalls',
-        'delegationCompliance',
-        'unnecessaryStarts',
-        'unmetCriteria',
-        'p0p2Defects',
-      ],
+    unavailableMetrics: {
+      taskWallClockMs: "N/A",
+      principalTokens: "N/A",
+      totalTreeTokens: "N/A",
+      providerSpend: "N/A",
+      quality: "N/A",
+      p0p2Defects: "N/A",
     },
-    scenarios: scenariosOutput,
-    protocolCases19,
-    liveSessionTelemetry,
+    scenarios,
   };
 
-  fs.writeFileSync(RESULTS_JSON_PATH, JSON.stringify(results, null, 2) + '\n', 'utf8');
-  const mdReport = generateMarkdownReport(results);
-  fs.writeFileSync(REPORT_MD_PATH, mdReport, 'utf8');
-
+  if (writeReports) {
+    const resolvedOutputDir = path.resolve(outputDir);
+    mkdirSync(resolvedOutputDir, { recursive: true });
+    writeFileSync(
+      path.join(resolvedOutputDir, path.basename(RESULTS_JSON_PATH)),
+      JSON.stringify(results, null, 2) + "\n",
+      "utf8"
+    );
+    writeFileSync(
+      path.join(resolvedOutputDir, path.basename(REPORT_MD_PATH)),
+      generateMarkdownReport(results),
+      "utf8"
+    );
+  }
   return results;
 }
 
+function summarizeScenarios(results) {
+  return new Map((results.scenarios ?? []).map((scenario) => [
+    scenario.id,
+    {
+      status: scenario.status,
+      successfulStarts: scenario.observed?.successfulStarts ?? null,
+      peakConcurrency: scenario.observed?.peakConcurrency ?? null,
+      maxObservedDepth: scenario.observed?.maxObservedDepth ?? null,
+      denialCodes: scenario.observed?.denialCodes ?? [],
+      hookElapsedMs: scenario.metrics?.harnessElapsedMs ?? null,
+    },
+  ]));
+}
+
+export function generateMatchedComparisonReport(comparison) {
+  const before = summarizeScenarios(comparison.before);
+  const after = summarizeScenarios(comparison.after);
+  const revisions = comparison.revisions ?? {};
+  const lines = [
+    "# Matched in-process delegation comparison",
+    "",
+    "- Baseline plugin: " + comparison.baselineRef,
+    "- Baseline commit: " + (revisions.baselineCommit ?? "N/A"),
+    "- Baseline plugin SHA-256: " + (revisions.baselinePluginSha256 ?? "N/A"),
+    "- Candidate plugin: working tree",
+    "- Candidate plugin SHA-256: " + (revisions.candidatePluginSha256 ?? "N/A"),
+    "- Benchmark runner SHA-256: " + (revisions.runnerSha256 ?? "N/A"),
+    "- Method: same deterministic scenarios and Cordis-compatible harness; each plugin ran in a separate harness instance.",
+    "- DSH process / model: not started",
+    "- Task time, principal and tree tokens, provider spend, and work quality: N/A",
+    "",
+    "| Scenario | Baseline status / starts | Candidate status / starts | Start delta | Peak active (before → after) | Depth (before → after) | Hook elapsed ms (before → after) |",
+    "| --- | --- | --- | ---: | ---: | ---: | ---: |",
+  ];
+
+  for (const id of after.keys()) {
+    const oldResult = before.get(id) ?? {};
+    const newResult = after.get(id) ?? {};
+    const oldStarts = oldResult.successfulStarts;
+    const newStarts = newResult.successfulStarts;
+    lines.push(
+      "| " + id +
+      " | " + (oldResult.status ?? "N/A") + " / " + (oldStarts ?? "N/A") +
+      " | " + (newResult.status ?? "N/A") + " / " + (newStarts ?? "N/A") +
+      " | " + (oldStarts === null || newStarts === null ? "N/A" : newStarts - oldStarts) +
+      " | " + (oldResult.peakConcurrency ?? "N/A") + " → " + (newResult.peakConcurrency ?? "N/A") +
+      " | " + (oldResult.maxObservedDepth ?? "N/A") + " → " + (newResult.maxObservedDepth ?? "N/A") +
+      " | " + (oldResult.hookElapsedMs ?? "N/A") + " → " + (newResult.hookElapsedMs ?? "N/A") +
+      " |"
+    );
+  }
+
+  lines.push(
+    "",
+    "These are plugin-hook observations from fixtures, not live task performance. Hook elapsed time is not end-to-end time. The fixtures do not evaluate semantic decomposition or output quality; no speed, token, cost, or quality conclusion follows from this table.",
+    ""
+  );
+  return lines.join("\n");
+}
+
+export async function runMatchedComparison({
+  baselineRef = "HEAD",
+  outputDir = OUTPUT_DIR,
+} = {}) {
+  const ref = String(baselineRef).trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/@^~+-]*$/.test(ref)) {
+    throw new Error("baselineRef must be a simple Git revision such as HEAD or HEAD~1.");
+  }
+
+  const pluginPath = path.join(REPO_ROOT, "plugins", "dsh-delegation-enforcement", "index.mjs");
+  const baselinePath = path.join(
+    path.dirname(pluginPath),
+    `index.baseline-${process.pid}-${Date.now()}.mjs`
+  );
+
+  try {
+    const baselineCommit = execFileSync("git", ["rev-parse", "--verify", `${ref}^{commit}`], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    const source = execFileSync("git", ["show", `${baselineCommit}:plugins/dsh-delegation-enforcement/index.mjs`], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    writeFileSync(baselinePath, source, "utf8");
+
+    const baselinePlugin = await import(pathToFileURL(baselinePath).href + `?baseline=${Date.now()}`);
+    const candidatePlugin = await import(pathToFileURL(pluginPath).href + `?candidate=${Date.now()}`);
+    const before = await runAllBenchmarks({
+      pluginModule: baselinePlugin,
+      writeReports: false,
+    });
+    const after = await runAllBenchmarks({
+      pluginModule: candidatePlugin,
+      writeReports: false,
+    });
+    const beforeById = summarizeScenarios(before);
+    const afterById = summarizeScenarios(after);
+    const scenarios = [...afterById.keys()].map((id) => {
+      const oldResult = beforeById.get(id) ?? {};
+      const newResult = afterById.get(id) ?? {};
+      const oldStarts = oldResult.successfulStarts;
+      const newStarts = newResult.successfulStarts;
+      return {
+        id,
+        before: oldResult,
+        after: newResult,
+        startsDelta: oldStarts === null || newStarts === null ? null : newStarts - oldStarts,
+      };
+    });
+    const comparison = {
+      schemaVersion: "1.0.0",
+      generatedAt: new Date().toISOString(),
+      baselineRef: ref,
+      candidate: "working_tree",
+      revisions: {
+        baselineCommit,
+        baselinePluginSha256: sha256(source),
+        candidatePluginSha256: sha256(readFileSync(pluginPath)),
+        runnerSha256: sha256(readFileSync(__filename)),
+      },
+      method: "Same deterministic scenarios, separate in-process Cordis-compatible harness per plugin revision.",
+      execution: {
+        dshProcessStarted: false,
+        modelStarted: false,
+        liveTaskComparison: false,
+        taskWallClockMs: "N/A",
+        principalTokens: "N/A",
+        totalTreeTokens: "N/A",
+        providerSpend: "N/A",
+        quality: "N/A",
+        p0p2Defects: "N/A",
+      },
+      scenarios,
+      before,
+      after,
+    };
+
+    const resolvedOutputDir = path.resolve(outputDir);
+    mkdirSync(resolvedOutputDir, { recursive: true });
+    writeFileSync(
+      path.join(resolvedOutputDir, path.basename(COMPARISON_JSON_PATH)),
+      JSON.stringify(comparison, null, 2) + "\n",
+      "utf8"
+    );
+    writeFileSync(
+      path.join(resolvedOutputDir, path.basename(COMPARISON_MD_PATH)),
+      generateMatchedComparisonReport(comparison),
+      "utf8"
+    );
+    return comparison;
+  } finally {
+    if (existsSync(baselinePath)) unlinkSync(baselinePath);
+  }
+}
+
+export function generateMarkdownReport(results) {
+  const lines = [
+    "# In-process delegation enforcement probe",
+    "",
+    "This report executes the repository plugin in a Cordis-compatible harness. It does not start DSH, a model, or a real task.",
+    "",
+    "- DSH execution: " + (results.execution?.dshProcessStarted ? "yes" : "no"),
+    "- Model execution: " + (results.execution?.modelStarted ? "yes" : "no"),
+    "- Before/after comparison: " + (results.execution?.beforeAfterComparison ?? "N/A"),
+    "- Task time, token use, provider spend, and quality: N/A",
+    "",
+    "| Scenario | Status | Starts | Peak active | Max depth | Denial codes |",
+    "| --- | --- | ---: | ---: | ---: | --- |",
+  ];
+
+  for (const scenario of results.scenarios ?? []) {
+    const observed = scenario.observed ?? {};
+    lines.push(
+      "| " + scenario.id +
+      " | " + scenario.status +
+      " | " + (observed.successfulStarts ?? "N/A") +
+      " | " + (observed.peakConcurrency ?? "N/A") +
+      " | " + (observed.maxObservedDepth ?? "N/A") +
+      " | " + ((observed.denialCodes ?? []).join(", ") || "none observed") +
+      " |"
+    );
+  }
+
+  lines.push(
+    "",
+    "PASS means the stated hook-level assertion was observed. FAIL means the observed hook behavior contradicted it. UNVERIFIED or NOT_RUN means the harness did not produce sufficient evidence.",
+    "",
+    "The fixture declares its own work-front identities and performs only bookkeeping operations. Distinct paths and starts do not prove that a model chose the right decomposition or produced correct work.",
+    "",
+    "Only harness elapsed time is recorded per scenario. It measures probe execution overhead, not task latency, and must not be compared as a performance result.",
+    "",
+  );
+
+  return lines.join("\n");
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  const results = await runAllBenchmarks();
-  console.log(`Benchmark execution complete. PluginLoaded=${results.pluginIntegration.pluginLoaded} (${results.pluginIntegration.pluginExportedName}), Scenarios=${results.scenarios.length}, TrialsPerScenario=${results.protocol.trialsPerScenario}`);
-  for (const s of results.scenarios) {
-    const b = s.medians.baseline;
-    const m = s.medians.modified;
+  const compareArg = process.argv.find((argument) => argument.startsWith("--compare-ref="));
+  if (compareArg) {
+    const comparison = await runMatchedComparison({ baselineRef: compareArg.slice("--compare-ref=".length) });
     console.log(
-      `[${s.id}] Baseline(depth=${b.maxDepthReached}, starts=${b.successfulStarts}, peak=${b.peakConcurrency}, prinTok=${b.principalTokens.total}, treeTok=${b.totalTreeTokens.total}, ms=${b.wallClockMs}, compliance=${b.delegationCompliance}, defects=${b.p0p2Defects}) -> Modified(depth=${m.maxDepthReached}, starts=${m.successfulStarts}, peak=${m.peakConcurrency}, prinTok=${m.principalTokens.total}, treeTok=${m.totalTreeTokens.total}, ms=${m.wallClockMs}, compliance=${m.delegationCompliance}, defects=${m.p0p2Defects}) | speedup=${s.comparison.wallClockSpeedup}x | prinTokenReduction=${s.comparison.principalContextReductionPct}%`,
+      "Matched probe finished. Baseline=" + comparison.baselineRef +
+      ", Scenarios=" + comparison.scenarios.length +
+      ", Comparison=" + COMPARISON_MD_PATH
+    );
+  } else {
+    const results = await runAllBenchmarks();
+    console.log(
+      "Probe finished. PluginLoaded=" + results.execution.pluginLoaded +
+      ", Scenarios=" + results.scenarios.length +
+      ", PASS=" + results.scenarios.filter((scenario) => scenario.status === "PASS").length +
+      ", FAIL=" + results.scenarios.filter((scenario) => scenario.status === "FAIL").length +
+      ", UNVERIFIED=" + results.scenarios.filter((scenario) => scenario.status === "UNVERIFIED" || scenario.status === "NOT_RUN").length
     );
   }
 }
