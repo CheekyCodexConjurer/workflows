@@ -85,7 +85,8 @@ test('scenario 7: independent review and global resource limits remain', () => {
   requireMatch(review, /最终集成结果必须由独立审查者审查/, 'final integration receives independent review');
   requireMatch(review, /至少两条真实独立.{0,60}须按.{0,30}分派/, 'independent review fronts are split when eligible');
   requireMatch(review, /协调审查者仍须覆盖.{0,24}完整集成结果/, 'split reviews retain integrated coverage');
-  requireMatch(agents, /全树活动子代理≤19（每会话根一池，容量即 `maxActiveSubagents`，主代理不占槽）/, 'per-root pool capacity equals the configured limit and the principal holds no slot');
+  requireMatch(agents, /全树活动受 `maxActiveSubagents` 限制（每会话根一池，主代理不占槽）/, 'per-root pool capacity comes from the runtime limit and the principal holds no slot');
+  assert.doesNotMatch(agents, /≤19/, 'AGENTS.md: no fabricated numeric capacity is baked into the policy');
   requireMatch(agents, /超额拒绝不排队/, 'overflow is rejected immediately instead of queued');
   assert.doesNotMatch(agents, /单池|同池|主占1槽/, 'AGENTS.md: the false per-pool 10 ceiling is gone');
   requireMatch(delegation, /须留审查与修正余量/, 'review and correction capacity is reserved');
@@ -146,33 +147,39 @@ test('manual budget, extra budget, dual-pool billing and quota reasons are gone'
 
 // --- Brain vs Worker routing on the single fixed worker route ---
 
-test('Brain and Worker routing follows depth only', () => {
+test('role and model are separate: depth=0 keeps the user model, depth=1 is still the orchestrator, depth=1..4 share the fixed route', () => {
   for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
     requireMatch(text, /Brain/, `${name}: names the Brain role`);
     requireMatch(text, /Worker/, `${name}: names the Worker role`);
-    requireMatch(text, /单一 OpenAI Codex 路线 `openai-codex` \/ `gpt-6-luna`/, `${name}: Workers run the single OpenAI Codex route`);
-    requireMatch(text, /reasoning_effort="max"/, `${name}: Workers use reasoning_effort=max`);
+    requireMatch(text, /单一 OpenAI Codex 路线 `openai-codex` \/ `gpt-6-luna`/, `${name}: the fixed route runs the single OpenAI Codex route`);
+    requireMatch(text, /reasoning_effort="max"/, `${name}: the fixed route uses reasoning_effort=max`);
+    // Model choice and role are decoupled: only depth=0 is Brain, depth=1 keeps its orchestration role.
+    requireMatch(text, /仅 `depth=0` 为 Brain/, `${name}: only depth=0 is a Brain`);
+    requireMatch(text, /`depth=1` 仍为编排者/, `${name}: depth=1 remains the orchestrator`);
+    requireMatch(text, /非 Worker/, `${name}: the orchestrator is not reclassified as a Worker`);
+    // The model route is common from depth=1 down; no inheritance from depth=0.
+    requireMatch(text, /`depth=1\.\.4` 子代理不继承主模型/, `${name}: depth=1..4 subagents do not inherit the principal model`);
+    requireMatch(text, /`depth=2\.\.4` 一律为 Worker/, `${name}: depth=2..4 are always Workers`);
+    requireMatch(text, /不选模/, `${name}: no manual model selection`);
   }
-  requireMatch(agents, /`depth=0` 与 `depth=1` 一律为 Brain/, 'AGENTS.md: depth=0 and depth=1 are always Brains');
-  requireMatch(agents, /`depth=1` 继承 `depth=0` 模型，含审查协调\/审查者/, 'AGENTS.md: every depth=1 agent, including review, inherits the depth=0 model');
-  requireMatch(agents, /`depth=2\.\.4` 一律为 Worker/, 'AGENTS.md: depth=2..4 are always Workers');
+  requireMatch(agents, /不调 `list_subagent_models`/, 'AGENTS.md: the model catalog is not consulted to pick a route');
+  requireMatch(delegation, /不选模/, 'RULES-delegate.md: no manual model selection');
   requireMatch(agents, /含 `depth=2` 前线协调、`depth=3` 子协调、`depth=4` 终端执行/, 'AGENTS.md: every level at depth>=2 is a Worker');
-  requireMatch(delegation, /`depth=0` 与 `depth=1` 一律为 Brain/, 'RULES-delegate.md: depth=0 and depth=1 are always Brains');
-  requireMatch(delegation, /`depth=1` 继承 `depth=0` 模型（含审查协调\/审查者），故 Brain 不参与 Worker 路线/, 'RULES-delegate.md: every depth=1 agent inherits the Brain route and never takes the worker route');
-  requireMatch(delegation, /`depth=2\.\.4` 一律为 Worker/, 'RULES-delegate.md: depth=2..4 are always Workers');
   requireMatch(delegation, /含 `depth=2` 前线协调者、`depth=3` 子协调者、`depth=4` 终端执行者/, 'RULES-delegate.md: every worker level is named');
-  requireMatch(review, /`depth=1` 审查协调者属 Brain，继承 `depth=0` 模型/, 'RULES-review.md: the depth=1 review coordinator is a Brain');
+  requireMatch(review, /`depth=1` 审查协调者保持协调与审查职责/, 'RULES-review.md: the depth=1 review coordinator keeps coordination and review duties');
+  requireMatch(review, /不继承 `depth=0` 模型/, 'RULES-review.md: the review coordinator no longer inherits the principal model');
   requireMatch(review, /把审查线派生到 `depth=2` Worker 并保留集成审查/, 'RULES-review.md: review fronts are delegated to depth=2 Workers');
 });
 
-test('prefix cache reuse: clean subagent across models, fork or inactive reuse within a provider', () => {
+test('prefix cache reuse: clean subagent across the route boundary, fork or inactive reuse within the same route', () => {
   requireMatch(agents, /前缀缓存/, 'AGENTS.md: names prefix cache reuse');
-  requireMatch(agents, /跨模型 Brain→Worker 用干净 `subagent` 与封闭简报/, 'AGENTS.md: cross-model handoff uses a clean subagent and closed brief');
-  requireMatch(agents, /同提供方 Worker 间可 `subagent_fork` 或复用 `inactive` 代理/, 'AGENTS.md: same-provider workers may fork or reuse an inactive agent');
+  requireMatch(agents, /跨路由 Brain→`depth=1` 编排者用干净 `subagent` 与封闭简报/, 'AGENTS.md: the cross-route handoff is Brain to the depth=1 orchestrator');
+  requireMatch(agents, /同路由代理间可 `subagent_fork` 或复用 `inactive`/, 'AGENTS.md: same-route agents may fork or reuse an inactive agent');
   requireMatch(delegation, /前缀缓存/, 'RULES-delegate.md: names prefix cache reuse');
-  requireMatch(delegation, /Brain 到 `depth=2` Worker 跨模型\/提供方/, 'cache: the cross-model boundary is Brain to depth=2');
+  requireMatch(delegation, /Brain 到 `depth=1` 编排者跨模型\/提供方/, 'cache: the cross-route boundary is Brain to the depth=1 orchestrator');
   requireMatch(delegation, /干净 `subagent` 与封闭简报（前缀缓存不共享）/, 'cache: different models do not share the prefix cache');
-  requireMatch(delegation, /同提供方 Worker 间（`depth=2 -> 3`、`depth=3 -> 4`）/, 'cache: same-provider worker boundaries include depth=2->3 and depth=3->4');
+  requireMatch(delegation, /同路线的 `depth=1\.\.4` 代理间（`1 -> 2`、`2 -> 3`、`3 -> 4`）/, 'cache: same-route boundaries are 1->2, 2->3 and 3->4');
+  assert.doesNotMatch(delegation, /`depth=1` Worker/, 'cache: the depth=1 orchestrator is never labelled a Worker');
   requireMatch(delegation, /需父已读上下文时，用 `subagent_fork` 或复用 `inactive` 代理 `send_message`/, 'cache: a child that needs the parent context forks or reuses an inactive agent');
   requireMatch(delegation, /运行时注入只进回合上下文，不改固定系统提示/, 'cache: runtime guidance enters the turn context without touching the fixed system prompt');
 });
@@ -224,6 +231,14 @@ test('the runtime injects recursive division at depth=0..3 and depth=2/3 workers
   requireMatch(delegation, /`depth=2` 与 `depth=3` Worker 在本地执行前/, 'RULES-delegate.md: depth=2 and depth=3 act before local work');
   requireMatch(delegation, /必须把≥2条真实独立、无未解依赖、写区可隔离的子前线分派到 `depth=3`、`depth=4`/, 'RULES-delegate.md: sub-fronts go to depth=3 and depth=4');
   requireMatch(delegation, /禁止先做本地实现再补派/, 'RULES-delegate.md: local work first is forbidden');
+  // The bullet title must not imply that injection itself starts at depth=2.
+  const injectTitle = lineContaining(delegation, /递归注入/);
+  requireMatch(
+    injectTitle,
+    /递归注入（注入 0\.\.3，分派 2 -> 3 -> 4）/,
+    'RULES-delegate.md: the title separates the 0..3 injection range from the 2->3->4 worker chain',
+  );
+  assert.ok(!/递归注入（depth=2 -> 3 -> 4）/.test(injectTitle), 'RULES-delegate.md: the title no longer implies injection starts at depth=2');
 });
 
 test('children are not required to read rule files manually or report rule paths', () => {
@@ -231,8 +246,13 @@ test('children are not required to read rule files manually or report rule paths
   assert.doesNotMatch(delegation, /并回报(?:实读)?路径/, 'RULES-delegate.md: no path report-back obligation');
   assert.doesNotMatch(review, /要求实读项目与安装根/, 'RULES-review.md: no manual rule-read obligation');
   assert.doesNotMatch(review, /并回报(?:实读)?路径/, 'RULES-review.md: no path report-back obligation');
-  requireMatch(delegation, /规则由宿主自动加载，下级无需手工读取/, 'RULES-delegate.md: rules load automatically');
-  requireMatch(review, /规则由宿主自动加载，审查者无需手工读取/, 'RULES-review.md: rules load automatically for reviewers');
+  requireMatch(delegation, /宿主自动加载 AGENTS 而非 RULES 正文/, 'RULES-delegate.md: the host injects AGENTS only, not the RULES bodies');
+  requireMatch(delegation, /细则按 `rulesRoot` 读/, 'RULES-delegate.md: RULES bodies are read from rulesRoot on demand');
+  requireMatch(delegation, /不假设继承/, 'RULES-delegate.md: nothing is inherited implicitly');
+  requireMatch(agents, /宿主只注入AGENTS/, 'AGENTS.md: the host injects AGENTS only');
+  requireMatch(agents, /`rulesRoot`/, 'AGENTS.md: RULES-*.md live under rulesRoot');
+  assert.doesNotMatch(delegation, /下级无需手工读取/, 'RULES-delegate.md: no false claim that rules are loaded automatically');
+  assert.doesNotMatch(review, /规则由宿主自动加载，审查者无需手工读取/, 'RULES-review.md: no false claim that rules are loaded automatically');
 });
 
 // --- Topology receipt contract ---
@@ -300,6 +320,16 @@ test('escape 1: a ready-made plan does not replace coordination', () => {
 test('escape 2: a no-parallel-load prompt only postpones and orders, never merges fronts', () => {
   requireMatch(agents, /只授权推迟并排序/, 'escape: load limits authorize postponing and ordering only');
   requireMatch(agents, /不得把两条前线并成一条/, 'escape: two fronts cannot be merged into one');
+  // The same anti-merge rule must reach independent review fronts: capacity only defers them.
+  const reviewSingle = lineContaining(review, /才保持单一审查者/);
+  requireMatch(reviewSingle, /容量不足只推迟排序/, 'escape: review capacity only defers independent review fronts');
+  requireMatch(reviewSingle, /记 `capacidade` 后续单派/, 'escape: a deferred review front stays independent and is dispatched later');
+  requireMatch(reviewSingle, /不得并线/, 'escape: deferred review fronts are never merged into one reviewer');
+  assert.doesNotMatch(
+    reviewSingle,
+    /容量不足时，才保持单一审查者/,
+    'escape: insufficient capacity is no longer a reason to collapse review fronts into a single reviewer',
+  );
   const postpone = lineContaining(delegation, /后续波次/, /保持独立/);
   requireMatch(postpone, /保持独立/, 'escape: the postponed front stays independent');
   requireMatch(postpone, /后续单派/, 'escape: the postponed front is dispatched alone later');
@@ -311,6 +341,10 @@ test('escape 3: provider quota exhaustion never authorizes solo work', () => {
   requireMatch(agents, /提供方配额耗尽不授权单干/, 'escape: AGENTS.md rejects solo work on provider exhaustion');
   requireMatch(agents, /单路线不可用才停并交回报告/, 'escape: the single route must be unusable before workers stop');
   requireMatch(delegation, /不得据此单干、手工计费或改写提供方/, 'escape: RULES-delegate.md rejects solo work on exhaustion');
+  // The full-stop scope is Workers; the depth=1 orchestrator stops only after handing back state.
+  const fullStop = lineContaining(agents, /一旦不可用运行时停止全部 Worker/);
+  requireMatch(fullStop, /停该树 Worker；`depth=1` 交接后同停/, 'escape: the stop scope is Workers and depth=1 halts after handoff');
+  assert.doesNotMatch(fullStop, /停该树 depth>0 子代理/, 'escape: the stop scope is no longer the ambiguous depth>0 blanket');
 });
 
 test('stage 1 reading: at most three product reads, excess goes to read-only readers in the receipt', () => {
@@ -383,11 +417,11 @@ test('closing: six receipt lines reach the report and the gate registers a check
   requireMatch(delegation, /且为最新签发行/, 'closing: the gate line is the newest issued receipt');
 });
 
-test('single-front work still emits a receipt with nao_divididas=<a>:unica and no children', () => {
+test('single-front work still emits a receipt with nao_divididas=<a>:unica and real dispatch counts', () => {
   const single = lineContaining(delegation, /单线任务/);
   requireMatch(single, /单线任务\*\*同样发回执：/, 'single front: a receipt is still required');
   requireMatch(single, /paralelas=1/, 'single front: one parallel line');
-  requireMatch(single, /despachados=0/, 'single front: no children');
+  requireMatch(single, /despachados=<实际>/, 'single front: the dispatch count is whatever actually started, never a fixed value');
   requireMatch(single, /frentes=<a>/, 'single front: the front name is filled in');
   requireMatch(single, /nao_divididas=<a>:unica/, 'single front: motivo unica is written in the gate-accepted form');
   requireMatch(single, /不加字段/, 'single front: no artificial ceremony');
@@ -459,7 +493,8 @@ test('responsibility split: DSH runtime vs Workflows strategic policy is explici
     requireMatch(text, /dsh-delegation-enforcement/, `${name}: names dsh-delegation-enforcement`);
     requireMatch(text, /maxDepth=4/, `${name}: runtime owns maxDepth=4 enforcement`);
     requireMatch(text, /ActivationPool/, `${name}: runtime owns ActivationPool concurrency`);
-    requireMatch(text, /maxActiveSubagents=19/, `${name}: runtime owns maxActiveSubagents=19`);
+    requireMatch(text, /maxActiveSubagents/, `${name}: runtime owns the maxActiveSubagents ceiling`);
+    assert.doesNotMatch(text, /maxActiveSubagents=19/, `${name}: the capacity value belongs to the runtime configuration, not the policy text`);
     requireMatch(text, /subagent\/start/, `${name}: runtime owns subagent/start telemetry`);
     requireMatch(text, /subagent\/end/, `${name}: runtime owns subagent/end telemetry`);
     requireMatch(text, /listDescendants/, `${name}: runtime owns listDescendants telemetry`);

@@ -1,3 +1,7 @@
+import { statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 export const name = "dsh-delegation-enforcement";
 
 export const CLOSED_SET_REASONS = Object.freeze([
@@ -27,9 +31,59 @@ export const RULE_FILE_BASENAMES = Object.freeze([
 ]);
 
 /**
- * Fixed worker route pool. Every worker at depth>=2 runs on the OpenAI Codex
+ * Absolute directory that holds the rule files, derived from this module's own
+ * location so it is correct both in the repo and in an installed plugin. The
+ * module lives at `<rulesRoot>/plugins/dsh-delegation-enforcement/index.mjs`,
+ * so two levels up is the root. One candidate only: no glob and no fallback
+ * chain. Returns null when that root does not actually contain the rule files,
+ * so the guidance can say so instead of naming a path that does not exist.
+ */
+export function resolveRulesRoot(moduleUrl = import.meta.url) {
+  try {
+    const moduleDir = dirname(fileURLToPath(moduleUrl));
+    const candidate = resolve(moduleDir, "..", "..");
+    // isFile(), not existsSync(): a directory that happens to carry a rule file
+    // name must not satisfy the check, or the announced root would be a lie.
+    const hasRules = RULE_FILE_BASENAMES.every((basename) => {
+      try {
+        return statSync(join(candidate, basename)).isFile();
+      } catch {
+        return false;
+      }
+    });
+    return hasRules ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One line that tells every agent, including the depth=4 terminal executor,
+ * where the rule files are. Empty when the directory cannot be verified.
+ */
+function buildRulesRootLine(rulesRoot) {
+  return rulesRoot
+    ? `rulesRoot=${rulesRoot}`
+    : "rulesRoot=unavailable (rule files not found next to this plugin install)";
+}
+
+/**
+ * Resolved once per process: the install path does not change at runtime, and
+ * re-stat-ing six files on every turn would be pure waste.
+ */
+let cachedRulesRoot;
+function getRulesRoot() {
+  if (cachedRulesRoot === undefined) {
+    cachedRulesRoot = resolveRulesRoot();
+  }
+  return cachedRulesRoot;
+}
+
+/**
+ * Fixed worker route pool. Every agent at depth>=1 runs on the OpenAI Codex
  * subscription (gpt-6-luna) at max reasoning effort, and there is no fallback
- * provider: the depth=0 Brain keeps its own route.
+ * provider: only the depth=0 Brain keeps its own route. Route only: the depth=1
+ * agent keeps its coordinator duties.
  */
 export const DEFAULT_WORKER_PROVIDERS = Object.freeze([
   Object.freeze({
@@ -64,6 +118,52 @@ const HARD_PROVIDER_ERROR_CODES = new Set([
   "UNAUTHORIZED",
   "PERMISSION_DENIED",
 ]);
+
+/**
+ * The route is healthy and the account still has quota; the REQUEST is simply
+ * larger than this model's window. DSH's compaction layer owns that recovery
+ * (it summarizes the conversation and retries), so the pool must neither cool
+ * the provider nor declare the tree exhausted: doing that turns one oversized
+ * turn into a false "quota exhausted" that stops every worker in the tree.
+ */
+export const CONTEXT_WINDOW_ERROR_CODES = new Set([
+  "CONTEXT_WINDOW_EXCEEDED",
+  "CONTEXT_LENGTH_EXCEEDED",
+]);
+
+const CONTEXT_WINDOW_MESSAGE_RE =
+  /context[_\s-]*(?:window|length)[_\s-]*(?:exceeded|overflow)|detected context overflow|maximum context length|too many tokens/i;
+
+/**
+ * Returns true when a provider failure reports that the request exceeded the
+ * model's context window. That is a request-size problem, not a provider
+ * capacity or credential problem, and it must not consume the worker route.
+ */
+export function isContextWindowFailure(failure, failureMessage = "") {
+  const actualFailure =
+    failure &&
+    typeof failure === "object" &&
+    "failure" in failure &&
+    failure.failure !== undefined
+      ? failure.failure
+      : failure;
+  const code =
+    typeof actualFailure?.code === "string"
+      ? actualFailure.code.trim().toUpperCase()
+      : "";
+  if (code && CONTEXT_WINDOW_ERROR_CODES.has(code)) {
+    return true;
+  }
+  const message =
+    typeof failureMessage === "string" && failureMessage.length > 0
+      ? failureMessage
+      : typeof actualFailure?.message === "string"
+      ? actualFailure.message
+      : typeof failure?.message === "string"
+      ? failure.message
+      : "";
+  return CONTEXT_WINDOW_MESSAGE_RE.test(message);
+}
 
 /**
  * Message signals for a transient blip. The numeric form is deliberately
@@ -225,14 +325,27 @@ const WORKER_EXHAUSTED_RETURN_REASON =
 const WORKER_EXHAUSTED_STEER_MESSAGE = `[DSH Delegation Enforcement] ALL_WORKER_PROVIDERS_EXHAUSTED: ${WORKER_EXHAUSTED_MESSAGE} All active workers have been stopped; stop delegation and report to the user that the worker provider is out of quota.`;
 
 /**
- * Brain vs Worker routing by depth alone: depth=0 and depth=1 are always Brains
- * (depth=1 inherits the depth=0 route, whether coordinator, reviewer, or
- * executor), depth>=2 is always a Worker on the single fixed worker route with
- * reasoningEffort "max".
+ * Model-route selection only, never a role decision. Only depth=0 keeps the
+ * model the user chose; depth>=1 runs on the single fixed worker route with
+ * reasoningEffort "max". A depth=1 agent stays a coordinator/orchestrator with
+ * the exact same coordination, division, integration and tool duties as before:
+ * only its model route is shared with the executors below it.
+ *
+ * This predicate deliberately answers one question, "which route does this agent
+ * run on", and its four call sites are all about that route: the route injected
+ * into a child's tool arguments, the route recorded for telemetry, the route a
+ * request is served on, and the failure handling of that same route. Nothing
+ * else consults it. Role and division keep their own predicates
+ * (isCoordinator/isMultiFront, depth<maxDepth plus mode, resolveAgentDepth>0),
+ * so widening the route threshold cannot promote a depth=1 orchestrator into a
+ * Worker role. The one intended consequence is that a depth=1 orchestrator's
+ * provider failure now follows the single worker route: cooldown, one in-place
+ * transient retry, and on exhaustion it stops with the tree and returns control
+ * to depth=0. That is the model-route policy, not a role change.
  */
 export function shouldUseWorkerPool(depth) {
   const numericDepth = Number(depth);
-  return Number.isFinite(numericDepth) && numericDepth >= 2;
+  return Number.isFinite(numericDepth) && numericDepth >= 1;
 }
 
 /**
@@ -316,7 +429,11 @@ function initProviderHealth(state, workerProviders) {
   return healthMap;
 }
 
-function buildRecursiveDivisionDirective(depth, maxDepth) {
+/**
+ * The mandatory recursive-division directive. Exported so its exact text can be
+ * pinned by tests: every depth 0..3 turn must carry it verbatim.
+ */
+export function buildRecursiveDivisionDirective(depth, maxDepth) {
   return (
     "MANDATORY RECURSIVE DIVISION: Before executing locally, evaluate whether your scope has >=2 genuinely independent parallel fronts with no unresolved dependencies. " +
     `If >=2 independent fronts exist, you MUST delegate them in parallel to depth=${depth + 1} (up to depth=${maxDepth}) and integrate their results. ` +
@@ -1387,6 +1504,10 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
     }
     if (detected.readOnly) {
       agentState.readOnly = true;
+      // An explicit read-only brief outlives a mode change, so it clears the
+      // mode-derived marker: only a mode-derived lock may be lifted by a later
+      // non-read-only mode.
+      agentState.readOnlyFromModeOnly = false;
     }
   } else if (
     !agentState._hasAuthoritativeDepth &&
@@ -1397,8 +1518,18 @@ function syncAgentMetadata(agentState, agentObj, extraMessagesOrPrompt = null) {
     agentState._hasAuthoritativeDepth = true;
   }
 
-  if (agentState.mode === "PLANNING" || agentState.mode === "RESEARCH") {
+  // read-only follows the CURRENT mode plus explicit brief cues; it is never a
+  // one-way latch. Every session opens in PLANNING, so a latch left the agent
+  // read-only for the rest of its life after the user switched to DELIVER and
+  // made every write impossible, even where the user had authorised it.
+  const modeIsReadOnly =
+    agentState.mode === "PLANNING" || agentState.mode === "RESEARCH";
+  if (modeIsReadOnly) {
     agentState.readOnly = true;
+    agentState.readOnlyFromModeOnly = true;
+  } else if (agentState.readOnlyFromModeOnly) {
+    agentState.readOnly = false;
+    agentState.readOnlyFromModeOnly = false;
   }
   if (agentState.depth >= 4) {
     agentState.isCoordinator = false;
@@ -1821,7 +1952,8 @@ async function steerRootOnExhaustion(
 /**
  * Forked children stay on the parent's active provider to reuse its prefix
  * cache when that provider is healthy; every other delegation uses sequential
- * provider selection.
+ * provider selection. Affinity only applies to workers (depth>=1), because a
+ * depth=0 Brain runs a route that is not in the worker roster.
  */
 function resolveWorkerRouteForChild(
   state,
@@ -1831,7 +1963,7 @@ function resolveWorkerRouteForChild(
 ) {
   const excluded = excludeProviders instanceof Set ? excludeProviders : null;
 
-  if (toolName === "subagent_fork" && agentState?.depth >= 2) {
+  if (toolName === "subagent_fork" && agentState?.depth >= 1) {
     const preferredProvider = agentState.currentProvider;
     const isExcluded = Boolean(
       preferredProvider && excluded?.has(preferredProvider)
@@ -1878,7 +2010,8 @@ function resolveWorkerRouteForChild(
 /**
  * Resolves the Brain route for an agent by walking its own parent lineage up to
  * its depth=0 root session, isolating multiple concurrent chats so one chat's
- * model never hijacks another chat's depth=1 subagents.
+ * model never hijacks another chat's tree. Only depth=0 agents consume the Brain
+ * route now; it survives as the depth=0 recording fallback for subagent/start.
  */
 function resolveBrainRouteForAgent(ctx, state, agent, agentState) {
   if (agentState?.brainRoute?.provider && agentState?.brainRoute?.model) {
@@ -2401,13 +2534,14 @@ export function apply(ctx, config = {}) {
 
       const maxDepth = resolveMaxDepth(ctx, state.config);
       const maxActive = resolveMaxActiveSubagents(ctx, state.config);
+      const rulesRoot = getRulesRoot();
       const roleDesc =
         agentState.depth >= maxDepth
           ? "Terminal Executor (depth=4 cutoff: subagent spawning forbidden)"
           : agentState.depth === 0
           ? "Principal Coordinator"
           : "Coordinator / Executor";
-      const baseGuidance = `[dsh-delegation-enforcement] depth=${agentState.depth}/${maxDepth} (${roleDesc}) mode=${agentState.mode ?? "PLANNING"} maxActiveSubagents=${maxActive}`;
+      const baseGuidance = `[dsh-delegation-enforcement] depth=${agentState.depth}/${maxDepth} (${roleDesc}) mode=${agentState.mode ?? "PLANNING"} maxActiveSubagents=${maxActive}\n${buildRulesRootLine(rulesRoot)}`;
       const needsRecursiveDivision =
         agentState.depth < maxDepth &&
         (agentState.mode ?? "PLANNING") !== "PLANNING";
@@ -2651,6 +2785,8 @@ export function apply(ctx, config = {}) {
 
       if (toolName === "subagent" || toolName === "subagent_fork") {
         const childDepth = agentState.depth + 1;
+        // Route selection only: a depth=1 child coordinates exactly as before,
+        // it just runs on the shared worker model.
         const childIsWorker = shouldUseWorkerPool(childDepth);
 
         if (childIsWorker) {
@@ -2687,27 +2823,10 @@ export function apply(ctx, config = {}) {
             stripRouteFromToolArguments(exec, args, rawArgs);
           }
         } else {
-          const brainRoute = resolveBrainRouteForAgent(
-            ctx,
-            state,
-            agent,
-            agentState
-          );
-          if (
-            brainRoute?.provider &&
-            brainRoute?.model &&
-            routeAllowedByModelSelectionPolicy(
-              ctx,
-              agent,
-              brainRoute,
-              toolName
-            )
-          ) {
-            // depth=1 is a Brain: it inherits its own depth=0 parent route.
-            applyRouteToToolArguments(exec, args, rawArgs, brainRoute);
-          } else {
-            stripRouteFromToolArguments(exec, args, rawArgs);
-          }
+          // Fallback for a spawner whose own depth is not a finite number: with
+          // only depth=0 as Brain there is no Brain route to pass down, so the
+          // arguments stay clean and agent/request forces the worker route.
+          stripRouteFromToolArguments(exec, args, rawArgs);
         }
       }
 
@@ -2717,17 +2836,70 @@ export function apply(ctx, config = {}) {
       agentState.unjustifiedSequentialExecution = false;
       state.lastDelegatingAgentId = agentId;
     } else if (toolName === "read" && !ruleFile) {
-      agentState.turnProductReads += 1;
-      if (
+      // One eligibility predicate for the whole pre-delegation read cap, so the
+      // preventive block below and the per-turn gate cannot disagree. Rule files
+      // are exempt because they are policy, not product.
+      //
+      // In scope: the modes that may delegate work, DELIVER, DEBUG and RESEARCH.
+      // RESEARCH is read-only, but it is not single-agent work: it is allowed to
+      // dispatch read-only research subagents, so exceeding the read budget there
+      // must still hand the remaining reading to a reader instead of doing it all
+      // locally. Out of scope: PLANNING (delegation forbidden, so there is nobody
+      // to hand reading to), any agent at the depth ceiling (terminal), an agent
+      // whose tool set has no delegation tool (genuinely single-agent), and a
+      // null mode, meaning no Workflows mode was ever detected (an ordinary chat
+      // outside the Workflows contract).
+      const modeGovernsDelegation =
+        activeMode === "DELIVER" ||
+        activeMode === "DEBUG" ||
+        activeMode === "RESEARCH";
+      const countsTowardReadCap =
+        modeGovernsDelegation &&
         agentState.turnDelegations === 0 &&
         agentState.actualDispatchedInStage === 0 &&
         agentState.depth < maxDepth &&
-        activeMode !== "PLANNING"
+        !agentState.hasUserNoDelegateInstruction &&
+        checkToolsAllowSubagent(agent);
+
+      // Preventive cap: deny the read that WOULD exceed the budget, before it
+      // runs. The per-turn steer alone fires too late, after the agent already
+      // burned through dozens of product reads. The blocked attempt is counted
+      // exactly once here (and not as a turn product read, because it never
+      // executed), so telemetry and the steer report the same number. Further
+      // attempts are denied without re-counting: the counter records the first
+      // attempt that crossed the cap, not how many times the agent retried.
+      if (
+        countsTowardReadCap &&
+        agentState.preDelegationProductReads >= maxPreDelegationReads
       ) {
-        agentState.preDelegationProductReads += 1;
-        if (agentState.preDelegationProductReads > maxPreDelegationReads) {
+        if (!agentState.preDelegationReadCapExceeded) {
+          agentState.preDelegationProductReads += 1;
           agentState.preDelegationReadCapExceeded = true;
         }
+        const reason = `Pre-delegation read cap reached (${agentState.preDelegationProductReads} product read attempts, max allowed is ${maxPreDelegationReads}). Stop reading locally and dispatch a read-only subagent front to gather the remaining context; local reads past this point are blocked, not escalated.`;
+        state.toolBlocks.push({
+          agentId,
+          toolName,
+          code: "PRE_DELEGATION_READ_CAP_EXCEEDED",
+          reason,
+          timestamp: Date.now(),
+        });
+        return {
+          kind: "deny",
+          reason,
+          info: {
+            name: "ToolPolicyError",
+            code: "PRE_DELEGATION_READ_CAP_EXCEEDED",
+          },
+        };
+      }
+
+      agentState.turnProductReads += 1;
+      // Reaching this point means the read stays within the budget, so the
+      // counter only needs to advance: the cap itself can no longer be crossed
+      // here, the preventive block above owns that transition.
+      if (countsTowardReadCap) {
+        agentState.preDelegationProductReads += 1;
       }
     } else if (toolName === "write" || toolName === "edit") {
       const isTestFile = /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(filePath);
@@ -2860,20 +3032,21 @@ export function apply(ctx, config = {}) {
           childObj?.session?.header?.isSeeded || eventProvider === "fork"
         );
         routeForRecord =
-          depth >= 2
+          depth >= 1
             ? isSeededFork &&
-              parentState.depth >= 2 &&
+              parentState.depth >= 1 &&
               parentState.currentProvider
               ? resolveWorkerRouteForChild(state, parentState, "subagent_fork")
               : selectWorkerRoute(state)
-            : resolveBrainRouteForAgent(ctx, state, childObj, childState);
+            : // Depth 0 has no worker route: keep the inherited Brain fallback.
+              resolveBrainRouteForAgent(ctx, state, childObj, childState);
       }
       return routeForRecord;
     };
     const candidateOptProvider = childObj?.options?.provider ?? null;
     const canUseOptProvider =
       candidateOptProvider &&
-      (depth < 2 ||
+      (depth < 1 ||
         state.providerHealth?.get(candidateOptProvider)?.status === "available");
     const recordProvider = needsResolvedRoute
       ? (canUseOptProvider ? candidateOptProvider : null) ??
@@ -3186,31 +3359,14 @@ export function apply(ctx, config = {}) {
       return resolved;
     }
 
+    // Route selection only; the agent's coordination role is decided elsewhere.
     const isWorker = shouldUseWorkerPool(
       effectiveAgentDepth(agent, agentState)
     );
 
     if (!isWorker) {
-      // depth=1 is a Brain and inherits its own depth=0 parent route.
-      const brainRoute = resolveBrainRouteForAgent(
-        ctx,
-        state,
-        agent,
-        agentState
-      );
-      if (brainRoute?.provider && brainRoute?.model) {
-        agentState.brainRoute = brainRoute;
-        const { reasoningEffort: _inheritedEffort, ...withoutInheritedEffort } =
-          resolved && typeof resolved === "object" ? resolved : {};
-        return {
-          ...withoutInheritedEffort,
-          provider: brainRoute.provider,
-          model: brainRoute.model,
-          ...(brainRoute.reasoningEffort
-            ? { reasoningEffort: brainRoute.reasoningEffort }
-            : {}),
-        };
-      }
+      // Defensive fallback only: depth=0 returned above and every child agent
+      // resolves to depth>=1, so no agent reaches this branch in practice.
       return resolved;
     }
 
@@ -3224,7 +3380,7 @@ export function apply(ctx, config = {}) {
     const route =
       isSeededFork &&
       parentState &&
-      parentState.depth >= 2 &&
+      parentState.depth >= 1 &&
       parentState.currentProvider &&
       !agentState.failedProvidersInStep?.has(parentState.currentProvider)
         ? resolveWorkerRouteForChild(state, parentState, "subagent_fork", {
@@ -3298,6 +3454,26 @@ export function apply(ctx, config = {}) {
     const failureMessage =
       payload?.failure?.message ??
       String(payload?.failure ?? "unknown error");
+    // A context-window overflow is NOT a provider failure: the route and the
+    // account are fine and only the request is too large. Leave recovery to
+    // DSH's compaction layer (it summarizes and retries) and keep the pool
+    // untouched, so one oversized turn cannot cool the single worker route and
+    // falsely report ALL_WORKER_PROVIDERS_EXHAUSTED.
+    if (isContextWindowFailure(payload?.failure, failureMessage)) {
+      if (!Array.isArray(state.contextWindowFailures)) {
+        state.contextWindowFailures = [];
+      }
+      state.contextWindowFailures.push({
+        agentId,
+        depth: agentState.depth,
+        code: payload?.failure?.code ?? "CONTEXT_WINDOW_EXCEEDED",
+        message: failureMessage,
+        timestamp: Date.now(),
+      });
+      agentState.failedProvidersInStep.delete(failedProvider);
+      return await delegate();
+    }
+
     const isConcurrencyRefusal =
       CONCURRENCY_LIMIT_MESSAGE_RE.test(failureMessage) ||
       String(payload?.failure?.code ?? "").toLowerCase() ===
@@ -3416,11 +3592,15 @@ export default {
   RULE_FILE_BASENAMES,
   DEFAULT_WORKER_PROVIDERS,
   DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS,
+  resolveRulesRoot,
+  buildRecursiveDivisionDirective,
   shouldUseWorkerPool,
   selectWorkerRoute,
   isTransientProviderFailure,
   resolveProviderCooldownMs,
   isRuleFilePath,
+  isContextWindowFailure,
+  CONTEXT_WINDOW_ERROR_CODES,
   stripNonExecutableJs,
   inspectWorkflow,
   parseTopologyReceipts,

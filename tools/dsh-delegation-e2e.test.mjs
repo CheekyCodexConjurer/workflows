@@ -387,7 +387,11 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       assert.match(globalAgentsContent, /dsh-delegation-enforcement/);
       assert.match(globalCordisPatchContent, /dsh-delegation-enforcement/);
       assert.match(globalCordisPatchContent, /maxDepth:\s*4/);
-      assert.match(globalCordisPatchContent, /maxActiveSubagents:\s*19/);
+      // The cap is a runtime configuration value, not a policy constant: the
+      // installed patch must simply declare one for both the service and the
+      // enforcement plugin, whatever ceiling the operator chose.
+      assert.match(globalCordisPatchContent, /maxActiveSubagents:\s*\d+/);
+      assert.match(globalCordisPatchContent, /maxDepth:\s*4/);
 
       // 3. Activate runtime in the external temp workspace and verify enforcement works there
       const harness = createDshRuntimeHarness();
@@ -827,8 +831,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     // 2. Worker routing: one fixed route, hard failure stops the pool, depth=0 steer
     assert.deepEqual(DEFAULT_WORKER_PROVIDERS, EXPECTED_WORKER_PROVIDERS);
     assert.equal(shouldUseWorkerPool(0, false, false), false);
-    assert.equal(shouldUseWorkerPool(1, true, true), false);
-    assert.equal(shouldUseWorkerPool(1, false, false), false);
+    // depth=1 shares the executors' model route while keeping its orchestrator
+    // role: the route decision never demotes or promotes the coordination duty.
+    assert.equal(shouldUseWorkerPool(1, true, true), true);
+    assert.equal(shouldUseWorkerPool(1, false, false), true);
     assert.equal(shouldUseWorkerPool(2, false, false), true);
     assert.equal(shouldUseWorkerPool(2, true, true), true);
     assert.equal(shouldUseWorkerPool(3, false, false), true);
@@ -865,14 +871,23 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       agent: depthOneCoordinator,
       step: 0,
     });
-    assert.equal(shouldUseWorkerPool(1, true, true), false);
+    assert.equal(shouldUseWorkerPool(1, true, true), true);
     const depthOneRoute = await capHarness.ctx.emit(
       "agent/request",
       { agent: depthOneCoordinator, turn: null, step: 0 },
       async () => brainSeed
     );
-    assert.equal(depthOneRoute.provider, brainSeed.provider);
-    assert.equal(depthOneRoute.model, brainSeed.model);
+    // The depth=1 orchestrator runs the shared worker model, never the depth=0
+    // model, and keeps coordinating exactly as before.
+    assert.equal(depthOneRoute.provider, EXPECTED_WORKER_PROVIDERS[0].provider);
+    assert.equal(depthOneRoute.model, EXPECTED_WORKER_PROVIDERS[0].model);
+    assert.equal(depthOneRoute.reasoningEffort, "max");
+    assert.notEqual(depthOneRoute.provider, brainSeed.provider);
+    assert.equal(
+      capHarness.enforcementState.agents.get("provider-depth1-coordinator")
+        .isCoordinator,
+      true
+    );
 
     const providerWorker = await capHarness.createSessionAgent({
       id: "provider-worker-2",

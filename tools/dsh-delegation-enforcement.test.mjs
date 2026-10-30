@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { isAbsolute, join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   name,
   CLOSED_SET_REASONS,
   WORKFLOWS_MODES,
   DEFAULT_WORKER_PROVIDERS,
+  RULE_FILE_BASENAMES,
   shouldUseWorkerPool,
   selectWorkerRoute,
   isRuleFilePath,
@@ -990,7 +994,7 @@ test("12. Subagent fork & 1-based step lifecycle: clears preDelegationReadCapExc
   // Real DSH uses 1-based step numbering (step: 1)
   await ctx.emit("agent/pre-step", { agent: parentAgent, step: 1 });
 
-  for (const f of ["src/f1.ts", "src/f2.ts", "src/f3.ts", "src/f4.ts"]) {
+  for (const f of ["src/f1.ts", "src/f2.ts", "src/f3.ts"]) {
     const decision = await ctx.emit("tools/pre-execute", {
       agent: parentAgent,
       name: "read",
@@ -998,6 +1002,15 @@ test("12. Subagent fork & 1-based step lifecycle: clears preDelegationReadCapExc
     });
     assert.equal(decision?.kind, "allow");
   }
+  // The 4th product read is denied BEFORE it runs: cap is preventive now.
+  const blockedRead = await ctx.emit("tools/pre-execute", {
+    agent: parentAgent,
+    name: "read",
+    arguments: { file_path: "src/f4.ts" },
+  });
+  assert.equal(blockedRead?.kind, "deny");
+  assert.equal(blockedRead?.info?.code, "PRE_DELEGATION_READ_CAP_EXCEEDED");
+  assert.equal(state.agents.get("reviewer-d1").preDelegationReadCapExceeded, true);
 
   // First turn-stopping triggers PRE_DELEGATION_READ_CAP_EXCEEDED steer with valid id and role='user'
   await ctx.emit("agent/turn-stopping", {
@@ -1280,21 +1293,22 @@ class AgentRegistry {
   }
 }
 
-test("15. Brain vs Worker routing decision (depth only) and the frozen single-route worker pool", () => {
+test("15. Model-route decision (depth only) and the frozen single-route pool: only depth=0 keeps the user's model", () => {
   assert.deepEqual(DEFAULT_WORKER_PROVIDERS, WORKER_ROUTES);
   assert.equal(Object.isFrozen(DEFAULT_WORKER_PROVIDERS), true);
   assert.equal(DEFAULT_WORKER_PROVIDERS.length, 1);
   assert.equal(Object.isFrozen(DEFAULT_WORKER_PROVIDERS[0]), true);
 
-  // depth=0 and depth=1 are always Brains, whatever the role cues say
-  for (const depth of [0, 1, -1, "1"]) {
+  // Only depth=0 (and a non-delegated/negative reading) keeps the own model
+  for (const depth of [0, -1]) {
     assert.equal(shouldUseWorkerPool(depth), false);
     assert.equal(shouldUseWorkerPool(depth, true, true), false);
     assert.equal(shouldUseWorkerPool(depth, false, false), false);
   }
 
-  // depth=2..4 are always Workers, even while coordinating sub-fronts
-  for (const depth of [2, 3, 4, "2"]) {
+  // depth=1..4 all take the shared worker model, even while orchestrating
+  // sub-fronts: the route never decides the coordination role.
+  for (const depth of [1, 2, 3, 4, "1", "2"]) {
     assert.equal(shouldUseWorkerPool(depth), true);
     assert.equal(shouldUseWorkerPool(depth, true, true), true);
     assert.equal(shouldUseWorkerPool(depth, false, false), true);
@@ -1321,13 +1335,13 @@ test("15. Brain vs Worker routing decision (depth only) and the frozen single-ro
 });
 
 
-test("16. agent/request routes Brain vs Worker by depth: depth=0 captures the brain route, depth=1 (coordinator, executor, reviewer) inherits it, depth>=2 workers run on the OpenAI Codex route", async () => {
+test("16. agent/request routes the model by depth: only depth=0 keeps the user's model, every depth>=1 agent (mission coordinator, executor, reviewer) shares openai-codex/gpt-6-luna at effort max while keeping its own role", async () => {
   const agentsMap = new Map();
   const ctx = createMockCtx({ agents: agentsMap });
   apply(ctx);
   const state = getEnforcementState(ctx);
 
-  // depth=0 Brain: keeps its own route and records it for depth=1 coordinators
+  // depth=0 Brain: keeps the model the user chose and records it
   const brainAgent = {
     id: "brain-0",
     depth: 0,
@@ -1352,7 +1366,7 @@ test("16. agent/request routes Brain vs Worker by depth: depth=0 captures the br
     model: "deepseek-v4.1",
   });
 
-  // depth=1 mission coordinator: Brain, inherits the depth=0 route
+  // depth=1 mission coordinator: shares the worker model, keeps orchestrating
   const coordinator = {
     id: "coord-1",
     depth: 1,
@@ -1368,10 +1382,16 @@ test("16. agent/request routes Brain vs Worker by depth: depth=0 captures the br
     },
   };
   const coordinatorResolved = await requestRoute(ctx, coordinator);
-  assert.equal(coordinatorResolved.provider, "deepseek");
-  assert.equal(coordinatorResolved.model, "deepseek-v4.1");
+  assert.equal(coordinatorResolved.provider, "openai-codex");
+  assert.equal(coordinatorResolved.model, "gpt-6-luna");
+  assert.equal(coordinatorResolved.reasoningEffort, "max");
+  assert.notEqual(coordinatorResolved.provider, state.rootBrainRoute.provider);
+  assert.notEqual(coordinatorResolved.model, state.rootBrainRoute.model);
+  // The shared model route never demotes the depth=1 coordinator role.
+  assert.equal(state.agents.get("coord-1").isCoordinator, true);
+  assert.equal(state.agents.get("coord-1").isMultiFront, true);
 
-  // Without a captured brain route the coordinator keeps its own config
+  // The depth=0 route is never inherited even when the seed config asks for it
   const freshCtx = createMockCtx();
   apply(freshCtx);
   const freshCoordinator = {
@@ -1393,17 +1413,19 @@ test("16. agent/request routes Brain vs Worker by depth: depth=0 captures the br
     { agent: freshCoordinator },
     async () => ({ provider: "acme", model: "acme-1" })
   );
-  assert.equal(freshResolved.provider, "acme");
-  assert.equal(freshResolved.model, "acme-1");
+  assert.equal(freshResolved.provider, "openai-codex");
+  assert.equal(freshResolved.model, "gpt-6-luna");
+  assert.equal(freshResolved.reasoningEffort, "max");
 
-  // depth=1 direct executor: also a Brain, inherits the depth=0 route
+  // depth=1 direct executor: uses the shared worker route, stays an executor
   const executor = createWorkerAgent("exec-1", 1);
   const executorResolved = await requestRoute(ctx, executor);
-  assert.equal(executorResolved.provider, "deepseek");
-  assert.equal(executorResolved.model, "deepseek-v4.1");
-  assert.equal(shouldUseWorkerPool(1), false);
+  assert.equal(executorResolved.provider, "openai-codex");
+  assert.equal(executorResolved.model, "gpt-6-luna");
+  assert.equal(executorResolved.reasoningEffort, "max");
+  assert.equal(shouldUseWorkerPool(1), true);
 
-  // depth=1 direct reviewer: also a Brain
+  // depth=1 direct reviewer: shares the worker route as well
   const reviewer = {
     id: "reviewer-1",
     depth: 1,
@@ -1419,8 +1441,33 @@ test("16. agent/request routes Brain vs Worker by depth: depth=0 captures the br
     },
   };
   const reviewerResolved = await requestRoute(ctx, reviewer);
-  assert.equal(reviewerResolved.provider, "deepseek");
-  assert.equal(reviewerResolved.model, "deepseek-v4.1");
+  assert.equal(reviewerResolved.provider, "openai-codex");
+  assert.equal(reviewerResolved.model, "gpt-6-luna");
+  assert.equal(reviewerResolved.reasoningEffort, "max");
+
+  // The fixed route comes from the roster, never from a model catalog: a
+  // booby-trapped models service must stay untouched while depth=1 routes.
+  const catalogCtx = createMockCtx();
+  const catalogTouched = [];
+  catalogCtx.services.set("models", {
+    list() {
+      catalogTouched.push("list");
+      return [];
+    },
+    resolve() {
+      catalogTouched.push("resolve");
+      return null;
+    },
+  });
+  apply(catalogCtx);
+  const catalogResolved = await requestRoute(
+    catalogCtx,
+    createWorkerAgent("catalog-1", 1)
+  );
+  assert.equal(catalogResolved.provider, "openai-codex");
+  assert.equal(catalogResolved.model, "gpt-6-luna");
+  assert.equal(catalogResolved.reasoningEffort, "max");
+  assert.deepEqual(catalogTouched, []);
 
   // depth=2 front coordinator with multi-front cues: Worker -> the single OpenAI Codex route
   const frontCoordinator = {
@@ -1687,7 +1734,7 @@ test("18. Cooldown recovery: an expired provider cooldown becomes available agai
   );
 });
 
-test("19. tools/pre-execute routing and total-exhaustion block: worker children get the OpenAI Codex route, depth=1 coordinators inherit the brain route, and new subagent calls are denied with ALL_WORKER_PROVIDERS_EXHAUSTED", async () => {
+test("19. tools/pre-execute routing and total-exhaustion block: every depth>=1 child gets the OpenAI Codex route (depth=1 included, never the brain route), and new subagent calls are denied with ALL_WORKER_PROVIDERS_EXHAUSTED", async () => {
   const ctx = createMockCtx();
   apply(ctx);
   const state = getEnforcementState(ctx);
@@ -1706,9 +1753,11 @@ test("19. tools/pre-execute routing and total-exhaustion block: worker children 
     kind: "allow",
   }));
   assert.equal(workerDecision.kind, "allow");
-  // depth=1 is a Brain: with no recorded depth=0 route nothing is overridden
-  assert.equal(workerExec.arguments.provider, undefined);
-  assert.equal(workerExec.arguments.model, undefined);
+  // The depth=0 principal spawns a depth=1 child: depth=1 shares the worker
+  // model route, so the child route is injected before any brain route exists.
+  assert.equal(workerExec.arguments.provider, "openai-codex");
+  assert.equal(workerExec.arguments.model, "gpt-6-luna");
+  assert.equal(workerExec.arguments.reasoning_effort, "max");
 
   // Frozen argument objects cannot be mutated, so the exec container is replaced
   const depth1Spawner = createWorkerAgent("spawner-1", 1);
@@ -1722,7 +1771,7 @@ test("19. tools/pre-execute routing and total-exhaustion block: worker children 
   assert.equal(frozenExec.arguments.provider, "openai-codex");
   assert.equal(frozenExec.arguments.model, "gpt-6-luna");
 
-  // depth=1 is a Brain and inherits the recorded depth=0 route
+  // depth=1 never inherits the recorded depth=0 route, forked or not
   state.rootBrainRoute = {
     provider: "deepseek",
     model: "deepseek-v4.1",
@@ -1740,11 +1789,11 @@ test("19. tools/pre-execute routing and total-exhaustion block: worker children 
   await ctx.emit("tools/pre-execute", coordinatorExec, async () => ({
     kind: "allow",
   }));
-  assert.equal(coordinatorExec.arguments.provider, "deepseek");
-  assert.equal(coordinatorExec.arguments.model, "deepseek-v4.1");
-  assert.equal(coordinatorExec.arguments.reasoning_effort, "high");
+  assert.equal(coordinatorExec.arguments.provider, "openai-codex");
+  assert.equal(coordinatorExec.arguments.model, "gpt-6-luna");
+  assert.equal(coordinatorExec.arguments.reasoning_effort, "max");
 
-  // A depth=1 direct executor is also a Brain and inherits the same route
+  // A depth=1 direct executor spawned from the depth=0 Brain shares that route
   const executorExec = {
     agent: brain,
     name: "subagent",
@@ -1754,29 +1803,35 @@ test("19. tools/pre-execute routing and total-exhaustion block: worker children 
     },
   };
   await ctx.emit("tools/pre-execute", executorExec, async () => ({ kind: "allow" }));
-  assert.equal(executorExec.arguments.provider, "deepseek");
-  assert.equal(executorExec.arguments.model, "deepseek-v4.1");
+  assert.equal(executorExec.arguments.provider, "openai-codex");
+  assert.equal(executorExec.arguments.model, "gpt-6-luna");
+  assert.equal(executorExec.arguments.reasoning_effort, "max");
 
-  // Both delegation tools route a childDepth>=2 worker to the single OpenAI
+  // Both delegation tools route a childDepth>=1 worker to the single OpenAI
   // Codex route, so parent and child share the provider prefix cache.
   for (const toolName of ["subagent", "subagent_fork"]) {
-    const nestedExec = {
-      agent: depth1Spawner,
-      name: toolName,
-      arguments: {
-        description: `${toolName} child`,
-        prompt: "mode=DELIVER depth=2\nRole: Executor for Front cache_child",
-      },
-    };
-    const nestedDecision = await ctx.emit(
-      "tools/pre-execute",
-      nestedExec,
-      async () => ({ kind: "allow" })
-    );
-    assert.equal(nestedDecision.kind, "allow");
-    assert.equal(nestedExec.arguments.provider, "openai-codex");
-    assert.equal(nestedExec.arguments.model, "gpt-6-luna");
-    assert.equal(nestedExec.arguments.reasoning_effort, "max");
+    for (const childPrompt of [
+      "mode=DELIVER depth=1\nRole: Executor for Front cache_child",
+      "mode=DELIVER depth=2\nRole: Executor for Front cache_child",
+    ]) {
+      const nestedExec = {
+        agent: depth1Spawner,
+        name: toolName,
+        arguments: {
+          description: `${toolName} child`,
+          prompt: childPrompt,
+        },
+      };
+      const nestedDecision = await ctx.emit(
+        "tools/pre-execute",
+        nestedExec,
+        async () => ({ kind: "allow" })
+      );
+      assert.equal(nestedDecision.kind, "allow");
+      assert.equal(nestedExec.arguments.provider, "openai-codex");
+      assert.equal(nestedExec.arguments.model, "gpt-6-luna");
+      assert.equal(nestedExec.arguments.reasoning_effort, "max");
+    }
   }
 
   // subagent_fork keeps the parent's active provider (prefix-cache reuse);
@@ -2443,8 +2498,8 @@ test("24. Model-selection disabled sessions (null projection / fixed-route tool 
   assert.equal(forkedRoute.model, "gpt-6-luna");
   assert.equal(forkedRoute.reasoningEffort, "max");
 
-  // 3. When depth=1 inherits a rootBrainRoute without reasoningEffort (e.g. agy),
-  // any stale reasoningEffort="max" in seedConfig is stripped in agent/request.
+  // 3. depth=1 never inherits a rootBrainRoute (e.g. agy): it is forced onto the
+  // worker route with reasoning_effort=max, whatever the seedConfig asks for.
   const resumedDepth1 = createWorkerAgent("resumed-d1", 1);
   const d1Resolved = await ctx.emit(
     "agent/request",
@@ -2455,13 +2510,13 @@ test("24. Model-selection disabled sessions (null projection / fixed-route tool 
       reasoningEffort: "max",
     })
   );
-  assert.equal(d1Resolved.provider, "agy");
-  assert.equal(d1Resolved.model, "gemini-4-argon-high");
-  assert.equal(d1Resolved.reasoningEffort, undefined);
+  assert.equal(d1Resolved.provider, "openai-codex");
+  assert.equal(d1Resolved.model, "gpt-6-luna");
+  assert.equal(d1Resolved.reasoningEffort, "max");
 
   // 4. Multi-chat isolation: when Chat A (gemini-4-argon-high) and Chat B
-  // (claude-opus-5-5-high) both run at depth=0 in the same process, Chat A's
-  // depth=1 child stays on Chat A's model and is never hijacked by Chat B.
+  // (claude-opus-5-5-high) both run at depth=0 in the same process, each keeps
+  // its own Brain model and neither chat's worker child is hijacked by the other.
   const chatA = {
     id: "chat-a-root",
     depth: 0,
@@ -2474,16 +2529,21 @@ test("24. Model-selection disabled sessions (null projection / fixed-route tool 
     options: { provider: "agy", model: "claude-opus-5-5-high" },
     session: { header: { id: "chat-b-root", delegationDepth: 0 } },
   };
-  await ctx.emit(
+  const chatARootResolved = await ctx.emit(
     "agent/request",
     { agent: chatA, turn: 1, step: 1 },
     async () => ({ provider: "agy", model: "gemini-4-argon-high" })
   );
-  await ctx.emit(
+  const chatBRootResolved = await ctx.emit(
     "agent/request",
     { agent: chatB, turn: 1, step: 1 },
     async () => ({ provider: "agy", model: "claude-opus-5-5-high" })
   );
+  assert.equal(chatARootResolved.provider, "agy");
+  assert.equal(chatARootResolved.model, "gemini-4-argon-high");
+  assert.equal(chatBRootResolved.provider, "agy");
+  assert.equal(chatBRootResolved.model, "claude-opus-5-5-high");
+
   const chatAChildD1 = {
     id: "chat-a-child-1",
     depth: 1,
@@ -2506,9 +2566,21 @@ test("24. Model-selection disabled sessions (null projection / fixed-route tool 
       reasoningEffort: "high",
     })
   );
-  assert.equal(chatAChildResolved.provider, "agy");
-  assert.equal(chatAChildResolved.model, "gemini-4-argon-high");
-  assert.equal(chatAChildResolved.reasoningEffort, undefined);
+  assert.equal(chatAChildResolved.provider, "openai-codex");
+  assert.equal(chatAChildResolved.model, "gpt-6-luna");
+  assert.equal(chatAChildResolved.reasoningEffort, "max");
+  assert.notEqual(chatAChildResolved.provider, chatBRootResolved.provider);
+  assert.notEqual(chatAChildResolved.model, chatBRootResolved.model);
+  // Chat B's own Brain route stays its own: the worker child above did not
+  // overwrite the recorded root route of the sibling chat.
+  assert.equal(
+    state.agents.get("chat-b-root").brainRoute.model,
+    "claude-opus-5-5-high"
+  );
+  assert.equal(
+    state.agents.get("chat-a-root").brainRoute.model,
+    "gemini-4-argon-high"
+  );
 
   // 5. onAgentCreated returns undefined (never bails Cordis ctx.serial("agent/created"))
   const createdReturn = await ctx.emit("agent/created", {
@@ -3355,8 +3427,11 @@ test("31. Forked root chat with delegationDepth: 0 and parentSession keeps its o
     { agent: forkedChildD1, turn: 1, step: 1 },
     async () => ({ provider: "openai-codex", model: "gpt-6-luna" })
   );
-  assert.equal(childD1Route.provider, "agy");
-  assert.equal(childD1Route.model, "gemini-4-argon-high");
+  // depth=1 shares the worker model even under a forked depth=0 chat: it never
+  // inherits the forked root's Brain model.
+  assert.equal(childD1Route.provider, "openai-codex");
+  assert.equal(childD1Route.model, "gpt-6-luna");
+  assert.equal(childD1Route.reasoningEffort, "max");
 
   const forkedWorkerD2 = createWorkerAgent("forked-worker-2", 2, {
     parentId: "forked-child-1",
@@ -3834,3 +3909,849 @@ test("36. A payload without turn keeps the retry budget at an unchanged step and
 
 
 
+
+test("37. Runtime guidance carries an absolute, verified rulesRoot for every depth (terminal executor included) while keeping the mandatory division directive per turn", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  assert.equal(typeof enforcement.resolveRulesRoot, "function");
+
+  // Derive the expectation from the plugin's own location, exactly like the
+  // implementation does, so this assertion is honest in the repo AND in an
+  // isolated copy that has no rule files next to it.
+  const pluginRoot = resolve(
+    dirname(fileURLToPath(new URL("../plugins/dsh-delegation-enforcement/index.mjs", import.meta.url))),
+    "..",
+    ".."
+  );
+  const rulesPresent = RULE_FILE_BASENAMES.every((basename) =>
+    existsSync(join(pluginRoot, basename))
+  );
+  const rulesRoot = enforcement.resolveRulesRoot();
+
+  if (rulesPresent) {
+    assert.equal(
+      rulesRoot,
+      pluginRoot,
+      "when the rule files are next to this plugin install, the resolver must return that absolute root"
+    );
+    assert.equal(isAbsolute(rulesRoot), true, "rulesRoot must be absolute");
+    for (const basename of RULE_FILE_BASENAMES) {
+      assert.equal(
+        existsSync(join(rulesRoot, basename)),
+        true,
+        `${basename} must exist under the announced rulesRoot`
+      );
+    }
+  } else {
+    assert.equal(
+      rulesRoot,
+      null,
+      "with no rule files next to the plugin the resolver must report null, never a fabricated path"
+    );
+  }
+
+  const guidanceFor = async (agent, step = 0, turn = 1) => {
+    const captured = [];
+    await ctx.emit("agent/pre-step", {
+      agent,
+      step,
+      turn,
+      deferContext: (text) => captured.push(text),
+    });
+    return captured.join("\n");
+  };
+
+  // A rulesRoot line must always be exactly one of: the verified absolute path,
+  // or the explicit unavailability wording. Anything else (a guessed path) fails.
+  const assertRulesRootLine = (text, where) => {
+    const rootLine = text
+      .split("\n")
+      .find((line) => line.startsWith("rulesRoot="));
+    assert.ok(rootLine, `${where}: guidance must carry a rulesRoot line`);
+    if (rulesPresent) {
+      assert.equal(
+        rootLine,
+        `rulesRoot=${rulesRoot}`,
+        `${where}: must announce the verified absolute root`
+      );
+    } else {
+      assert.match(
+        rootLine,
+        /^rulesRoot=unavailable /,
+        `${where}: must declare unavailability instead of naming a missing path`
+      );
+    }
+  };
+
+  // depth=0..3: rulesRoot + division directive, once at the start of every turn.
+  for (let depth = 0; depth <= 3; depth++) {
+    const agent = createWorkerAgent(`guide-root-${depth}`, depth);
+    for (const turn of [1, 2, 3]) {
+      const text = await guidanceFor(agent, 0, turn);
+      assertRulesRootLine(text, `depth=${depth} turn=${turn}`);
+      assert.match(
+        text,
+        /MANDATORY RECURSIVE DIVISION: Before executing locally, evaluate whether your scope has >=2 genuinely independent parallel fronts with no unresolved dependencies\./,
+        `depth=${depth} turn=${turn} keeps the full mandatory division directive`
+      );
+      assert.match(
+        text,
+        new RegExp(
+          `you MUST delegate them in parallel to depth=${depth + 1} \\(up to depth=4\\)`
+        ),
+        `depth=${depth} turn=${turn} names the correct child depth`
+      );
+      assert.match(
+        text,
+        /Emit one topologia receipt per stage\./,
+        `depth=${depth} turn=${turn} keeps the receipt instruction`
+      );
+    }
+  }
+
+  // depth=4 terminal executor: no division directive, but it still needs to
+  // locate the rule files.
+  const terminal = createWorkerAgent("guide-root-4", 4);
+  const terminalText = await guidanceFor(terminal, 0, 1);
+  assertRulesRootLine(terminalText, "depth=4");
+  assert.doesNotMatch(terminalText, /MANDATORY RECURSIVE DIVISION/);
+
+  // PLANNING: no division directive, rulesRoot still announced with the same line.
+  const planningAgent = {
+    id: "guide-root-planning",
+    depth: 1,
+    session: {
+      header: { delegationDepth: 1 },
+      messages: [{ role: "user", content: "mode=PLANNING depth=1" }],
+    },
+  };
+  const planningText = await guidanceFor(planningAgent, 0, 1);
+  assertRulesRootLine(planningText, "PLANNING");
+  assert.doesNotMatch(planningText, /MANDATORY RECURSIVE DIVISION/);
+
+  // The directive helper itself, for every depth it is used at: same body, same
+  // MUST sentence, and depth+1 target. This cannot be skipped.
+  assert.equal(
+    typeof enforcement.buildRecursiveDivisionDirective,
+    "function",
+    "the directive builder must stay exported so its text can be pinned"
+  );
+  for (let depth = 0; depth <= 3; depth++) {
+    const directive = enforcement.buildRecursiveDivisionDirective(depth, 4);
+    assert.equal(
+      directive,
+      "MANDATORY RECURSIVE DIVISION: Before executing locally, evaluate whether your scope has >=2 genuinely independent parallel fronts with no unresolved dependencies. " +
+        `If >=2 independent fronts exist, you MUST delegate them in parallel to depth=${depth + 1} (up to depth=4) and integrate their results. ` +
+        "Emit one topologia receipt per stage.",
+      `depth=${depth}: the division directive text must be byte-identical to the contract`
+    );
+  }
+});
+
+test("38. Adding rulesRoot keeps the system prompt byte-stable and the per-turn guidance deterministic", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+
+  const capture = async (agent, step, turn) => {
+    const deferred = [];
+    const messages = [];
+    const payload = {
+      agent,
+      step,
+      turn,
+      systemPrompt: "[system] stable prefix",
+      deferContext: (text) => deferred.push(text),
+      messages,
+    };
+    await ctx.emit("agent/pre-step", payload);
+    return { deferred, messages, payload };
+  };
+
+  const agent = createWorkerAgent("cache-root-1", 1);
+  const first = await capture(agent, 0, 1);
+  const second = await capture(agent, 0, 2);
+  assert.equal(second.payload.systemPrompt, "[system] stable prefix");
+  assert.equal(first.payload.systemPrompt, "[system] stable prefix");
+  assert.equal(first.messages.length, 0);
+  assert.equal(second.messages.length, 0);
+  // Deterministic across turns for the same (depth, maxDepth, mode), rulesRoot
+  // included: the same install must not produce moving guidance text.
+  assert.equal(second.deferred[0], first.deferred[0]);
+  assert.match(first.deferred[0], /rulesRoot=/);
+  assert.doesNotMatch(first.deferred[0], /\d{13}/);
+  assert.doesNotMatch(first.deferred[0], /\d{4}-\d{2}-\d{2}T/);
+});
+
+test("39. One route predicate, no role change: depth=1 keeps coordinating and dividing, and only its model route (and that route's failure handling) moves", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  // The predicate answers route only. Role and division have their own inputs.
+  assert.equal(shouldUseWorkerPool(1), true);
+  assert.equal(shouldUseWorkerPool(0), false);
+
+  const coordinator = createWorkerAgent("role-coord-1", 1, {
+    session: {
+      header: { id: "role-coord-1", delegationDepth: 1 },
+      messages: [
+        {
+          role: "user",
+          content:
+            "mode=DELIVER depth=1\nRole: Mission Coordinator for two independent fronts:\n- Front 1: parser\n- Front 2: validator",
+        },
+      ],
+    },
+    steer() {},
+  });
+
+  // Turn start: guidance still carries the mandatory division directive and the
+  // role flags are derived exactly as before the route change.
+  const deferred = [];
+  await ctx.emit("agent/pre-step", {
+    agent: coordinator,
+    step: 0,
+    turn: 1,
+    deferContext: (text) => deferred.push(text),
+  });
+  const stateD1 = state.agents.get("role-coord-1");
+  assert.equal(stateD1.isCoordinator, true, "depth=1 stays a coordinator");
+  assert.equal(stateD1.isMultiFront, true);
+  assert.match(deferred[0], /MANDATORY RECURSIVE DIVISION/);
+  assert.match(deferred[0], /to depth=2 \(up to depth=4\)/);
+
+  // Division still works: its children get the shared route, and dispatching
+  // them still clears the mandatory-delegation obligation.
+  for (const front of ["parser", "validator"]) {
+    const exec = {
+      agent: coordinator,
+      name: "subagent",
+      arguments: {
+        description: `front ${front}`,
+        prompt: `mode=DELIVER depth=2\nRole: Executor for Front ${front}`,
+      },
+    };
+    const decision = await ctx.emit("tools/pre-execute", exec, async () => ({
+      kind: "allow",
+    }));
+    assert.equal(decision.kind, "allow");
+    assert.equal(exec.arguments.provider, "openai-codex");
+    assert.equal(exec.arguments.model, "gpt-6-luna");
+    assert.equal(exec.arguments.reasoning_effort, "max");
+    await ctx.emit("subagent/start", {
+      parentId: "role-coord-1",
+      childId: `role-child-2-${front}`,
+      depth: 2,
+    });
+    await ctx.emit("subagent/end", {
+      childId: `role-child-2-${front}`,
+      stopReason: "completed",
+    });
+  }
+  assert.equal(state.agents.get("role-coord-1").actualDispatchedInStage, 2);
+
+  // Its own model request lands on the shared route.
+  const routed = await requestRoute(ctx, coordinator);
+  assert.equal(routed.provider, "openai-codex");
+  assert.equal(routed.model, "gpt-6-luna");
+  assert.equal(routed.reasoningEffort, "max");
+
+  // And because it runs that route, its provider failure is handled by the same
+  // single worker route policy: hard failure cools the route, exhausts the pool
+  // and returns control to depth=0 instead of retrying forever.
+  const rootSteers = [];
+  const rootAgent = {
+    id: "role-root-0",
+    depth: 0,
+    session: { messages: [{ role: "user", content: "$workflows mode=DELIVER" }] },
+    steer(payload) {
+      rootSteers.push(payload);
+    },
+  };
+  ctx.services.set("agents", new Map([[rootAgent.id, rootAgent]]));
+  await ctx.emit("agent/created", { agent: rootAgent });
+  await requestRoute(ctx, rootAgent);
+
+  const outcome = await failProvider(ctx, coordinator, "openai-codex", {
+    message: "quota exceeded",
+    code: "QUOTA_EXCEEDED",
+  });
+  assert.equal(outcome, undefined);
+  assert.equal(state.allWorkersExhausted, true);
+  assert.equal(state.providerHealth.get("openai-codex").status, "cooldown");
+  assert.equal(rootSteers.length, 1);
+  assert.equal(rootSteers[0].source.code, "ALL_WORKER_PROVIDERS_EXHAUSTED");
+});
+
+test("40. Preventive pre-delegation read cap: the 4th product read is denied before it runs and next() is never called, while rule files and exempt agents stay free", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const makeCoordinator = (id, content = "mode=DELIVER depth=1\nImplement feature") => ({
+    id,
+    depth: 1,
+    session: {
+      header: { id, delegationDepth: 1 },
+      messages: [{ role: "user", content }],
+    },
+    steer() {},
+  });
+
+  const readWithNext = async (agent, filePath) => {
+    let nextCalls = 0;
+    const decision = await ctx.emit(
+      "tools/pre-execute",
+      { agent, name: "read", arguments: { file_path: filePath } },
+      async () => {
+        nextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    return { decision, nextCalls };
+  };
+
+  const coordinator = makeCoordinator("cap-1");
+  await ctx.emit("agent/created", { agent: coordinator });
+  await ctx.emit("agent/pre-step", { agent: coordinator, step: 0, turn: 1 });
+
+  // Reads 1..3 within budget: allowed and next() really executes.
+  for (const filePath of ["src/a.js", "src/b.js", "src/c.js"]) {
+    const { decision, nextCalls } = await readWithNext(coordinator, filePath);
+    assert.equal(decision.kind, "allow", `${filePath} must stay allowed`);
+    assert.equal(nextCalls, 1, `${filePath} must reach next()`);
+  }
+  const stateCap = state.agents.get("cap-1");
+  assert.equal(stateCap.preDelegationProductReads, 3);
+  assert.equal(stateCap.preDelegationReadCapExceeded, false);
+
+  // The 4th read is denied BEFORE execution: next() is never called.
+  const blocked = await readWithNext(coordinator, "src/d.js");
+  assert.equal(blocked.decision.kind, "deny", "the 4th product read must be blocked");
+  assert.equal(
+    blocked.nextCalls,
+    0,
+    "a denied read must never reach the tool implementation"
+  );
+  assert.equal(
+    blocked.decision.info.code,
+    "PRE_DELEGATION_READ_CAP_EXCEEDED"
+  );
+  assert.equal(blocked.decision.info.name, "ToolPolicyError");
+  assert.match(blocked.decision.reason, /dispatch a read-only subagent front/);
+  assert.match(blocked.decision.reason, /not escalated/);
+
+  // Telemetry counts the blocked attempt exactly once and matches the report.
+  assert.equal(stateCap.preDelegationProductReads, 4);
+  assert.equal(stateCap.preDelegationReadCapExceeded, true);
+  assert.equal(
+    state.toolBlocks.filter(
+      (b) => b.code === "PRE_DELEGATION_READ_CAP_EXCEEDED"
+    ).length,
+    1
+  );
+
+  // The per-turn steer reports the same number the telemetry recorded.
+  await ctx.emit("agent/turn-stopping", {
+    agent: coordinator,
+    turn: { text: "Read locally and stopped." },
+  });
+  const steer = state.steers.at(-1);
+  assert.equal(steer.code, "PRE_DELEGATION_READ_CAP_EXCEEDED");
+  assert.match(steer.reason, /read 4 product files/);
+  assert.match(steer.reason, /max allowed is 3/);
+
+  // Every further product read stays blocked, and the counter does NOT move:
+  // it records the first attempt that crossed the cap, not the retries.
+  const stillBlocked = await readWithNext(coordinator, "src/e.js");
+  assert.equal(stillBlocked.decision.kind, "deny");
+  assert.equal(stillBlocked.nextCalls, 0);
+  assert.equal(
+    stateCap.preDelegationProductReads,
+    4,
+    "a repeated deny must not increment the product-read counter"
+  );
+  const alsoBlocked = await readWithNext(coordinator, "src/f.js");
+  assert.equal(alsoBlocked.decision.kind, "deny");
+  assert.equal(alsoBlocked.nextCalls, 0);
+  assert.equal(
+    stateCap.preDelegationProductReads,
+    4,
+    "no number of retried reads may move the counter past the recorded cap"
+  );
+  assert.equal(
+    state.toolBlocks.filter(
+      (b) => b.code === "PRE_DELEGATION_READ_CAP_EXCEEDED"
+    ).length,
+    3,
+    "each blocked attempt still leaves one audit record"
+  );
+
+  // Rule files never count and are never blocked, even past the cap.
+  const rulesRead = await readWithNext(coordinator, "RULES-delegate.md");
+  assert.equal(rulesRead.decision.kind, "allow");
+  assert.equal(rulesRead.nextCalls, 1);
+
+  // PLANNING is exempt by contract: the cap does not block a read-only planner.
+  const planner = makeCoordinator("cap-planning", "mode=PLANNING depth=1");
+  await ctx.emit("agent/created", { agent: planner });
+  await ctx.emit("agent/pre-step", { agent: planner, step: 0, turn: 1 });
+  for (const filePath of ["src/p1.js", "src/p2.js", "src/p3.js", "src/p4.js", "src/p5.js"]) {
+    const { decision, nextCalls } = await readWithNext(planner, filePath);
+    assert.equal(decision.kind, "allow", "PLANNING must not be read-capped");
+    assert.equal(nextCalls, 1);
+  }
+  assert.equal(
+    state.agents.get("cap-planning").preDelegationProductReads,
+    0,
+    "PLANNING reads never count toward the product-read cap"
+  );
+
+  // The depth ceiling (terminal executor) is exempt too.
+  const terminal = createWorkerAgent("cap-terminal-4", 4);
+  await ctx.emit("agent/created", { agent: terminal });
+  await ctx.emit("agent/pre-step", { agent: terminal, step: 0, turn: 1 });
+  for (const filePath of ["src/t1.js", "src/t2.js", "src/t3.js", "src/t4.js"]) {
+    const { decision, nextCalls } = await readWithNext(terminal, filePath);
+    assert.equal(decision.kind, "allow", "depth=4 must not be read-capped");
+    assert.equal(nextCalls, 1);
+  }
+
+  // An agent without delegation tools (single-agent work) is exempt as well.
+  const solo = {
+    ...makeCoordinator("cap-solo"),
+    tools: ["read", "write"],
+  };
+  await ctx.emit("agent/created", { agent: solo });
+  await ctx.emit("agent/pre-step", { agent: solo, step: 0, turn: 1 });
+  for (const filePath of ["src/s1.js", "src/s2.js", "src/s3.js", "src/s4.js"]) {
+    const { decision, nextCalls } = await readWithNext(solo, filePath);
+    assert.equal(decision.kind, "allow", "single-agent work must not be read-capped");
+    assert.equal(nextCalls, 1);
+  }
+
+  // Once a real subagent is dispatched the cap no longer applies in that stage.
+  const dispatched = makeCoordinator("cap-dispatched");
+  await ctx.emit("agent/created", { agent: dispatched });
+  await ctx.emit("agent/pre-step", { agent: dispatched, step: 0, turn: 1 });
+  for (const filePath of ["src/x1.js", "src/x2.js", "src/x3.js"]) {
+    await readWithNext(dispatched, filePath);
+  }
+  await ctx.emit("subagent/start", {
+    parentId: "cap-dispatched",
+    childId: "cap-dispatched-child",
+    depth: 2,
+  });
+  await ctx.emit("subagent/end", {
+    childId: "cap-dispatched-child",
+    stopReason: "completed",
+  });
+  const afterDispatch = await readWithNext(dispatched, "src/x4.js");
+  assert.equal(
+    afterDispatch.decision.kind,
+    "allow",
+    "after a real dispatch the pre-delegation cap is satisfied"
+  );
+  assert.equal(afterDispatch.nextCalls, 1);
+
+  // The per-turn division injection is untouched by this guard.
+  const injected = [];
+  await ctx.emit("agent/pre-step", {
+    agent: makeCoordinator("cap-injection"),
+    step: 0,
+    turn: 2,
+    deferContext: (text) => injected.push(text),
+  });
+  assert.match(injected[0], /MANDATORY RECURSIVE DIVISION/);
+  assert.match(injected[0], /rulesRoot=/);
+});
+
+test("41. The rulesRoot validation only accepts real files: a directory carrying a rule filename is rejected", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { pathToFileURL } = await import("node:url");
+
+  const sandbox = mkdtempSync(join(tmpdir(), "rules-root-probe-"));
+  try {
+    const pluginDir = join(sandbox, "plugins", "dsh-delegation-enforcement");
+    mkdirSync(pluginDir, { recursive: true });
+    const fakeModule = join(pluginDir, "index.mjs");
+    writeFileSync(fakeModule, "export {};\n");
+
+    // 1. Empty root: nothing to find.
+    assert.equal(
+      enforcement.resolveRulesRoot(pathToFileURL(fakeModule).href),
+      null,
+      "an empty root must not be announced as the rules directory"
+    );
+
+    // 2. Every rule name exists but as a DIRECTORY, not a file.
+    for (const basename of RULE_FILE_BASENAMES) {
+      mkdirSync(join(sandbox, basename));
+    }
+    assert.equal(
+      enforcement.resolveRulesRoot(pathToFileURL(fakeModule).href),
+      null,
+      "directories carrying rule filenames must never satisfy the validation"
+    );
+
+    // 3. Real files complete the set: now the root is accepted.
+    for (const basename of RULE_FILE_BASENAMES) {
+      rmSync(join(sandbox, basename), { recursive: true, force: true });
+      writeFileSync(join(sandbox, basename), "rule body\n");
+    }
+    assert.equal(
+      enforcement.resolveRulesRoot(pathToFileURL(fakeModule).href),
+      sandbox,
+      "a root holding all rule files as files must be accepted"
+    );
+
+    // 4. One missing file invalidates the whole root.
+    rmSync(join(sandbox, "RULES-review.md"), { force: true });
+    assert.equal(
+      enforcement.resolveRulesRoot(pathToFileURL(fakeModule).href),
+      null,
+      "a root missing one rule file must be rejected"
+    );
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("42. The read cap is scoped to the modes that may delegate (DELIVER/DEBUG/RESEARCH): ordinary chats with no mode stay free, and the 4th product read is denied in RESEARCH too", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const readWithNext = async (agent, filePath) => {
+    let nextCalls = 0;
+    const decision = await ctx.emit(
+      "tools/pre-execute",
+      { agent, name: "read", arguments: { file_path: filePath } },
+      async () => {
+        nextCalls += 1;
+        return { kind: "allow" };
+      }
+    );
+    return { decision, nextCalls };
+  };
+
+  // A plain chat: no $workflows header, so no mode is ever detected.
+  const plainChat = {
+    id: "plain-chat-0",
+    depth: 0,
+    session: { messages: [{ role: "user", content: "oi, me ajuda com um bug" }] },
+  };
+  await ctx.emit("agent/created", { agent: plainChat });
+  await ctx.emit("agent/pre-step", {
+    agent: plainChat,
+    step: 0,
+    turn: 1,
+    deferContext() {},
+  });
+  assert.equal(
+    state.agents.get("plain-chat-0").mode,
+    null,
+    "the fixture must really have no detected mode"
+  );
+
+  for (const filePath of ["src/a.js", "src/b.js", "src/c.js", "src/d.js", "src/e.js"]) {
+    const { decision, nextCalls } = await readWithNext(plainChat, filePath);
+    assert.equal(
+      decision.kind,
+      "allow",
+      `${filePath}: a non-Workflows chat must never be blocked by the delegation read cap`
+    );
+    assert.equal(nextCalls, 1, `${filePath}: the read must actually run`);
+  }
+  assert.equal(
+    state.agents.get("plain-chat-0").preDelegationProductReads,
+    0,
+    "a non-Workflows chat must not accumulate pre-delegation product reads"
+  );
+  assert.equal(state.agents.get("plain-chat-0").preDelegationReadCapExceeded, false);
+
+  // DELIVER is in scope and still capped.
+  const deliver = {
+    id: "plain-deliver-1",
+    depth: 1,
+    session: {
+      header: { id: "plain-deliver-1", delegationDepth: 1 },
+      messages: [{ role: "user", content: "mode=DELIVER depth=1\nDo the work" }],
+    },
+  };
+  await ctx.emit("agent/created", { agent: deliver });
+  await ctx.emit("agent/pre-step", { agent: deliver, step: 0, turn: 1, deferContext() {} });
+  for (const filePath of ["src/d1.js", "src/d2.js", "src/d3.js"]) {
+    const { decision } = await readWithNext(deliver, filePath);
+    assert.equal(decision.kind, "allow");
+  }
+  const cappedDeliver = await readWithNext(deliver, "src/d4.js");
+  assert.equal(cappedDeliver.decision.kind, "deny");
+  assert.equal(cappedDeliver.nextCalls, 0);
+
+  // RESEARCH may delegate read-only readers, so it is NOT single-agent work:
+  // the same preventive cap applies and the 4th product read is denied.
+  const research = {
+    id: "plain-research-1",
+    depth: 1,
+    session: {
+      header: { id: "plain-research-1", delegationDepth: 1 },
+      messages: [{ role: "user", content: "mode=RESEARCH depth=1\nInvestigate" }],
+    },
+  };
+  await ctx.emit("agent/created", { agent: research });
+  await ctx.emit("agent/pre-step", { agent: research, step: 0, turn: 1, deferContext() {} });
+  for (const filePath of ["src/r1.js", "src/r2.js", "src/r3.js"]) {
+    const { decision, nextCalls } = await readWithNext(research, filePath);
+    assert.equal(decision.kind, "allow", `${filePath}: within budget in RESEARCH`);
+    assert.equal(nextCalls, 1);
+  }
+  const cappedResearch = await readWithNext(research, "src/r4.js");
+  assert.equal(
+    cappedResearch.decision.kind,
+    "deny",
+    "RESEARCH must hand the remaining reading to a read-only reader, not read locally"
+  );
+  assert.equal(cappedResearch.nextCalls, 0);
+  assert.equal(
+    cappedResearch.decision.info.code,
+    "PRE_DELEGATION_READ_CAP_EXCEEDED"
+  );
+  assert.match(cappedResearch.decision.reason, /dispatch a read-only subagent front/);
+  assert.equal(
+    state.agents.get("plain-research-1").preDelegationProductReads,
+    4,
+    "RESEARCH counts toward the cap like DELIVER and DEBUG"
+  );
+  // The 5th read is denied too, and the counter stays at the recorded cap.
+  const cappedResearchFifth = await readWithNext(research, "src/r5.js");
+  assert.equal(cappedResearchFifth.decision.kind, "deny");
+  assert.equal(cappedResearchFifth.nextCalls, 0);
+  assert.equal(
+    state.agents.get("plain-research-1").preDelegationProductReads,
+    4,
+    "a repeated deny in RESEARCH must not move the counter"
+  );
+
+  // DEBUG is in scope as well.
+  const debugAgent = {
+    id: "plain-debug-1",
+    depth: 1,
+    session: {
+      header: { id: "plain-debug-1", delegationDepth: 1 },
+      messages: [{ role: "user", content: "mode=DEBUG depth=1\nFix the bug" }],
+    },
+  };
+  await ctx.emit("agent/created", { agent: debugAgent });
+  await ctx.emit("agent/pre-step", { agent: debugAgent, step: 0, turn: 1, deferContext() {} });
+  for (const filePath of ["src/g1.js", "src/g2.js", "src/g3.js"]) {
+    const { decision } = await readWithNext(debugAgent, filePath);
+    assert.equal(decision.kind, "allow");
+  }
+  const cappedDebug = await readWithNext(debugAgent, "src/g4.js");
+  assert.equal(cappedDebug.decision.kind, "deny");
+  assert.equal(cappedDebug.nextCalls, 0);
+
+  // PLANNING cannot delegate at all, so it never blocks on the read budget.
+  const planner = {
+    id: "plain-planning-1",
+    depth: 1,
+    session: {
+      header: { id: "plain-planning-1", delegationDepth: 1 },
+      messages: [{ role: "user", content: "mode=PLANNING depth=1\nPlan" }],
+    },
+  };
+  await ctx.emit("agent/created", { agent: planner });
+  await ctx.emit("agent/pre-step", { agent: planner, step: 0, turn: 1, deferContext() {} });
+  for (const filePath of ["src/p1.js", "src/p2.js", "src/p3.js", "src/p4.js", "src/p5.js"]) {
+    const { decision, nextCalls } = await readWithNext(planner, filePath);
+    assert.equal(decision.kind, "allow", "PLANNING must not be read-capped");
+    assert.equal(nextCalls, 1);
+  }
+
+  // The depth ceiling stays terminal in every mode, RESEARCH included.
+  const terminalResearch = {
+    id: "plain-research-4",
+    depth: 4,
+    session: {
+      header: { id: "plain-research-4", delegationDepth: 4 },
+      messages: [{ role: "user", content: "mode=RESEARCH depth=4\nInvestigate" }],
+    },
+  };
+  await ctx.emit("agent/created", { agent: terminalResearch });
+  await ctx.emit("agent/pre-step", { agent: terminalResearch, step: 0, turn: 1, deferContext() {} });
+  for (const filePath of ["src/t1.js", "src/t2.js", "src/t3.js", "src/t4.js"]) {
+    const { decision, nextCalls } = await readWithNext(terminalResearch, filePath);
+    assert.equal(decision.kind, "allow", "depth=4 must not be read-capped");
+    assert.equal(nextCalls, 1);
+  }
+});
+
+test("43. A confirmed context-window overflow never cools the worker route or reports exhaustion", async () => {
+  // Regression: one oversized turn (real case, gpt-6-luna at 272k tokens) was
+  // classified as a provider failure. Because the worker route is single, the
+  // plugin cooled the only provider and told the root ALL_WORKER_PROVIDERS_EXHAUSTED,
+  // which stopped every worker in the tree. A context overflow is a REQUEST
+  // problem: DSH's compaction layer summarizes and retries, so the pool must be
+  // left untouched and the error delegated unchanged.
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+  const root = makeSpyRoot("ctx-overflow-root");
+  await ctx.emit("agent/created", { agent: root.root });
+  await ctx.emit("agent/pre-step", {
+    agent: root.root,
+    step: 0,
+    turn: 1,
+    deferContext() {},
+  });
+
+  const worker = {
+    id: "ctx-overflow-worker",
+    parentId: root.root.id,
+    session: {
+      header: { id: "ctx-overflow-worker", delegationDepth: 2 },
+      messages: [{ role: "user", content: "mode=DELIVER depth=2\nRead the big file" }],
+    },
+  };
+  await ctx.emit("agent/created", { agent: worker });
+  await ctx.emit("agent/pre-step", { agent: worker, step: 0, turn: 1, deferContext() {} });
+
+  const workerState = state.agents.get(worker.id);
+  const health = state.providerHealth.get("openai-codex");
+  assert.ok(health, "worker route must be registered");
+  const failuresBefore = health.failures ?? 0;
+
+  let delegated = 0;
+  const decision = await ctx.emit(
+    "agent/request-error",
+    {
+      agent: worker,
+      turn: 1,
+      step: 1,
+      provider: "openai-codex",
+      failure: {
+        message: 'pi-ai detected context overflow for model "gpt-6-luna"',
+        code: "CONTEXT_WINDOW_EXCEEDED",
+      },
+      signal: new AbortController().signal,
+    },
+    async () => {
+      delegated += 1;
+    }
+  );
+
+  assert.equal(delegated, 1, "the original error must reach the next handler");
+  assert.equal(health.failures ?? 0, failuresBefore, "a context overflow must not count as a provider failure");
+  assert.notEqual(health.status, "cooldown", "the healthy provider must not be cooled");
+  assert.notEqual(state.allWorkersExhausted, true, "a context overflow must not exhaust the worker route");
+  assert.equal(root.steers.length, 0, "the root must not be told the workers are exhausted");
+  assert.equal(workerState.failedProvidersInStep.has("openai-codex"), false);
+  assert.equal(state.contextWindowFailures.length, 1, "the event is recorded for diagnosis");
+  assert.equal(state.contextWindowFailures[0].code, "CONTEXT_WINDOW_EXCEEDED");
+});
+
+test("44. An explicit context overflow message is recognised without a code, and a real quota wall is not", async () => {
+  const { isContextWindowFailure, isTransientProviderFailure } = await import(
+    "../plugins/dsh-delegation-enforcement/index.mjs"
+  );
+
+  assert.equal(
+    isContextWindowFailure(null, 'pi-ai detected context overflow for model "gpt-6-luna"'),
+    true
+  );
+  assert.equal(isContextWindowFailure(null, "maximum context length is 272000 tokens"), true);
+  assert.equal(isContextWindowFailure({ code: "CONTEXT_WINDOW_EXCEEDED" }, ""), true);
+  assert.equal(isContextWindowFailure({ code: "QUOTA_EXCEEDED" }, "quota exhausted"), false);
+  assert.equal(isContextWindowFailure(null, "HTTP 503: busy"), false);
+  assert.equal(
+    isTransientProviderFailure(null, 'pi-ai detected context overflow for model "gpt-6-luna"'),
+    false,
+    "an oversized request must not be retried as a transient capacity blip"
+  );
+});
+
+test("45. read-only follows the current mode and is never a one-way latch", async () => {
+  // Regression: every session opens in PLANNING, so a latched read-only flag
+  // kept the agent unable to write for the rest of its life after the user
+  // switched to DELIVER. Only a mode-derived lock may be lifted by a later
+  // non-read-only mode; an explicit read-only brief must survive.
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+  const agent = {
+    id: "mode-switch-agent",
+    depth: 0,
+    session: {
+      header: { id: "mode-switch-agent", delegationDepth: 0 },
+      messages: [{ role: "user", content: "mode=PLANNING depth=0\nPlan only" }],
+    },
+  };
+  await ctx.emit("agent/created", { agent });
+  await ctx.emit("agent/pre-step", { agent, step: 0, turn: 1, deferContext() {} });
+  assert.equal(state.agents.get(agent.id).readOnly, true, "PLANNING is read-only");
+
+  // The user switches to DELIVER: a write must now be permitted.
+  agent.session.messages.push({ role: "user", content: "mode=DELIVER depth=0\nGo ahead" });
+  await ctx.emit("agent/pre-step", { agent, step: 0, turn: 2, deferContext() {} });
+  const agentState = state.agents.get(agent.id);
+  assert.equal(agentState.mode, "DELIVER");
+  assert.equal(agentState.readOnly, false, "a mode-derived read-only lock must be lifted");
+
+  let nextCalls = 0;
+  const decision = await ctx.emit(
+    "tools/pre-execute",
+    { agent, name: "write", arguments: { file_path: "src/out.js", content: "x" } },
+    async () => {
+      nextCalls += 1;
+    }
+  );
+  assert.notEqual(decision?.kind, "deny", "DELIVER must allow writes");
+  assert.equal(nextCalls, 1);
+});
+
+test("46. An explicit read-only brief keeps writes blocked after a mode change", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+  const reviewer = {
+    id: "explicit-readonly-reviewer",
+    depth: 2,
+    session: {
+      header: { id: "explicit-readonly-reviewer", delegationDepth: 2 },
+      messages: [
+        {
+          role: "user",
+          content: "mode=DELIVER depth=2\nRole: Independent Reviewer\nRead-only review of the frozen diff",
+        },
+      ],
+    },
+  };
+  await ctx.emit("agent/created", { agent: reviewer });
+  await ctx.emit("agent/pre-step", { agent: reviewer, step: 0, turn: 1, deferContext() {} });
+  const reviewerState = state.agents.get(reviewer.id);
+  assert.equal(reviewerState.readOnly, true, "an explicit read-only brief marks the agent read-only");
+
+  // A later mode-derived evaluation must not lift an explicit read-only brief.
+  reviewer.session.messages.push({ role: "user", content: "mode=DELIVER depth=2\nKeep going" });
+  await ctx.emit("agent/pre-step", { agent: reviewer, step: 0, turn: 2, deferContext() {} });
+  assert.equal(
+    state.agents.get(reviewer.id).readOnly,
+    true,
+    "an explicit read-only brief must survive a mode change"
+  );
+
+  let nextCalls = 0;
+  const decision = await ctx.emit(
+    "tools/pre-execute",
+    { agent: reviewer, name: "write", arguments: { file_path: "src/out.js", content: "x" } },
+    async () => {
+      nextCalls += 1;
+    }
+  );
+  assert.equal(decision?.kind, "deny", "an explicit read-only agent must not write");
+  assert.equal(nextCalls, 0);
+});
