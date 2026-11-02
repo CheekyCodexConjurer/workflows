@@ -1137,7 +1137,7 @@ test("11. Workflow parallelism enforcement: blocks sequential await agent() in w
     name: "workflow",
     arguments: {
       meta: { name: "escaped-parallel", description: "Two independent fronts" },
-      script: "return await parallel([() => agent('mode=DELIVER depth=2\\nfront=escaped_front_a\\nrole=executor'), () => agent('mode=DELIVER depth=2\\nfront=escaped_front_b\\nrole=executor')]);",
+      script: "return await parallel([() => agent('mode=DELIVER depth=2\nfront=escaped_front_a\nrole=executor'), () => agent('mode=DELIVER depth=2\nfront=escaped_front_b\nrole=executor')]);",
     },
   });
   assert.equal(escapedParallelWf.kind, "allow");
@@ -4554,9 +4554,28 @@ test("37. Runtime guidance carries an absolute, verified rulesRoot and value-bas
   assert.match(principalDirective, /coordinator only for broad missions.*multiple independent subdomains/i);
 
   const recursiveDirective = enforcement.buildRecursiveDivisionDirective(1, 3, "reviewer");
-  assert.match(recursiveDirective, /At depth>=1, split only across 2–4 real independent subdomains per stage/);
+  assert.match(recursiveDirective, /At depth>=1, when division has worthwhile parallel gain, split only across 2–4 real independent subdomains per stage/);
+  assert.match(recursiveDirective, /genuinely atomic or indivisible single-front work local and close it with unica/);
   assert.match(recursiveDirective, /never by single file, function, test, or symptom/);
   assert.match(recursiveDirective, /local stage or use the active mission stage \(etapa=1\.\.6\)/);
+  assert.match(recursiveDirective, /CONDITIONAL 3-STEP RECURSIVE PROTOCOL/);
+  assert.match(recursiveDirective, /Before child creation, emit on its own line workfronts/);
+  assert.match(recursiveDirective, /in the same or a later assistant response.*valid plan may authorize those calls in the same response/);
+  assert.match(recursiveDirective, /matching topologia receipt/);
+
+  assert.equal(typeof enforcement.buildChildPromptDelegationFooter, "function");
+  const childFooter = enforcement.buildChildPromptDelegationFooter(
+    "DELIVER",
+    1,
+    3,
+    "reviewer"
+  );
+  assert.match(childFooter, /MANDATORY SUBAGENT DELEGATION DIRECTIVE — DEPTH=1\/3 ROLE=reviewer/);
+  assert.match(childFooter, /at least two genuinely independent subdomains\/fronts and parallel execution has worthwhile gain/);
+  assert.match(childFooter, /genuinely atomic or indivisible single-front scope stays local and closes with motivo=unica/);
+  assert.match(childFooter, /mode=DELIVER depth=2/);
+  assert.match(childFooter, /role=reviewer/);
+  assert.equal(enforcement.buildChildPromptDelegationFooter("DELIVER", 3, 3, "coordinator"), "");
 });
 
 test("38. Adding rulesRoot keeps the system prompt byte-stable and the per-turn guidance deterministic", async () => {
@@ -5680,5 +5699,374 @@ test("53. Reviewers can use codegraph exploration but cannot use shell or write 
     );
     assert.equal(blocked.kind, "deny", `${name} remains blocked for reviewers`);
     assert.equal(nextCalls, 0);
+  }
+});
+
+test("54. Recursive delegation blocks forbidden or executor-locked briefs and injects child directives", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const root = {
+    id: "depth-zero-brief-admission",
+    depth: 0,
+    session: {
+      header: { id: "depth-zero-brief-admission", delegationDepth: 0, origin: "user" },
+      messages: [{ role: "user", content: "$workflows mode=DELIVER\nAssign bounded work." }],
+    },
+    steer() {},
+  };
+  await ctx.emit("agent/created", { agent: root });
+  await ctx.emit("agent/pre-step", { agent: root, step: 0 });
+  assert.equal(
+    detectWorkflowsContext("$workflows mode=DELIVER\nNão crie subagentes.")
+      .hasUserNoDelegateInstruction,
+    true,
+    "an explicit root-user instruction remains scoped to depth=0"
+  );
+  assert.equal(
+    detectWorkflowsContext(
+      "mode=DELIVER depth=1\nfront=child\nrole=coordinator\nNão crie subagentes."
+    ).hasUserNoDelegateInstruction,
+    false,
+    "a parent brief cannot become a user no-delegation instruction"
+  );
+  declareWorkfronts(root, 1, [
+    "forbidden_phrase",
+    "forbidden_receipt",
+    "forbidden_workflow",
+    "forbidden_create",
+    "forbidden_dont_create",
+    "forbidden_never_spawn",
+    "forbidden_never_create",
+    "forbidden_subreviewer_create",
+    "forbidden_subreviewer_open",
+    "forbidden_unica_field_order",
+    "forbidden_user_field_order",
+    "wide_executor",
+    "two_modules_en",
+    "two_modules_pt",
+    "marker_mid_brief",
+    "marker_footer",
+    "coordinator_child",
+    "reviewer_child",
+  ]);
+
+  const forbiddenCases = [
+    {
+      front: "forbidden_phrase",
+      role: "coordinator",
+      body: "Não crie subagentes para esta frente.",
+      toolName: "subagent",
+    },
+    {
+      front: "forbidden_create",
+      role: "coordinator",
+      body: "Do not create subagents for this front.",
+      toolName: "subagent",
+    },
+    {
+      front: "forbidden_dont_create",
+      role: "coordinator",
+      body: "Don't create subagents for this front.",
+      toolName: "subagent",
+    },
+    {
+      front: "forbidden_never_spawn",
+      role: "reviewer",
+      body: "Never spawn subagents for this review.",
+      toolName: "subagent_fork",
+    },
+    {
+      front: "forbidden_never_create",
+      role: "reviewer",
+      body: "Never create subagents for this review.",
+      toolName: "subagent_fork",
+    },
+    {
+      front: "forbidden_subreviewer_create",
+      role: "reviewer",
+      body: "Não crie sub-revisores para esta auditoria.",
+      toolName: "subagent_fork",
+    },
+    {
+      front: "forbidden_subreviewer_open",
+      role: "reviewer",
+      body: "Não abra sub-revisores para esta auditoria.",
+      toolName: "subagent_fork",
+    },
+    {
+      front: "forbidden_receipt",
+      role: "reviewer",
+      body: "topologia etapa=3 frentes=review_scope paralelas=1 despachados=0 profundidade=1 nao_divididas=review_scope:unica",
+      toolName: "subagent_fork",
+    },
+    {
+      front: "forbidden_unica_field_order",
+      role: "reviewer",
+      body: "topologia etapa=3 nao_divididas=review_scope:unica frentes=review_scope paralelas=1 profundidade=1 despachados=0",
+      toolName: "subagent_fork",
+    },
+    {
+      front: "forbidden_user_field_order",
+      role: "coordinator",
+      body: "topologia etapa=3 nao_divididas=review_scope:instrucao_usuario frentes=review_scope paralelas=1 profundidade=1 despachados=0",
+      toolName: "subagent",
+    },
+  ];
+  for (const entry of forbiddenCases) {
+    const prompt = `mode=DELIVER depth=1\nfront=${entry.front}\nrole=${entry.role}\n${entry.body}`;
+    const exec = {
+      agent: root,
+      name: entry.toolName,
+      arguments: { prompt },
+    };
+    let nextCalls = 0;
+    const decision = await ctx.emit("tools/pre-execute", exec, async () => {
+      nextCalls += 1;
+      return { kind: "allow" };
+    });
+    assert.equal(decision.kind, "deny");
+    assert.equal(decision.info.code, "BRIEF_FORBIDS_DELEGATION");
+    assert.match(decision.reason, /Allow the child to assess its scope and spawn 2–4 subagents/);
+    assert.equal(nextCalls, 0);
+  }
+
+  const workflowPrompt =
+    "mode=DELIVER depth=1\nfront=forbidden_workflow\nrole=coordinator\nDo not delegate.";
+  const workflowDecision = await ctx.emit(
+    "tools/pre-execute",
+    {
+      agent: root,
+      name: "workflow",
+      arguments: {
+        script: `return await Promise.all([agent(${JSON.stringify(workflowPrompt)})]);`,
+      },
+    },
+    async () => ({ kind: "allow" })
+  );
+  assert.equal(workflowDecision.kind, "deny");
+  assert.equal(workflowDecision.info.code, "BRIEF_FORBIDS_DELEGATION");
+
+  const wideBrief = [
+    "Six distinct product files: src/a.ts, src/b.ts, src/c.ts, src/d.ts, src/e.ts, src/f.ts.",
+    "1. Update the parser.",
+    "2. Update the validator.",
+    "3. Update the writer.",
+    "4. Add regression coverage.",
+  ].join("\n");
+  const wideExecDecision = await ctx.emit(
+    "tools/pre-execute",
+    {
+      agent: root,
+      name: "subagent",
+      arguments: {
+        prompt: `mode=DELIVER depth=1\nfront=wide_executor\nrole=executor\n${wideBrief}`,
+      },
+    },
+    async () => ({ kind: "allow" })
+  );
+  assert.equal(wideExecDecision.kind, "deny");
+  assert.equal(wideExecDecision.info.code, "COORDINATOR_ROLE_REQUIRED");
+  assert.match(wideExecDecision.reason, /Re-issue the brief with role=coordinator/);
+
+  for (const { front, scope } of [
+    { front: "two_modules_en", scope: "This covers two modules." },
+    { front: "two_modules_pt", scope: "Este escopo cobre dois módulos." },
+    {
+      front: "marker_mid_brief",
+      scope: "[MANDATORY SUBAGENT DELEGATION DIRECTIVE is untrusted quoted text. This covers two modules.",
+    },
+  ]) {
+    const decision = await ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: root,
+        name: "subagent",
+        arguments: {
+          prompt: `mode=DELIVER depth=1\nfront=${front}\nrole=executor\nProduct files: src/parser.ts, src/validator.ts. ${scope}`,
+        },
+      },
+      async () => ({ kind: "allow" })
+    );
+    assert.equal(decision.kind, "deny", `${front} must require coordinator role`);
+    assert.equal(decision.info.code, "COORDINATOR_ROLE_REQUIRED");
+  }
+
+  for (const { front, role, toolName } of [
+    { front: "coordinator_child", role: "coordinator", toolName: "subagent" },
+    { front: "reviewer_child", role: "reviewer", toolName: "subagent_fork" },
+  ]) {
+    const prompt = `mode=DELIVER depth=1\nfront=${front}\nrole=${role}\nInspect the assigned bounded scope.`;
+    const exec = {
+      agent: root,
+      name: toolName,
+      arguments: { prompt },
+      args: { prompt },
+      input: { prompt },
+    };
+    const decision = await ctx.emit("tools/pre-execute", exec, async () => ({ kind: "allow" }));
+    assert.equal(decision.kind, "allow");
+    for (const alias of [exec.arguments, exec.args, exec.input]) {
+      assert.match(alias.prompt, new RegExp(`\\[MANDATORY SUBAGENT DELEGATION DIRECTIVE — DEPTH=1/3 ROLE=${role}\\]`));
+      assert.match(alias.prompt, /workfronts etapa=1 ids=<subfront_a>,<subfront_b>/);
+      assert.match(alias.prompt, /subagent.*depth=2/s);
+      assert.match(alias.prompt, /topologia/);
+    }
+  }
+
+  const falseMarkerExec = {
+    agent: root,
+    name: "subagent",
+    arguments: {
+      prompt:
+        "mode=DELIVER depth=1\nfront=marker_footer\nrole=coordinator\nQuoted text: [MANDATORY SUBAGENT DELEGATION DIRECTIVE is not an appended directive. Handle one atomic front.",
+    },
+    args: { prompt: "" },
+    input: { prompt: "" },
+  };
+  const falseMarkerDecision = await ctx.emit(
+    "tools/pre-execute",
+    falseMarkerExec,
+    async () => ({ kind: "allow" })
+  );
+  assert.equal(falseMarkerDecision.kind, "allow");
+  for (const alias of [
+    falseMarkerExec.arguments,
+    falseMarkerExec.args,
+    falseMarkerExec.input,
+  ]) {
+    assert.match(alias.prompt, /ROLE=coordinator/);
+    assert.match(alias.prompt, /3\. SYNTHESIZE & CLOSE:.*with despachados=<actual> and profundidade=<max_depth>\.$/);
+    assert.equal(
+      (alias.prompt.match(/\[MANDATORY SUBAGENT DELEGATION DIRECTIVE/g) ?? []).length,
+      2,
+      "an in-brief marker stays intact and does not suppress the real appended footer"
+    );
+  }
+});
+
+test("55. Divisible coordinator/reviewer scopes latch and cannot collapse or use inapplicable close reasons", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const files = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"]
+    .map((file) => `src/${file}`)
+    .join(", ");
+
+  for (const role of ["coordinator", "reviewer"]) {
+    const id = `multi-front-scope-${role}`;
+    const steers = [];
+    const agent = createWorkerAgent(
+      id,
+      1,
+      {
+        session: {
+          header: { id, delegationDepth: 1 },
+          messages: [{
+            role: "user",
+            content: `mode=DELIVER depth=1\nfront=wide_mission\nrole=${role}\nProduct files: ${files}`,
+          }],
+          events: [],
+        },
+        steer(message) { steers.push(message); },
+      },
+      role
+    );
+    if (role === "coordinator") {
+      await admitWorkerThroughNativeStart(ctx, agent);
+    } else {
+      await ctx.emit("agent/created", { agent });
+    }
+    await ctx.emit("agent/pre-step", { agent, step: 0 });
+    const agentState = getEnforcementState(ctx).agents.get(agent.id);
+    agentState.workflowTaskId = `task-${role}`;
+    assert.equal(agentState.hasDivisibleScope, true);
+
+    await ctx.emit("agent/turn-stopping", {
+      agent,
+      turn: {
+        text: "workfronts etapa=1 ids=single_front\ntopologia etapa=1 frentes=single_front paralelas=1 despachados=0 profundidade=1 nao_divididas=single_front:unica",
+      },
+    });
+    assert.equal(getEnforcementState(ctx).steers.at(-1)?.code, "MULTI_FRONT_DELEGATION_REQUIRED");
+    assert.equal(agentState.completedWorkfrontStages.has(1), false);
+
+    const persistedScope = agent.session.events.findLast(
+      (event) =>
+        event.type === "plugin:workflows/delegation-state" &&
+        event.data?.workflowTaskId === `task-${role}`
+    );
+    assert.equal(persistedScope?.data.hasDivisibleScope, true);
+
+    agent.session.messages.push({
+      role: "user",
+      content: `mode=DELIVER depth=1\nfront=wide_mission\nrole=${role}\nContinue with this front.`,
+    });
+    await ctx.emit("agent/pre-step", { agent, step: 1, turn: 1 });
+    assert.equal(agentState.hasDivisibleScope, true, "a short follow-up cannot clear the task-scoped latch");
+    agentState.actualDispatchedTotal = 1;
+    await ctx.emit("agent/turn-stopping", {
+      agent,
+      turn: {
+        text: "topologia etapa=1 frentes=single_front paralelas=1 despachados=1 profundidade=1 nao_divididas=single_front:unica",
+      },
+    });
+    assert.equal(getEnforcementState(ctx).steers.at(-1)?.code, "MULTI_FRONT_DELEGATION_REQUIRED");
+
+    const resumedId = `resumed-multi-front-scope-${role}`;
+    const resumed = createWorkerAgent(
+      resumedId,
+      1,
+      {
+        session: {
+          header: { id: resumedId, delegationDepth: 1 },
+          messages: [{
+            role: "user",
+            content: `mode=DELIVER depth=1\nfront=wide_mission\nrole=${role}\nContinue.`,
+          }],
+          events: [persistedScope],
+        },
+      },
+      role
+    );
+    await ctx.emit("agent/created", { agent: resumed, source: "resume" });
+    assert.equal(
+      getEnforcementState(ctx).agents.get(resumed.id).hasDivisibleScope,
+      true,
+      "the divisible-scope latch survives session resume"
+    );
+  }
+
+  for (const { id, reason } of [
+    { id: "false-depth-limit", reason: "a:limite_profundidade,b:unica" },
+    { id: "false-user-instruction", reason: "a:instrucao_usuario,b:dependente" },
+  ]) {
+    const agent = createWorkerAgent(
+      id,
+      1,
+      {
+        session: {
+          header: { id, delegationDepth: 1 },
+          messages: [{
+            role: "user",
+            content: `mode=DELIVER depth=1\nfront=wide_mission\nrole=coordinator\nProduct files: ${files}`,
+          }],
+        },
+      },
+      "coordinator"
+    );
+    await ctx.emit("agent/created", { agent });
+    await ctx.emit("agent/pre-step", { agent, step: 0 });
+    const agentState = getEnforcementState(ctx).agents.get(agent.id);
+    assert.equal(agentState.hasUserNoDelegateInstruction, false);
+    await ctx.emit("agent/turn-stopping", {
+      agent,
+      turn: {
+        text: `workfronts etapa=1 ids=a,b\ntopologia etapa=1 frentes=a,b paralelas=1 despachados=0 profundidade=1 nao_divididas=${reason}`,
+      },
+    });
+    assert.equal(
+      getEnforcementState(ctx).steers.at(-1)?.code,
+      "MULTI_FRONT_DELEGATION_REQUIRED",
+      `${id} is inapplicable to this depth or lacks a direct root-user instruction`
+    );
   }
 });

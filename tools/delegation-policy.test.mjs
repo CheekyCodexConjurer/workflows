@@ -316,7 +316,7 @@ test('escape 2: a no-parallel-load prompt only postpones and orders, never merge
   requireMatch(agents, /不并线/, 'escape: two fronts cannot be merged into one');
   // The same anti-merge rule must reach independent review fronts: capacity only defers them.
   const reviewSingle = lineContaining(review, /容量不足只推迟排序/);
-  requireMatch(reviewSingle, /记 `capacidade` 后续单派/, 'escape: a deferred review front stays independent and is dispatched later');
+  requireMatch(reviewSingle, /记`capacidade`后续单派/, 'escape: a deferred review front stays independent and is dispatched later');
   requireMatch(reviewSingle, /不得并线/, 'escape: deferred review fronts are never merged into one reviewer');
   const postpone = lineContaining(delegation, /后续波次/, /保持独立/);
   requireMatch(postpone, /保持独立/, 'escape: the postponed front stays independent');
@@ -379,7 +379,7 @@ test('review checks stage 1 and 2 receipts, stage 5 rechecks, gate line comes fr
   requireMatch(stage3, /不因次数要求创建读取代理/, 'review: no fixed read count requires an agent');
   requireMatch(stage3, /despachados/, 'review: dispatch counts are checked');
   requireMatch(stage3, /派工前的 `workfronts` 计划/, 'review: the parent plan is checked before dispatch');
-  requireMatch(delegation, /单独的助手回复/, 'review: the plan is completed before child-creation calls');
+  requireMatch(delegation, /`depth=0`计划与创建调用必须分属回复/, 'review: the principal plan is completed before child-creation calls');
   requireMatch(stage3, /获准的每个父级前线 ID 仅有一个新启动/, 'review: each approved parent front gets only one new start');
   requireMatch(stage3, /核计划、实际启动与 `despachados`/, 'review: workfront assignments and dispatch counts are checked against actual starts');
   requireMatch(delegation, /`sequenciada` 时限[^\n]*任何阶段记过 `sequenciada` 的前线必须在更晚阶段已派发，否则记 P2/, 'review: postponed fronts must be resolved before closure');
@@ -505,9 +505,9 @@ test('mode delegation policy: PLANNING, RESEARCH, DELIVER, and DEBUG boundaries 
 });
 
 test('plans can precede child creation and delegated stages may start locally', () => {
-  requireMatch(delegation, /单独的助手回复/, 'plans: retain the existing separate-reply contract');
-  requireMatch(delegation, /`workfronts`可在更早步骤\/回复先发，包括不调用创建工具的初始读取\/检查/, 'plans: allow an initial read or inspection step without child creation');
-  requireMatch(delegation, /有计划后才调用`subagent`\/`subagent_fork`/, 'plans: create children only after a valid plan exists');
+  requireMatch(delegation, /`depth=0`计划与创建调用必须分属回复/, 'plans: depth=0 retains the strict separate-reply contract');
+  requireMatch(delegation, /`depth>=1`有效计划须先于调用，可同回复授权/, 'plans: recursive agents may dispatch from a valid same-response plan');
+  requireMatch(delegation, /计划可提前发，也可与初始读取\/检查分开/, 'plans: allow an initial read or inspection step without child creation');
   requireMatch(delegation, /`depth=0`按使命`etapa=1\.\.6`顺序推进/, 'stages: the principal advances mission stages sequentially');
   requireMatch(delegation, /`depth=1\.\.2`的`coordinator`\/`reviewer`首次计划\/回执可用本地`etapa=1`或当前使命活动`etapa`（如审查`etapa=3`），不补未参与的前置本地阶段/, 'stages: child coordinators and reviewers may start at local stage one or the active mission stage');
   requireMatch(review, /depth=1\.\.2审查子代理首次计划\/回执可记本地etapa=1或使命当前活动etapa（如审查etapa=3），不补未参与的前置阶段/, 'review stages: independent review does not require nonexistent child-stage receipts');
@@ -544,7 +544,8 @@ test('runtime recursive directives align depth-specific guidance with the enforc
 
   for (const role of ['coordinator', 'reviewer']) {
     const directive = buildRecursiveDivisionDirective(1, 3, role);
-    assert.match(directive, /At depth>=1, split only across 2–4 real independent subdomains per stage/);
+    assert.match(directive, /At depth>=1, when division has worthwhile parallel gain, split only across 2–4 real independent subdomains per stage/);
+    assert.match(directive, /genuinely atomic or indivisible single-front work local and close it with unica/);
     assert.match(directive, /never by single file, function, test, or symptom/);
     assert.doesNotMatch(directive, /5–10/);
   }
@@ -556,6 +557,48 @@ test('recursive subfront configuration cannot raise the absolute four-front hard
   assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 4 }), 4);
   assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 3 }), 3);
   assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 1 }), 4);
+});
+
+test('recursive briefs forbid delegation sabotage and limit instrucao_usuario to the root user', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
+    requireMatch(text, /depth<3.{0,40}coordinator.{0,24}reviewer/, `${name}: the brief guard covers coordinators and reviewers below depth three`);
+    requireMatch(text, /BRIEF_FORBIDS_DELEGATION/, `${name}: runtime blocks briefs that suppress delegation`);
+    requireMatch(text, /(?:禁止委派(?:指令|语句)|禁写“不要创建子代理”)/, `${name}: briefs cannot instruct children not to delegate`);
+    requireMatch(text, /despachados=0.{0,32}nao_divididas=unica/, `${name}: briefs cannot prefill a zero-dispatch unica receipt`);
+    requireMatch(text, /instrucao_usuario.{0,80}depth=0/, `${name}: instrucao_usuario is reserved for direct root-user instructions`);
+    requireMatch(text, /父代理给子代理的指示/, `${name}: parent instructions never qualify as instrucao_usuario`);
+  }
+});
+
+test('recursive initial prompts inject the mandatory three-step child protocol', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
+    requireMatch(text, /depth=1\.\.2.{0,40}coordinator.{0,24}reviewer/, `${name}: recursive instructions target depth-one and depth-two coordinators and reviewers`);
+    requireMatch(text, /(?:读盘前.{0,30}(?:首答|首次回复).{0,30}决定计划|先计划再读|读盘前决定计划)/, `${name}: the child decides its plan before reading files`);
+    requireMatch(text, /运行时.{0,24}(?:父级 ?brief|brief).{0,32}注入/, `${name}: the runtime and parent brief inject the protocol into the initial prompt`);
+    requireMatch(text, /先发(?:含)?2–4条真实(?:独立)?(?:子)?前线(?:的`workfronts`)?/, `${name}: the recursive agent plans two to four real fronts before dispatch`);
+    requireMatch(text, /(?:可在同一或后续回复并行派`depth=2\.\.3`（计划先于调用且可同回复授权）|(?:再)?同回复或后续回复并行派`depth=2\.\.3`（计划先于调用且可同回复授权）|有效计划可同回复并行派`depth=2\.\.3`但须先于调用)/, `${name}: a valid plan may authorize same-response recursive dispatch`);
+    requireMatch(text, /(?:再)?综合并发`topologia`(?:收口)?/, `${name}: the parent consolidates children and closes the topology receipt`);
+  }
+});
+
+test('root role threshold and mandatory recursive delegation blocks lazy unica receipts', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
+    requireMatch(text, /原子\/小型单模块.{0,32}少于5个文件.{0,32}无多个交付物/, `${name}: depth-one executors are limited to small atomic single-module work`);
+    requireMatch(text, /多交付物、多模块或≥5个文件.{0,80}(?:摸底映射|映射).{0,20}实现.{0,16}修正/, `${name}: broad mapping, implementation, and correction require coordination`);
+    requireMatch(text, /COORDINATOR_ROLE_REQUIRED/, `${name}: runtime rejects an executor label for coordinator-required work`);
+    requireMatch(text, /可分的多文件\/多项范围.{0,48}2–4条真实独立子前线/, `${name}: divisible multi-file or multi-item work opens real subfronts`);
+    requireMatch(text, /MULTI_FRONT_DELEGATION_REQUIRED/, `${name}: runtime blocks lazy zero-dispatch unica receipts`);
+    requireMatch(text, /despachados=0.{0,32}unica/, `${name}: divisible work cannot be closed with despachados=0 or unica`);
+  }
+});
+
+test('review briefs preserve recursive reviewers and integrated review for multiple modules', () => {
+  requireMatch(review, /depth=1\.\.2.{0,36}role=reviewer.{0,16}brief.{0,80}不派子审查者/, 'review: reviewer briefs cannot forbid child reviewers');
+  requireMatch(review, /despachados=0.{0,32}nao_divididas=unica/, 'review: reviewer briefs cannot prefill a zero-dispatch unica receipt');
+  requireMatch(review, /BRIEF_FORBIDS_DELEGATION/, 'review: runtime blocks briefs that suppress reviewer delegation');
+  requireMatch(review, /多个责任不同、无未解依赖、可隔离且并行收益明确的模块\/文件组时，才拆为2–4条审计子域.{0,32}depth=2\.\.3.{0,24}role=reviewer/, 'review: only independent and parallelizable modules or file groups split into child reviewers');
+  requireMatch(review, /仅有多个模块或文件组不自动要求拆分/, 'review: module count alone does not imply independent review fronts');
+  requireMatch(review, /父审查者仍综合证据并负责完整集成审查/, 'review: the parent reviewer retains integrated review responsibility');
 });
 
 test('word-count budget invariant: AGENTS.md (--block) and every RULES-*.md file stay within <= 1600 words', () => {

@@ -479,24 +479,64 @@ export function buildRecursiveDivisionDirective(
 ) {
   const assignment =
     role === "principal"
-      ? "As the principal, assign bounded fronts directly to executors (role=executor) and broad missions to coordinators (role=coordinator); dispatch bounded fronts with known write zones directly to depth=1 executors (role=executor), and use a coordinator only for broad missions that still require discovery and decomposition across multiple independent subdomains (or a reviewer for independent reviews with distinct subdomains). Choose the smallest structure that preserves useful parallel work. Evaluate the topology in every eligible turn and close it with a matching workfront plan and receipt, even when one local front needs no agent. "
+      ? "As the principal, use role=executor at depth=1 only for atomic or small tasks (<5 files with no multiple subdomains); any broad mapping, multi-module diagnosis, implementation with multiple deliverables, or scope of >=5 files MUST use role=coordinator at depth=1 (and role=reviewer for reviews). Never prohibit subagents or prefill :unica. Assign bounded fronts directly to executors (role=executor) and broad missions to coordinators (role=coordinator); dispatch bounded fronts with known write zones directly to depth=1 executors (role=executor), and use a coordinator only for broad missions that still require discovery and decomposition across multiple independent subdomains (or a reviewer for independent reviews with distinct subdomains). Choose the smallest structure that preserves useful parallel work. Evaluate the topology in every eligible turn and close it with a matching workfront plan and receipt, even when one local front needs no agent. "
       : role === "reviewer"
       ? "As an independent reviewer, stay read-only and delegate materially independent audit fronts only to reviewer children; retain responsibility for the integrated review. Number workfronts etapa=1 for a local stage or use the active mission stage (etapa=1..6). "
       : "As a coordinator, assess your assigned mission and delegate every materially independent front whose parallel value exceeds coordination cost. Executors complete their assigned front without creating child trees. Number workfronts etapa=1 for a local stage or use the active mission stage (etapa=1..6). ";
   const waveGuidance =
     Number(depth) === 0
       ? "There is no minimum number of agents. A useful wave is often 5–10 only when the work supports it; expand when additional independent fronts still produce a material parallel gain. Reuse an inactive compatible agent or existing context for assigned work. "
-      : "There is no minimum number of agents. At depth>=1, split only across 2–4 real independent subdomains per stage (never by single file, function, test, or symptom). Reuse an inactive compatible agent or existing context for assigned work. ";
+      : "There is no minimum number of agents. At depth>=1, when division has worthwhile parallel gain, split only across 2–4 real independent subdomains per stage (never by single file, function, test, or symptom); keep genuinely atomic or indivisible single-front work local and close it with unica. Reuse an inactive compatible agent or existing context for assigned work. ";
+  const recursiveProtocol =
+    Number(depth) >= 1 &&
+    Number(depth) < Number(maxDepth) &&
+    (role === "coordinator" || role === "reviewer")
+      ? `CONDITIONAL 3-STEP RECURSIVE PROTOCOL: Apply the 2–4 child protocol only when the assigned scope contains at least two genuinely independent subdomains/fronts and parallel execution has worthwhile gain. For that divisible scope: 1. Before child creation, emit on its own line workfronts etapa=<1-6> ids=<subfront_a,subfront_b> (2–4 unique lowercase IDs). 2. Dispatch 2–4 subagents in parallel for those IDs at depth=${Number(depth) + 1} in the same or a later assistant response (never more than 4 per stage); a valid plan may authorize those calls in the same response. Reviewer children must use role=reviewer, and coordinators choose role=executor or role=coordinator by scope. 3. Integrate the child results and close with a matching topologia receipt using actual despachados and deepest observed profundidade. A genuinely atomic/indivisible single-front scope stays local and closes with motivo=unica. `
+      : "";
   return (
     "MANDATORY VALUE-BASED DELEGATION: " +
     assignment +
     "Identify material, independently verifiable work fronts with no unresolved dependencies. " +
     "Delegate every front whose parallel execution has greater expected value than its coordination cost; merge small or overlapping work into one front and do not split merely to fill depth. " +
     waveGuidance +
-    `Emit \`workfronts etapa=<1-6> ids=<a,b>\` and a matching \`topologia\` receipt for each assessment; a single local front closes with \`unica\`, and an explicit user instruction against subagents closes with \`instrucao_usuario\`. This assessment is not a minimum agent count. Before dispatch, emit the workfront plan in a separate assistant response with no child-creation tool calls; let that response complete, then issue child-creation calls in a later response. A plan in the same response as child calls does not authorize them. Use one unique id per assigned front. Child brief lines one to three are \`mode=<MODE> depth=<1..${maxDepth}>\`, \`front=<id>\`, and \`role=coordinator|executor|reviewer\`; a missing role safely defaults to executor. Reviewers are read-only and independent. ` +
+    recursiveProtocol +
+    `Emit \`workfronts etapa=<1-6> ids=<a,b>\` and a matching \`topologia\` receipt for each assessment; a single local front closes with \`unica\`, and an explicit user instruction against subagents closes with \`instrucao_usuario\`. This assessment is not a minimum agent count. The principal at depth=0 must emit the workfront plan in a separate assistant response with no child-creation tool calls; a plan in the same response as child calls does not authorize them. ${Number(depth) >= 1 ? "At depth>=1, a valid current-step workfront plan may authorize child-creation calls in that same response. " : ""}Use one unique id per assigned front. Child brief lines one to three are \`mode=<MODE> depth=<1..${maxDepth}>\`, \`front=<id>\`, and \`role=coordinator|executor|reviewer\`; a missing role safely defaults to executor. Reviewers are read-only and independent. ` +
     "The runtime atomically reserves active plus starting agents across the mission tree, up to the lesser of configured capacity and the absolute ceiling 20; this is not a cumulative creation limit. " +
     `Keep worthwhile independent fronts parallel and recurse only as justified up to depth=${maxDepth}; depth=${maxDepth} is terminal. Emit one topologia receipt per stage.`
   );
+}
+
+export function buildChildPromptDelegationFooter(mode, childDepth, maxDepth, role) {
+  const depth = Number(childDepth);
+  const depthLimit = Number(maxDepth);
+  if (
+    (role !== "coordinator" && role !== "reviewer") ||
+    !Number.isFinite(depth) ||
+    !Number.isFinite(depthLimit) ||
+    depth >= depthLimit
+  ) {
+    return "";
+  }
+  const nextDepth = depth + 1;
+  const modeName = String(mode ?? "DELIVER").toUpperCase();
+  const childRole = role === "reviewer" ? "reviewer" : "executor";
+  const childRoleGuidance =
+    role === "reviewer"
+      ? "Reviewer children must remain role=reviewer."
+      : "Use role=executor for bounded fronts and role=coordinator only for a broad front that still needs decomposition.";
+  return [
+    `[MANDATORY SUBAGENT DELEGATION DIRECTIVE — DEPTH=${depth}/${depthLimit} ROLE=${role}]`,
+    `Apply this 2–4 child protocol only when the assigned scope contains at least two genuinely independent subdomains/fronts and parallel execution has worthwhile gain. A genuinely atomic or indivisible single-front scope stays local and closes with motivo=unica; do not create children just to fill depth.`,
+    `1. PLAN: When that division condition is met, emit this on its own line before child creation (alongside any initial read/grep/glob calls):`,
+    "   workfronts etapa=1 ids=<subfront_a>,<subfront_b>",
+    "   (listing 2 to 4 unique lowercase subfront IDs).",
+    `2. DISPATCH: In the same or a later assistant response, call subagent in parallel for each planned ID using this exact 3-line header at the top of each prompt; a valid plan may authorize same-response calls at depth=${depth}:`,
+    `   mode=${modeName} depth=${nextDepth}`,
+    "   front=<id>",
+    `   role=${childRole}`,
+    childRoleGuidance,
+    `3. SYNTHESIZE & CLOSE: After your depth=${nextDepth} subagents finish, integrate their findings and emit your matching topologia receipt with despachados=<actual> and profundidade=<max_depth>.`,
+  ].join("\n");
 }
 
 const STATE_SYMBOL = Symbol.for("dsh.delegation.enforcement.state");
@@ -1124,6 +1164,89 @@ function parseAssignedBrief(prompt, expectedMode = null, expectedDepth = null) {
   };
 }
 
+function stripAppendedChildDelegationFooter(prompt) {
+  const text = String(prompt ?? "");
+  const marker = "[MANDATORY SUBAGENT DELEGATION DIRECTIVE ";
+  const markerIndex = text.lastIndexOf(marker);
+  if (markerIndex < 0) return text;
+
+  const footer = text.slice(markerIndex);
+  const header =
+    /^\[MANDATORY SUBAGENT DELEGATION DIRECTIVE — DEPTH=(\d+)\/(\d+) ROLE=(coordinator|reviewer)\]/.exec(
+      footer
+    );
+  const mode = /\n\s+mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=(\d+)\r?\n/.exec(
+    footer
+  );
+  if (!header || !mode || Number(mode[2]) !== Number(header[1])) return text;
+  if (
+    footer !==
+    buildChildPromptDelegationFooter(
+      mode[1],
+      Number(header[1]),
+      Number(header[2]),
+      header[3]
+    )
+  ) {
+    return text;
+  }
+
+  const separator = /(?:\r?\n)+$/.exec(text.slice(0, markerIndex));
+  if (!separator) return text;
+  return text.slice(0, markerIndex - separator[0].length);
+}
+
+function inspectDelegationBriefScope(prompt) {
+  const brief = stripAppendedChildDelegationFooter(prompt);
+  const forbidsDelegation =
+    /\b(?:do\s+not\s+delegate|don't\s+delegate|no\s+subagents|without\s+subagents|do\s+not\s+(?:spawn|create)\s+subagents|don't\s+create\s+subagents|never\s+(?:spawn|create)\s+subagents|n[aã]o\s+delegue|sem\s+(?:criar\s+|abrir\s+)?subagentes|n[aã]o\s+(?:crie|abra)\s+subagentes|n[aã]o\s+(?:crie|abra)\s+sub-revisores|sem\s+abrir\s+(?:sub-revisores|netos))\b/i.test(
+      brief
+    ) ||
+    /(?:不派子代理|不要委派|禁止派子代理|不要创建子代理)/.test(brief) ||
+    brief.split(/\r?\n/).some(
+      (line) =>
+        /\btopologia\b/i.test(line) &&
+        /\bdespachados\s*=\s*0\b/i.test(line) &&
+        /\b[a-z0-9_-]+:(?:unica|instrucao_usuario)\b/i.test(line)
+    );
+
+  const productPaths = new Set();
+  const productPathPattern =
+    /\b(?:[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,6}\b/g;
+  for (const match of brief.matchAll(productPathPattern)) {
+    const normalized = match[0].replace(/\\/g, "/");
+    if (isRuleFilePath(normalized) || /(?:^|\/)tmp\//i.test(normalized)) {
+      continue;
+    }
+    productPaths.add(normalized.toLowerCase());
+  }
+
+  const scopeItemCount = [
+    ...brief.matchAll(/(?:^|\n)\s*(?:\d+[.)]|[-*])\s+\S+/g),
+  ].length;
+  const explicitlyMultipleFronts =
+    /\b(?:Front|Frente|Subfront|Subfrente|Mudan[cç]a|Tarefa)\s*(?:1|1A|2A|3A|A|alpha)\b[\s\S]*?\b(?:Front|Frente|Subfront|Subfrente|Mudan[cç]a|Tarefa)\s*(?:2|1B|2B|3B|B|beta)\b/i.test(
+      brief
+    ) ||
+    /\b(?:two|three|four|duas|tr[eê]s|quatro)\s+independent\s+(?:fronts|subfronts)\s*:/i.test(
+      brief
+    );
+  const explicitlyMultipleModules =
+    /\b(?:two|three|four|multiple|both|dois|duas|tr[eê]s|quatro|m[uú]ltiplos|m[uú]ltiplas)\s+(?:independent\s+)?(?:modules|subdomains|deliverables|subsystems|m[oó]dulos|subdom[ií]nios|entreg[aá]veis|subsistemas)\b/i.test(
+      brief
+    ) || /(?:两个|三个|多个)(?:独立)?(?:模块|子域|交付物)/.test(brief);
+  const productPathCount = productPaths.size;
+
+  return {
+    forbidsDelegation,
+    hasDivisibleScope:
+      explicitlyMultipleFronts ||
+      productPathCount >= 5 ||
+      (productPathCount >= 3 && scopeItemCount >= 3) ||
+      (productPathCount >= 2 && explicitlyMultipleModules),
+  };
+}
+
 function decodeWorkflowStringLiteral(raw) {
   return raw.replace(
     /\\(u[0-9a-f]{4}|x[0-9a-f]{2}|n|r|t|b|f|v|0|\\|'|"|`)/gi,
@@ -1181,7 +1304,7 @@ function extractWorkflowAssignments(script, expectedMode, expectedDepth) {
       expectedDepth
     );
     if (!assignment) return [];
-    assignments.push(assignment);
+    assignments.push({ ...assignment, prompt });
   }
   return assignments;
 }
@@ -1220,10 +1343,47 @@ function isWorkfrontPlanWithinRecursiveLimit(agentState, plan, config) {
   );
 }
 
-function isReceiptValidForStage(state, agentState, receipt) {
+function isForbiddenMultiFrontClose(agentState, receipt, maxDepth) {
+  if (
+    agentState?.isWorkflows !== true ||
+    Number(agentState.depth) < 1 ||
+    Number(agentState.depth) >= Number(maxDepth) ||
+    (agentState.role !== "coordinator" && agentState.role !== "reviewer") ||
+    agentState.hasDivisibleScope !== true ||
+    agentState.hasUserNoDelegateInstruction
+  ) {
+    return false;
+  }
+
+  const plan = agentState.workfrontPlans?.get?.(receipt?.etapa);
+  const fewerThanTwoFronts =
+    !Array.isArray(receipt?.frentes) ||
+    receipt.frentes.length < 2 ||
+    !Array.isArray(plan?.ids) ||
+    plan.ids.length < 2;
+  const reasons = Array.isArray(receipt?.entries)
+    ? receipt.entries.map((entry) => entry?.motivo)
+    : [];
+  return (
+    fewerThanTwoFronts ||
+    (receipt?.despachados === 0 && reasons.includes("unica")) ||
+    (Number(agentState.depth) < Number(maxDepth) &&
+      reasons.includes("limite_profundidade")) ||
+    (!agentState.hasUserNoDelegateInstruction &&
+      reasons.includes("instrucao_usuario"))
+  );
+}
+
+function isReceiptValidForStage(
+  state,
+  agentState,
+  receipt,
+  maxDepth = agentState?.maxDepth ?? state?.config?.maxDepth ?? ABSOLUTE_MAX_DEPTH
+) {
   if (!state || !agentState || !receipt || typeof receipt !== "object") {
     return false;
   }
+  if (isForbiddenMultiFrontClose(agentState, receipt, maxDepth)) return false;
   const plan = agentState.workfrontPlans?.get?.(receipt.etapa);
   if (
     !plan?.valid ||
@@ -1546,6 +1706,7 @@ export function detectWorkflowsContext(messagesOrText) {
   let readOnly = false;
   let hasDelegationHeader = false;
   let assignedRole = null;
+  let delegationBrief = "";
 
   const textChunks = [];
 
@@ -1628,6 +1789,7 @@ export function detectWorkflowsContext(messagesOrText) {
     // role, so inherited parent history and quoted topology receipts must not leak in.
     if (!isRootTriggerChunk && DELEGATION_HEADER_TEST.test(chunk)) {
       hasDelegationHeader = true;
+      delegationBrief = chunk;
       isMultiFront = false;
       isCoordinator = false;
       hasUserNoDelegateInstruction = false;
@@ -1676,10 +1838,11 @@ export function detectWorkflowsContext(messagesOrText) {
 
     // Check explicit user instruction not to delegate
     if (
-      /\b(?:do\s+not\s+delegate|don't\s+delegate|no\s+subagents|without\s+subagents|do\s+not\s+spawn\s+subagents|n[aã]o\s+delegue|sem\s+subagentes|n[aã]o\s+crie\s+subagentes|instrucao_usuario)\b/i.test(
+      !hasDelegationHeader &&
+      (/\b(?:do\s+not\s+delegate|don't\s+delegate|no\s+subagents|without\s+subagents|do\s+not\s+(?:spawn|create)\s+subagents|don't\s+(?:spawn|create)\s+subagents|never\s+(?:spawn|create)\s+subagents|n[aã]o\s+delegue|sem\s+subagentes|n[aã]o\s+(?:crie|abra)\s+(?:subagentes|sub-revisores)|instrucao_usuario)\b/i.test(
         chunk
       ) ||
-      /(?:不派子代理|不要委派|禁止派子代理|不要创建子代理)/.test(chunk)
+        /(?:不派子代理|不要委派|禁止派子代理|不要创建子代理)/.test(chunk))
     ) {
       hasUserNoDelegateInstruction = true;
     }
@@ -1756,6 +1919,10 @@ export function detectWorkflowsContext(messagesOrText) {
       : isCoordinator
       ? "coordinator"
       : "executor";
+  const hasDivisibleScope =
+    hasDelegationHeader &&
+    (role === "coordinator" || role === "reviewer") &&
+    inspectDelegationBriefScope(delegationBrief).hasDivisibleScope;
 
   return {
     mode,
@@ -1763,8 +1930,10 @@ export function detectWorkflowsContext(messagesOrText) {
     isWorkflows,
     isMultiFront,
     isCoordinator,
-    hasUserNoDelegateInstruction,
+    hasUserNoDelegateInstruction:
+      resolvedDepth === 0 && !hasDelegationHeader && hasUserNoDelegateInstruction,
     hasDelegationHeader,
+    hasDivisibleScope,
     readOnly,
     role,
   };
@@ -1883,6 +2052,8 @@ function createAgentState(agentId, initial = {}) {
     isMultiFront: Boolean(initial.isMultiFront),
     isCoordinator: Boolean(initial.isCoordinator),
     hasUserNoDelegateInstruction: Boolean(initial.hasUserNoDelegateInstruction),
+    hasDivisibleScope: Boolean(initial.hasDivisibleScope),
+    maxDepth: initial.maxDepth ?? ABSOLUTE_MAX_DEPTH,
     readOnly: Boolean(initial.readOnly),
     turnIndex: 0,
     correctionCount: 0,
@@ -2080,6 +2251,8 @@ function syncAgentMetadata(
     if (taskMarker && taskMarker !== agentState.workflowTaskId) {
       agentState.workflowTaskId = taskMarker;
       agentState.workfrontPath = `${agentState.agentId}/${taskMarker}`;
+      agentState.hasDivisibleScope = false;
+      agentState.hasUserNoDelegateInstruction = false;
       agentState.latestWorkfrontPlan = null;
       agentState.workfrontPlans.clear();
       agentState.completedWorkfrontStages.clear();
@@ -2195,6 +2368,12 @@ function syncAgentMetadata(
         detected.role !== "principal"
       ) {
         agentState.role = detected.role;
+      }
+      if (
+        (agentState.role === "coordinator" || agentState.role === "reviewer") &&
+        detected.hasDivisibleScope
+      ) {
+        agentState.hasDivisibleScope = true;
       }
     } else {
       if (detected.isMultiFront) {
@@ -2795,6 +2974,33 @@ function resolveBrainRouteForAgent(ctx, state, agent, agentState) {
  * Applies a resolved route to the tool call arguments, replacing frozen or
  * read-only argument containers on the exec object when they cannot be mutated.
  */
+function applyChildPromptFooterToToolArguments(exec, args, rawArgs, prompt) {
+  const merged = { ...(args && typeof args === "object" ? args : {}), prompt };
+  const tryAssign = (target) => {
+    if (!target || typeof target !== "object") return;
+    try {
+      Object.assign(target, { prompt });
+    } catch {
+      // Frozen or non-writable argument containers use the exec replacements below.
+    }
+  };
+
+  tryAssign(args);
+  if (rawArgs !== args) tryAssign(rawArgs);
+  try {
+    if (exec && typeof exec === "object") {
+      for (const key of ["arguments", "args", "input"]) {
+        if (exec[key] !== undefined) exec[key] = { ...merged };
+      }
+      if (exec.call?.arguments !== undefined) {
+        exec.call.arguments = { ...merged };
+      }
+    }
+  } catch {
+    // Frozen exec payloads retain any mutable argument update above.
+  }
+}
+
 function applyRouteToToolArguments(exec, args, rawArgs, route) {
   if (!route || !route.provider || !route.model) return;
   const hasEffort =
@@ -3286,7 +3492,10 @@ function syncCompletedSessionSteps(
 
     tryCloseStepReceipts(stepReceipts);
 
-    if (!stepHadChildCreationCall && stepPlans.length > 0) {
+    if (
+      (!stepHadChildCreationCall || agentState.depth >= 1) &&
+      stepPlans.length > 0
+    ) {
       for (const plan of stepPlans) {
         if (!plan.valid) break;
         const previousPlan = agentState.workfrontPlans.get(plan.stage);
@@ -3359,6 +3568,7 @@ function syncCompletedSessionSteps(
       depth: agentState.depth,
       mode: agentState.mode,
       role: agentState.role,
+      hasDivisibleScope: agentState.hasDivisibleScope,
       parentId: agentState.parentId,
       workflowTaskId: agentState.workflowTaskId,
       delegationsDispatched: agentState.actualDispatchedTotal,
@@ -3441,6 +3651,7 @@ export function apply(ctx, config = {}) {
     const agentId = agent?.id ?? payload?.agentId ?? "default";
     const hadAgentState = state.agents.has(String(agentId));
     const agentState = ensureAgentState(state, agentId, agent);
+    agentState.maxDepth = resolveMaxDepth(ctx, state.config);
     if (!hadAgentState) {
       agentState.sessionMessageCursor = getSessionMessages(agent).length;
       agentState._ignoreInitialSessionMessages = source === "resume";
@@ -3522,9 +3733,15 @@ export function apply(ctx, config = {}) {
             agentState.workfrontPath = data.workfrontPath;
           }
           if (typeof data?.workflowTaskId === "string") {
+            if (agentState.workflowTaskId !== data.workflowTaskId) {
+              agentState.hasDivisibleScope = false;
+            }
             agentState.workflowTaskId = data.workflowTaskId;
           }
-          if (typeof data?.parentId === "string") {
+          if (data?.hasDivisibleScope === true) {
+             agentState.hasDivisibleScope = true;
+           }
+           if (typeof data?.parentId === "string") {
             agentState.parentId = data.parentId;
           }
           if (
@@ -3657,6 +3874,7 @@ export function apply(ctx, config = {}) {
     }
 
     const agentState = ensureAgentState(state, agentId, agent);
+    agentState.maxDepth = resolveMaxDepth(ctx, state.config);
     syncAgentMetadata(agentState, agent, extraContext, state);
 
     const step = payload?.step ?? 0;
@@ -3709,7 +3927,7 @@ export function apply(ctx, config = {}) {
       agentState.turnDelegations = 0;
       agentState.waitingForChildren = false;
 
-      const maxDepth = resolveMaxDepth(ctx, state.config);
+      const maxDepth = agentState.maxDepth;
       const maxActive = resolveMaxActiveSubagents(ctx, state.config);
       const rulesRoot = getRulesRoot();
       if (agentState.depth === 0) agentState.role = "principal";
@@ -3840,6 +4058,7 @@ export function apply(ctx, config = {}) {
     );
 
     const maxDepth = resolveMaxDepth(ctx, state.config);
+    agentState.maxDepth = maxDepth;
 
     const filePath = String(args?.file_path ?? args?.path ?? "");
     const ruleFile = toolName === "read" && isRuleFilePath(filePath);
@@ -4026,21 +4245,68 @@ export function apply(ctx, config = {}) {
       (toolName !== "workflow" || workflowAgentCalls > 0)
     ) {
       syncCompletedSessionSteps(state, agent, agentState);
-      const plan = latestCompletedWorkfrontPlan(agentState);
+      let plan = latestCompletedWorkfrontPlan(agentState);
+      if (agentState.depth >= 1) {
+        const inlineText =
+          extractTurnAssistantText(exec) ||
+          extractCurrentStepAssistantText(agent, agentState);
+        const inlinePlans = parseWorkfrontPlans(inlineText);
+        const proposedPlan = inlinePlans.findLast(
+          (candidate) =>
+            !agentState.completedWorkfrontStages.has(candidate.stage)
+        );
+        if (proposedPlan) {
+          const currentPlan = latestWorkfrontPlan(agent, exec, agentState);
+          const previousPlan = agentState.workfrontPlans.get(
+            proposedPlan.stage
+          );
+          const earlierStageOpen = [...agentState.workfrontPlans.keys()].some(
+            (stage) =>
+              stage < proposedPlan.stage &&
+              !agentState.completedWorkfrontStages.has(stage)
+          );
+          const shrinksPreviousPlan =
+            previousPlan?.ids.some((id) => !proposedPlan.ids.includes(id)) ??
+            false;
+          const mergedPlan = previousPlan
+            ? {
+                ...proposedPlan,
+                ids: [...new Set([...previousPlan.ids, ...proposedPlan.ids])],
+              }
+            : proposedPlan;
+          if (
+            currentPlan?.valid &&
+            !earlierStageOpen &&
+            !shrinksPreviousPlan &&
+            isWorkfrontPlanWithinRecursiveLimit(
+              agentState,
+              mergedPlan,
+              state.config
+            )
+          ) {
+            agentState.workfrontPlans.set(mergedPlan.stage, mergedPlan);
+            agentState.latestWorkfrontPlan = mergedPlan;
+            plan = mergedPlan;
+          }
+        }
+      }
+      const assignedChildPrompt = String(args?.prompt ?? "");
       const assignments =
         toolName === "workflow"
-        ? extractWorkflowAssignments(
-            String(args?.script ?? ""),
-            activeMode,
-            agentState.depth + 1
-          )
-        : [
-            parseAssignedBrief(
-              String(args?.prompt ?? ""),
+          ? extractWorkflowAssignments(
+              String(args?.script ?? ""),
               activeMode,
               agentState.depth + 1
-            ),
-          ].filter(Boolean);
+            )
+          : [
+              parseAssignedBrief(
+                assignedChildPrompt,
+                activeMode,
+                agentState.depth + 1
+              ),
+            ]
+              .filter(Boolean)
+              .map((assignment) => ({ ...assignment, prompt: assignedChildPrompt }));
       const frontIds = assignments.map((assignment) => assignment.frontId);
       const steerMissingWorkfrontPlan = async (reason) => {
         const alreadySteered = state.steers.some(
@@ -4056,8 +4322,12 @@ export function apply(ctx, config = {}) {
 
         agentState.correctionCount += 1;
         agentState._steeredPending = true;
+        const planOrderInstruction =
+          agentState.depth === 0
+            ? "First emit `workfronts etapa=<1-6> ids=<a,b>` for concrete independent fronts in a separate assistant response with no child-creation tool calls; let that response complete, then create children only for listed fronts in a later response. A plan in the same response as child calls does not authorize them. "
+            : `Emit a valid workfronts etapa=<1-6> ids=<a,b> plan before child creation; at depth=${agentState.depth}, the plan may be in the same assistant response as the child calls. `;
         const steerMessage =
-          `[DSH Delegation Enforcement] Violation (WORKFRONT_PLAN_REQUIRED): ${reason} Stop further child-creation attempts. First emit \`workfronts etapa=<1-6> ids=<a,b>\` for concrete independent fronts in a separate assistant response with no child-creation tool calls; let that response complete, then create children only for listed fronts in a later response. A plan in the same response as child calls does not authorize them. If no split has worthwhile parallel value, keep the work local and close with \`motivo=unica\`. Retry ${agentState.correctionCount}/${maxCorrections}.`;
+          `[DSH Delegation Enforcement] Violation (WORKFRONT_PLAN_REQUIRED): ${reason} Stop further child-creation attempts. ${planOrderInstruction}If no split has worthwhile parallel value, keep the work local and close with motivo=unica. Retry ${agentState.correctionCount}/${maxCorrections}.`;
         const steerRecord = {
           agentId,
           turnIndex: agentState.turnIndex,
@@ -4138,7 +4408,9 @@ export function apply(ctx, config = {}) {
       if (!plan || !plan.valid) {
         return denyWorkfrontAdmission(
           "WORKFRONT_PLAN_REQUIRED",
-          "Delegation blocked: no completed separate assistant response contains a valid workfront plan `workfronts etapa=<1-6> ids=<a,b>`. A plan in the same response as child-creation calls cannot authorize those calls; emit the plan-only response first, let it complete, then create children in a later response."
+          agentState.depth === 0
+            ? "Delegation blocked: no completed separate assistant response contains a valid workfront plan `workfronts etapa=<1-6> ids=<a,b>`. A plan in the same response as child-creation calls cannot authorize those calls; emit the plan-only response first, let it complete, then create children in a later response."
+            : "Delegation blocked: no valid workfront plan `workfronts etapa=<1-6> ids=<a,b>` is available from an earlier response or this step. At depth>=1, a valid plan on its own line in this response may authorize the child calls."
         );
       }
       if (!isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)) {
@@ -4167,6 +4439,30 @@ export function apply(ctx, config = {}) {
           "REVIEWER_CHILD_ROLE_REQUIRED",
           "Delegation blocked: independent reviewers may delegate audit fronts only to role=reviewer children, which remain read-only and independent."
         );
+      }
+      if (agentState.depth + 1 < maxDepth) {
+        for (const assignment of assignments) {
+          const briefScope = inspectDelegationBriefScope(assignment.prompt);
+          if (
+            (assignment.role === "coordinator" ||
+              assignment.role === "reviewer") &&
+            briefScope.forbidsDelegation
+          ) {
+            return denyWorkfrontAdmission(
+              "BRIEF_FORBIDS_DELEGATION",
+              `Delegation blocked: parent brief for role=${assignment.role} at depth<3 cannot forbid child delegation or preset despachados=0/:unica (RULES-delegate.md brief constraint). Allow the child to assess its scope and spawn 2–4 subagents at depth=2..3.`
+            );
+          }
+          if (
+            assignment.role === "executor" &&
+            briefScope.hasDivisibleScope
+          ) {
+            return denyWorkfrontAdmission(
+              "COORDINATOR_ROLE_REQUIRED",
+              "Delegation blocked: this brief spans multiple independent deliverables/files and cannot be locked to role=executor (which forbids depth=2..3 subagents). Re-issue the brief with role=coordinator on line 3 so the child can decompose the work into 2–4 parallel subagents."
+            );
+          }
+        }
       }
       if (new Set(frontIds).size !== frontIds.length) {
         return denyWorkfrontAdmission(
@@ -4343,6 +4639,36 @@ export function apply(ctx, config = {}) {
           // arguments stay clean and agent/request forces the worker route.
           stripRouteFromToolArguments(exec, args, rawArgs);
         }
+
+        const assignment = parseAssignedBrief(
+          String(args?.prompt ?? ""),
+          activeMode,
+          childDepth
+        );
+        if (
+          assignment?.validRole &&
+          childDepth < maxDepth &&
+          (assignment.role === "coordinator" || assignment.role === "reviewer")
+        ) {
+          const childPrompt = String(args.prompt ?? "");
+          if (stripAppendedChildDelegationFooter(childPrompt) === childPrompt) {
+            const footer = buildChildPromptDelegationFooter(
+              activeMode,
+              childDepth,
+              maxDepth,
+              assignment.role
+            );
+            if (footer) {
+              const separator = childPrompt.endsWith("\n") ? "\n" : "\n\n";
+              applyChildPromptFooterToToolArguments(
+                exec,
+                args,
+                rawArgs,
+                `${childPrompt}${separator}${footer}`
+              );
+            }
+          }
+        }
       }
 
       agentState.toolDelegationCalls += 1;
@@ -4492,6 +4818,7 @@ export function apply(ctx, config = {}) {
       typeof event?.frontId === "string" && event.frontId.trim()
         ? event.frontId.trim()
         : null;
+    const childBriefScope = inspectDelegationBriefScope(childPrompt);
     const childFrontId =
       parseAssignedFrontId(childPrompt, parentState.mode, depth) ??
       explicitEventFrontId;
@@ -4700,6 +5027,9 @@ export function apply(ctx, config = {}) {
         childState.isWorkflows = true;
       }
       childState.workfrontPath = record.frontPath;
+      if (childState.workflowTaskId !== record.taskId) {
+        childState.hasDivisibleScope = false;
+      }
       childState.workflowTaskId = record.taskId;
     } else {
       record.runId = runId;
@@ -4725,6 +5055,7 @@ export function apply(ctx, config = {}) {
         childState.workfrontAssignments.clear();
         childState.latestWorkfrontPlan = null;
         childState.unadmittedFrontStarts = 0;
+        childState.hasDivisibleScope = false;
       }
       childState.workfrontPath = record.frontPath;
       childState.workflowTaskId = record.taskId;
@@ -4737,6 +5068,12 @@ export function apply(ctx, config = {}) {
         record,
         record.role ?? childState.role
       );
+    }
+    if (
+      (childState.role === "coordinator" || childState.role === "reviewer") &&
+      childBriefScope.hasDivisibleScope
+    ) {
+      childState.hasDivisibleScope = true;
     }
 
     if (
@@ -4768,6 +5105,7 @@ export function apply(ctx, config = {}) {
       depth: childState.depth,
       mode: childState.mode,
       role: childState.role,
+      hasDivisibleScope: childState.hasDivisibleScope,
       parentId,
       workflowTaskId: childState.workflowTaskId,
       workfrontPath: childState.workfrontPath,
@@ -4777,6 +5115,7 @@ export function apply(ctx, config = {}) {
       depth: parentState.depth,
       mode: parentState.mode,
       role: parentState.role,
+      hasDivisibleScope: parentState.hasDivisibleScope,
       delegationsDispatched: parentState.actualDispatchedTotal,
       actualDispatchedInStage: parentState.actualDispatchedInStage,
       maxObservedSubtreeDepth: parentState.maxObservedSubtreeDepth,
@@ -4849,6 +5188,7 @@ export function apply(ctx, config = {}) {
           depth: parentState.depth,
           mode: parentState.mode,
           role: parentState.role,
+          hasDivisibleScope: parentState.hasDivisibleScope,
           parentId,
           workflowTaskId: parentState.workflowTaskId,
           delegationsDispatched: parentState.actualDispatchedTotal,
@@ -4880,6 +5220,8 @@ export function apply(ctx, config = {}) {
 
     const agentState = ensureAgentState(state, agentId, agent);
     syncAgentMetadata(agentState, agent, null, state);
+    const maxDepth = resolveMaxDepth(ctx, state.config);
+    agentState.maxDepth = maxDepth;
 
     // CRITICAL RULE 1: Never block or steer when children are still running
     if (await hasRunningChildren(ctx, state, agentId)) {
@@ -4990,7 +5332,7 @@ export function apply(ctx, config = {}) {
       }
       const previousPlan = agentState.workfrontPlans.get(plan.stage);
       if (
-        responseHadChildCreationCall &&
+        (agentState.depth === 0 && responseHadChildCreationCall) &&
         (!previousPlan ||
           plan.ids.some((id) => !previousPlan.ids.includes(id)))
       ) {
@@ -5070,13 +5412,13 @@ export function apply(ctx, config = {}) {
     }
 
     if (workfrontPlansChanged) {
-      // The completed assistant response is the authorization boundary. Persist
-      // newly completed plans here so a resumed session can admit only a later
-      // response's child calls, never the response that first emitted the plan.
+      // Persist registered plans for session resume. Depth=0 still requires a
+      // plan-only response; recursive agents may register an inline plan at admission.
       appendSessionRecord(agent, "plugin:workflows/delegation-state", {
         depth: agentState.depth,
         mode: agentState.mode,
         role: agentState.role,
+        hasDivisibleScope: agentState.hasDivisibleScope,
         parentId: agentState.parentId,
         workflowTaskId: agentState.workflowTaskId,
         delegationsDispatched: agentState.actualDispatchedTotal,
@@ -5104,8 +5446,21 @@ export function apply(ctx, config = {}) {
     }
 
     const actualDispatched = agentState.actualDispatchedTotal;
-    const maxDepth = resolveMaxDepth(ctx, state.config);
     const maxCorrections = state.config.maxCorrectionsPerTurn ?? 2;
+    const forbiddenMultiFrontReceipt = receipts.find((receipt) =>
+      isForbiddenMultiFrontClose(agentState, receipt, maxDepth)
+    );
+    if (forbiddenMultiFrontReceipt) {
+      violationCode = "MULTI_FRONT_DELEGATION_REQUIRED";
+      violationReason =
+        "A depth=" +
+        agentState.depth +
+        " " +
+        agentState.role +
+        " with a multi-file or multi-deliverable scope cannot close with despachados=0 and motivo=unica. Declare 2–4 independent subfronts in `workfronts etapa=<1-6> ids=<a,b>` in a response without child-creation calls, then dispatch depth=" +
+        (agentState.depth + 1) +
+        " subagents in the next response.";
+    }
 
     // 1. Check for fabricated `despachados` in any emitted `topologia` receipt
     for (const receipt of receipts) {
@@ -5297,6 +5652,7 @@ export function apply(ctx, config = {}) {
             depth: agentState.depth,
             mode: agentState.mode,
             role: agentState.role,
+            hasDivisibleScope: agentState.hasDivisibleScope,
             parentId: agentState.parentId,
             workflowTaskId: agentState.workflowTaskId,
             workfrontPath: agentState.workfrontPath,

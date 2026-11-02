@@ -342,8 +342,15 @@ function createDshRuntimeHarness(options = {}) {
       throw new Error(`E2E fixture did not declare front=${requestedFront} before spawning ${childId}`);
     }
 
-    // First pass through tools/pre-execute for `subagent` tool
-    await executeTool(parentAgent, "subagent", { prompt, provider, model });
+    // First pass through tools/pre-execute for `subagent` tool. Use the
+    // effective arguments so runtime-injected child guidance reaches the child.
+    const admittedArgs = await executeTool(
+      parentAgent,
+      "subagent",
+      { prompt, provider, model },
+      (args) => args
+    );
+    prompt = admittedArgs?.prompt ?? prompt;
 
     // ActivationPool check (no hidden queueing)
     if (activePoolCount >= maxActiveSubagents) {
@@ -776,6 +783,78 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(harness.enforcementState.violations.length, 0);
   });
 
+  it("Scenario D2 (Recursive scope enforcement): rejects a false single-front close, then completes after dispatching depth-2 subfronts", async () => {
+    const harness = createDshRuntimeHarness({ maxDepth: 3 });
+    const root = await harness.createSessionAgent({
+      id: "recursive-scope-root",
+      depth: 0,
+      prompt: "$workflows mode=DELIVER\nDelegate the broad implementation mission.",
+    });
+    await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
+    declareWorkfronts(root, 1, ["recursive_mission"]);
+
+    const coordinatorPrompt = [
+      "mode=DELIVER depth=1",
+      "front=recursive_mission",
+      "role=coordinator",
+      "Product files: src/parser.ts, src/validator.ts, src/writer.ts, src/reader.ts, src/formatter.ts.",
+      "1. Update parser behavior.",
+      "2. Update validation behavior.",
+      "3. Update reading and writing paths.",
+      "4. Add regression coverage.",
+    ].join("\n");
+    const { childAgent: coordinator } = await harness.spawnSubagent(root, {
+      childId: "recursive-scope-coordinator",
+      prompt: coordinatorPrompt,
+    });
+    const coordinatorState = harness.enforcementState.agents.get(coordinator.id);
+    assert.equal(coordinatorState.hasDivisibleScope, true);
+    assert.match(
+      coordinator.session.messages[0].content,
+      /\[MANDATORY SUBAGENT DELEGATION DIRECTIVE — DEPTH=1\/3 ROLE=coordinator\]/
+    );
+
+    declareWorkfronts(coordinator, 1, ["parser_front"]);
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: coordinator,
+      turn: {
+        text: "topologia etapa=1 frentes=parser_front paralelas=1 despachados=0 profundidade=1 nao_divididas=parser_front:unica",
+      },
+    });
+    assert.equal(harness.enforcementState.steers.at(-1)?.code, "MULTI_FRONT_DELEGATION_REQUIRED");
+    assert.equal(coordinatorState.completedWorkfrontStages.has(1), false);
+
+    await harness.ctx.emit("agent/pre-step", {
+      agent: coordinator,
+      step: 0,
+      turn: 2,
+    });
+    const subfronts = ["parser_front", "validation_front", "regression_front"];
+    declareWorkfronts(coordinator, 1, subfronts);
+    const children = await Promise.all(
+      subfronts.map((front) =>
+        harness.spawnSubagent(coordinator, {
+          childId: `recursive-child-${front}`,
+          prompt: delegatedBrief("DELIVER", 2, front, "Role: Executor"),
+        })
+      )
+    );
+    assert.equal(children.length, 3);
+    assert.ok(children.every(({ childAgent }) => childAgent.depth === 2));
+
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: coordinator,
+      turn: {
+        text: "topologia etapa=1 frentes=parser_front,validation_front,regression_front paralelas=3 despachados=3 profundidade=2 nao_divididas=nenhuma",
+      },
+    });
+    assert.equal(coordinatorState.completedWorkfrontStages.has(1), true);
+    assert.equal(coordinatorState.validatedWorkfrontReceipts.has(1), true);
+    assert.equal(harness.enforcementState.steers.filter(
+      (entry) => entry.code === "MULTI_FRONT_DELEGATION_REQUIRED"
+    ).length, 1);
+  });
+
   it("Scenario E (Mandatory enforcement): steers eligible coordinator omitting delegation, halts at maxCorrectionsPerTurn on stubborn refusal, and never steers when children are running", async () => {
     const harness = createDshRuntimeHarness({ maxCorrectionsPerTurn: 2 });
 
@@ -1206,6 +1285,100 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       prompt: delegatedBrief("DELIVER", 1, "implementation_front", "Role: Executor"),
     });
     assert.equal(childAgent.depth, 1, "a valid plan should permit the assigned child");
+  });
+
+  it("Scenario G (Recursive inline plan admission): depth-one and depth-two plans authorize same-response child calls without weakening the principal boundary", async () => {
+    const harness = createDshRuntimeHarness();
+
+    for (const depth of [1, 2]) {
+      const parent = await harness.createSessionAgent({
+        id: `inline-plan-depth-${depth}`,
+        depth,
+        prompt: `mode=DELIVER depth=${depth}\nfront=assigned_mission\nrole=coordinator\nCoordinate the assigned scope.`, 
+      });
+      await harness.ctx.emit("agent/pre-step", {
+        agent: parent,
+        step: 0,
+        turn: 1,
+      });
+      const planText = "workfronts etapa=1 ids=front_a,front_b";
+      const starts = [];
+
+      for (const front of ["front_a", "front_b"]) {
+        const prompt = delegatedBrief(
+          "DELIVER",
+          depth + 1,
+          front,
+          "Role: Executor"
+        );
+        const exec = {
+          agent: parent,
+          name: "subagent",
+          text: planText,
+          arguments: { prompt },
+        };
+        const decision = await harness.ctx.emit(
+          "tools/pre-execute",
+          exec,
+          async () => {
+            const childId = `inline-plan-d${depth}-${front}`;
+            const child = await harness.createSessionAgent({
+              id: childId,
+              parentId: parent.id,
+              depth: depth + 1,
+              prompt,
+            });
+            const runId = `run-${childId}`;
+            await harness.ctx.emit("subagent/start", {
+              runId,
+              childId,
+              parentId: parent.id,
+              parent,
+              child,
+              depth: depth + 1,
+              provider: "deepseek",
+              model: "deepseek-v4.1-flash",
+            });
+            child.status = "inactive";
+            child.state = "inactive";
+            await harness.ctx.emit("subagent/end", {
+              runId,
+              childId,
+              parentId: parent.id,
+              status: "completed",
+              stopReason: "completed",
+            });
+            starts.push(childId);
+            return { kind: "allow" };
+          }
+        );
+        assert.equal(
+          decision.kind,
+          "allow",
+          `depth=${depth} must admit same-response workfronts and child creation`
+        );
+      }
+
+      const parentState = harness.enforcementState.agents.get(parent.id);
+      assert.deepEqual(parentState.workfrontPlans.get(1)?.ids, ["front_a", "front_b"]);
+      assert.equal(starts.length, 2);
+      await harness.ctx.emit("agent/turn-stopping", {
+        agent: parent,
+        turn: {
+          text: `${planText}\ntopologia etapa=1 frentes=front_a,front_b paralelas=2 despachados=2 profundidade=${depth + 1} nao_divididas=nenhuma`,
+        },
+      });
+      assert.equal(parentState.completedWorkfrontStages.has(1), true);
+      assert.equal(
+        harness.enforcementState.steers.some(
+          (entry) =>
+            entry.agentId === parent.id &&
+            entry.code === "WORKFRONT_PLAN_AND_CREATION_SAME_RESPONSE"
+        ),
+        false,
+        `depth=${depth} can register plans with child calls in the same response`
+      );
+    }
   });
 
   it("Scenario G (Response boundary and task identity): only a clean completed response survives earlier blocked calls and duplicated history", async () => {
