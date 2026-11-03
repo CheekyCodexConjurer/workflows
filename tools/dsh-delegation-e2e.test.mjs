@@ -67,6 +67,24 @@ function delegatedBrief(mode, depth, front, role = "Role: Executor") {
   return `mode=${mode} depth=${depth}\nfront=${front}\nrole=${assignedRole}\n${role}`;
 }
 
+/**
+ * Workfront/topologia bookkeeping is diagnostic only: a downgraded check appends
+ * one advisory and the call or turn continues. Assertions therefore look for the
+ * advisory code plus the absence of blocking side effects.
+ */
+function advisoryCodes(state, agentId = null) {
+  return (state?.advisories ?? [])
+    .filter((entry) => !agentId || entry.agentId === agentId)
+    .map((entry) => entry.code);
+}
+
+function advisoryEntriesFor(state, code, agentId = null) {
+  return (state?.advisories ?? []).filter(
+    (entry) => entry.code === code && (!agentId || entry.agentId === agentId)
+  );
+}
+
+
 async function createDelegatedSessionAgent(
   harness,
   { id, depth, prompt, parentId = null, cwd = REPO_ROOT }
@@ -811,18 +829,31 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(coordinatorState.hasDivisibleScope, true);
     assert.match(
       coordinator.session.messages[0].content,
-      /\[MANDATORY SUBAGENT DELEGATION DIRECTIVE — DEPTH=1\/3 ROLE=coordinator\]/
+      /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/3 ROLE=coordinator\]/
     );
 
     declareWorkfronts(coordinator, 1, ["parser_front"]);
+    const advisoriesBefore = harness.enforcementState.advisories.length;
     await harness.ctx.emit("agent/turn-stopping", {
       agent: coordinator,
       turn: {
         text: "topologia etapa=1 frentes=parser_front paralelas=1 despachados=0 profundidade=1 nao_divididas=parser_front:unica",
       },
     });
-    assert.equal(harness.enforcementState.steers.at(-1)?.code, "MULTI_FRONT_DELEGATION_REQUIRED");
-    assert.equal(coordinatorState.completedWorkfrontStages.has(1), false);
+    assert.equal(
+      coordinator.steeredMessages.length,
+      0,
+      "closing a divisible scope locally is allowed, never steered"
+    );
+    const localCloseAdvisories = harness.enforcementState.advisories.slice(advisoriesBefore);
+    assert.ok(
+      localCloseAdvisories.some(
+        (advisory) => advisory.code === "MULTI_FRONT_DELEGATION_REQUIRED"
+      ),
+      `the local close is diagnosed as MULTI_FRONT_DELEGATION_REQUIRED: ${JSON.stringify(
+        localCloseAdvisories.map((advisory) => advisory.code)
+      )}`
+    );
 
     await harness.ctx.emit("agent/pre-step", {
       agent: coordinator,
@@ -850,15 +881,19 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     });
     assert.equal(coordinatorState.completedWorkfrontStages.has(1), true);
     assert.equal(coordinatorState.validatedWorkfrontReceipts.has(1), true);
-    assert.equal(harness.enforcementState.steers.filter(
-      (entry) => entry.code === "MULTI_FRONT_DELEGATION_REQUIRED"
-    ).length, 1);
+    assert.equal(
+      harness.enforcementState.steers.filter(
+        (entry) => entry.code === "MULTI_FRONT_DELEGATION_REQUIRED"
+      ).length,
+      0,
+      "the multi-front code never steers; the stage simply closes when the work is dispatched"
+    );
   });
 
-  it("Scenario E (Mandatory enforcement): steers eligible coordinator omitting delegation, halts at maxCorrectionsPerTurn on stubborn refusal, and never steers when children are running", async () => {
+  it("Scenario E (Advisory bookkeeping): a coordinator omitting delegation is diagnosed but never steered, and no retry budget is consumed", async () => {
     const harness = createDshRuntimeHarness({ maxCorrectionsPerTurn: 2 });
 
-    // Case 1: Coordinator initially omits delegation on multi-front task, gets steered once, then delegates and succeeds
+    // Case 1: coordinator stops with 0 delegations despite two declared fronts.
     const coord = await createDelegatedSessionAgent(harness, {
       id: "enf-coord-1",
       depth: 1,
@@ -877,14 +912,18 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     });
 
     const coordState = harness.enforcementState.agents.get("enf-coord-1");
-    assert.equal(coordState.correctionCount, 1);
-    assert.equal(coord.steeredMessages.length, 1);
-    assert.equal(
-      harness.enforcementState.steers[0].code,
-      "INVALID_NAO_DIVIDIDAS_REASON"
+    assert.equal(coordState.correctionCount, 0, "advisory codes never consume the retry budget");
+    assert.equal(coord.steeredMessages.length, 0, "the coordinator is never steered");
+    assert.ok(
+      advisoryCodes(harness.enforcementState, coord.id).includes(
+        "INVALID_NAO_DIVIDIDAS_REASON"
+      ),
+      `the empty multi-front close is diagnosed: ${JSON.stringify(
+        advisoryCodes(harness.enforcementState, coord.id)
+      )}`
     );
 
-    // Steered continuation: coordinator now spawns the 2 subagents and stops cleanly
+    // Continuation: the coordinator spawns the 2 subagents and stops cleanly.
     await harness.ctx.emit("agent/pre-step", { agent: coord, step: 0 });
     await Promise.all([
       harness.spawnSubagent(coord, {
@@ -903,7 +942,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         text: "topologia etapa=2 frentes=front_1,front_2 paralelas=2 despachados=2 profundidade=2 nao_divididas=nenhuma",
       },
     });
-    assert.equal(coord.steeredMessages.length, 1, "No second steer after compliance");
+    assert.equal(coord.steeredMessages.length, 0, "still no steer after the dispatch");
 
     // Generic coordinator wording does not require a child when the stage plan
     // resolves the work to one indivisible front.
@@ -922,7 +961,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     });
     assert.equal(singleFrontCoordinator.steeredMessages.length, 0);
 
-    // Case 2: Stubborn refusal past maxCorrectionsPerTurn halts at bound and records POLICY_VIOLATION_MAX_RETRIES
+    // Case 2: repeated local closes never steer and never record a retry blocker.
     const stubborn = await createDelegatedSessionAgent(harness, {
       id: "enf-stubborn",
       depth: 1,
@@ -932,33 +971,25 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     await harness.ctx.emit("agent/pre-step", { agent: stubborn, step: 0 });
     declareWorkfronts(stubborn, 2, ["front_a", "front_b"]);
 
-    // Stop attempt 1 -> steer 1
-    await harness.ctx.emit("agent/turn-stopping", {
-      agent: stubborn,
-      turn: { text: "workfronts etapa=2 ids=front_a,front_b\ntopologia etapa=2 frentes=front_a,front_b paralelas=2 despachados=0 profundidade=1 nao_divididas=nenhuma\nI did everything myself without subagents." },
-    });
-    // Stop attempt 2 -> steer 2
-    await harness.ctx.emit("agent/pre-step", { agent: stubborn, step: 0 });
-    await harness.ctx.emit("agent/turn-stopping", {
-      agent: stubborn,
-      turn: { text: "workfronts etapa=2 ids=front_a,front_b\ntopologia etapa=2 frentes=front_a,front_b paralelas=2 despachados=0 profundidade=1 nao_divididas=nenhuma\nStill refusing to delegate." },
-    });
-    // Stop attempt 3 -> hits maxCorrectionsPerTurn (2), records violation and does NOT steer again
-    await harness.ctx.emit("agent/pre-step", { agent: stubborn, step: 0 });
-    await harness.ctx.emit("agent/turn-stopping", {
-      agent: stubborn,
-      turn: { text: "workfronts etapa=2 ids=front_a,front_b\ntopologia etapa=2 frentes=front_a,front_b paralelas=2 despachados=0 profundidade=1 nao_divididas=nenhuma\nRefusing a third time." },
-    });
+    for (const attempt of [1, 2, 3]) {
+      await harness.ctx.emit("agent/pre-step", { agent: stubborn, step: 0 });
+      await harness.ctx.emit("agent/turn-stopping", {
+        agent: stubborn,
+        turn: { text: `workfronts etapa=2 ids=front_a,front_b\ntopologia etapa=2 frentes=front_a,front_b paralelas=2 despachados=0 profundidade=1 nao_divididas=nenhuma\nAttempt ${attempt} without subagents.` },
+      });
+    }
 
-    assert.equal(stubborn.steeredMessages.length, 2);
-    assert.equal(harness.enforcementState.violations.length, 1);
+    assert.equal(stubborn.steeredMessages.length, 0);
     assert.equal(
-      harness.enforcementState.violations[0].code,
-      "POLICY_VIOLATION_MAX_RETRIES"
+      harness.enforcementState.violations.filter(
+        (entry) => entry.code === "POLICY_VIOLATION_MAX_RETRIES"
+      ).length,
+      0,
+      "no retry-exhaustion blocker exists for advisory-only codes"
     );
     assert.equal(
-      harness.enforcementState.violations[0].violationCode,
-      "INVALID_NAO_DIVIDIDAS_REASON"
+      harness.enforcementState.agents.get("enf-stubborn").correctionCount,
+      0
     );
 
     // Case 3: Parent with running child ending turn to wait for notification is NOT steered
@@ -1021,8 +1052,23 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         return { kind: "allow" };
       }
     );
-    assert.equal(unplanned.kind, "deny");
-    assert.equal(nextCalls, 0, "unplanned work is rejected before next() creates a child");
+    assert.equal(unplanned.kind, "allow", "an unplanned front is allowed and only diagnosed");
+    assert.equal(nextCalls, 1);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, coordinator.id).includes(
+        "UNPLANNED_WORKFRONT"
+      ),
+      `the out-of-plan front is recorded: ${JSON.stringify(
+        advisoryCodes(harness.enforcementState, coordinator.id)
+      )}`
+    );
+    // The probe never started a child, so ending its turn releases the pending
+    // admission and frees the capacity it briefly reserved.
+    await harness.ctx.emit("agent/pre-step", { agent: coordinator, step: 1 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: coordinator,
+      turn: { text: "Probe only; no child was started." },
+    });
 
     const firstWave = await Promise.all([
       harness.spawnSubagent(coordinator, {
@@ -1043,6 +1089,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       },
     });
 
+    let duplicateNextCalls = 0;
     const duplicate = await harness.ctx.emit(
       "tools/pre-execute",
       {
@@ -1053,12 +1100,29 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         },
       },
       async () => {
-        nextCalls += 1;
+        duplicateNextCalls += 1;
         return { kind: "allow" };
       }
     );
-    assert.equal(duplicate.kind, "deny");
-    assert.equal(nextCalls, 0, "a completed front cannot create a second child");
+    assert.equal(duplicate.kind, "allow", "a duplicate front is allowed and only diagnosed");
+    assert.equal(duplicateNextCalls, 1);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, coordinator.id).some((code) =>
+        ["DUPLICATE_WORKFRONT_ASSIGNMENT", "UNPLANNED_WORKFRONT", "WORKFRONT_PLAN_REQUIRED"].includes(
+          code
+        )
+      ),
+      `the reused front is diagnosed: ${JSON.stringify(
+        advisoryCodes(harness.enforcementState, coordinator.id)
+      )}`
+    );
+    assert.equal(coordinator.steeredMessages.length, 0);
+    // Release the probe's pending admission before the next wave.
+    await harness.ctx.emit("agent/pre-step", { agent: coordinator, step: 2 });
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: coordinator,
+      turn: { text: "Probe only; no child was started." },
+    });
 
     // Newly discovered work gets its own IDs. The cumulative starts can exceed the
     // simultaneous pool through later waves without borrowing the pool as a total cap.
@@ -1081,7 +1145,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       },
     });
     const coordinatorStarts = harness.enforcementState.delegations.filter(
-      (entry) => entry.parentId === coordinator.id
+      (entry) =>
+        entry.parentId === coordinator.id &&
+        entry.admission === "workfront" &&
+        entry.status !== "aborted"
     );
     assert.equal(coordinatorStarts.length, 4);
     assert.equal(
@@ -1089,11 +1156,18 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       4,
       "all starts from this coordinator use distinct work-front IDs across waves"
     );
-    assert.equal(harness.enforcementState.delegations.length, 5, "the mission total also includes the coordinator start");
+    assert.equal(
+      harness.enforcementState.delegations.filter(
+        (entry) => entry.status !== "aborted"
+      ).length,
+      5,
+      "the mission total also includes the coordinator start; aborted probes are not starts"
+    );
     assert.equal(harness.enforcementState.peakConcurrency, 2);
 
     // Reusing the same front context is not a new agent admission.
     declareWorkfronts(coordinator, 3, ["wave_a"]);
+    let reuseNextCalls = 0;
     const reusedFront = await harness.ctx.emit(
       "tools/pre-execute",
       {
@@ -1103,10 +1177,18 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
           prompt: delegatedBrief("DELIVER", 2, "wave_a", "Role: fork of existing work"),
         },
       },
-      async () => ({ kind: "allow" })
+      async () => {
+        reuseNextCalls += 1;
+        return { kind: "allow" };
+      }
     );
-    assert.equal(reusedFront.kind, "deny");
-    assert.equal(harness.enforcementState.delegations.length, 5, "reuse does not add a new mission start");
+    assert.equal(reusedFront.kind, "allow", "reuse of an existing front is allowed");
+    assert.equal(reuseNextCalls, 1);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, coordinator.id).includes(
+        "DUPLICATE_WORKFRONT_ASSIGNMENT"
+      )
+    );
     const reusedAssignment = harness.enforcementState.delegations.find(
       (entry) => entry.frontId === "wave_a"
     );
@@ -1115,7 +1197,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.ok(reusedAssignment.frontPath, "the original front path remains available for context reuse");
   });
 
-  it("Scenario G (Completed workfront plan): rejects same-response creation, then admits a later clean plan", async () => {
+  it("Scenario G (Completed workfront plan): a same-response plan is allowed with an advisory, and a clean plan registers normally", async () => {
     const harness = createDshRuntimeHarness({ maxCorrectionsPerTurn: 3 });
     const root = await harness.createSessionAgent({
       id: "missing-plan-steer-root",
@@ -1123,6 +1205,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       prompt: "$workflows mode=DELIVER\nDelegate the independent implementation fronts.",
     });
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
+    const rootState = harness.enforcementState.agents.get(root.id);
     const sameResponsePlan = "workfronts etapa=1 ids=implementation_front";
     root.session.messages.push({
       role: "assistant",
@@ -1162,66 +1245,45 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         return { kind: "allow" };
       }
     );
-    assert.equal(sameResponseAttempt.kind, "deny");
-    assert.equal(sameResponseAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
-    assert.match(sameResponseAttempt.reason, /separate assistant response/i);
-    assert.equal(sameResponseNextCalls, 0, "current-response text cannot authorize child creation");
+    assert.equal(
+      sameResponseAttempt.kind,
+      "allow",
+      "an inline plan in the same response no longer blocks the child call"
+    );
+    assert.equal(sameResponseNextCalls, 1);
 
     const attempts = await Promise.all(Array.from({ length: 5 }, attempt));
-    assert.ok(attempts.every((result) => result.kind === "deny"));
-    assert.ok(attempts.every((result) => result.info.code === "WORKFRONT_PLAN_REQUIRED"));
-    assert.match(attempts[0].reason, /separate assistant response/i);
-    assert.equal(nextCalls, 0, "the missing plan must block native child creation");
-    assert.equal(root.steeredMessages.length, 1, "the runtime should correct the order immediately");
-    assert.match(root.steeredMessages[0].content[0].text, /workfronts etapa=<1-6> ids=<a,b>/);
-    assert.match(root.steeredMessages[0].content[0].text, /separate assistant response with no child-creation tool calls/i);
+    assert.ok(attempts.every((result) => result.kind === "allow"));
+    assert.equal(nextCalls, 5, "every unplanned child call reaches next()");
+    assert.equal(root.steeredMessages.length, 0, "no correction is steered");
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_PLAN_REQUIRED"),
+      `the missing separate plan is still diagnosed: ${JSON.stringify(
+        advisoryCodes(harness.enforcementState, root.id)
+      )}`
+    );
 
     await harness.ctx.emit("agent/turn-stopping", {
       agent: root,
       turn: { text: sameResponsePlan },
     });
-    assert.equal(
-      harness.enforcementState.agents.get(root.id).latestWorkfrontPlan,
-      null,
-      "a plan from a response with a child-creation attempt must not be registered"
-    );
-    assert.equal(
-      root.session.events.some(
-        (event) =>
-          event.type === "plugin:workflows/delegation-state" &&
-          event.data?.workfrontPlans?.some(
-            ([stage, plan]) =>
-              stage === 1 && plan?.ids?.includes("implementation_front")
-          )
+    assert.equal(rootState.latestWorkfrontPlan, null);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes(
+        "WORKFRONT_PLAN_AND_CREATION_SAME_RESPONSE"
       ),
-      false,
-      "a same-response creation attempt must not persist the plan for later turns"
+      `the same-response plan is diagnosed: ${JSON.stringify(
+        advisoryCodes(harness.enforcementState, root.id)
+      )}`
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "WORKFRONT_PLAN_AND_CREATION_SAME_RESPONSE",
-      "the completed response is rejected as a source of plan authorization"
-    );
+    assert.equal(harness.enforcementState.steers.length, 0);
 
+    // A clean plan-only response registers the plan for later dispatch.
     await harness.ctx.emit("agent/pre-step", {
       agent: root,
       step: 5,
       turn: 1,
     });
-    assert.equal(
-      harness.enforcementState.agents.get(root.id).turnToolCalls.some(
-        (call) => call.createsChildAgents
-      ),
-      true,
-      "the turn-wide audit still retains earlier blocked child attempts"
-    );
-    assert.equal(
-      harness.enforcementState.agents.get(root.id).responseToolCalls.some(
-        (call) => call.createsChildAgents
-      ),
-      false,
-      "a new assistant response starts with its own empty child-call record"
-    );
     await harness.ctx.emit("agent/turn-stopping", {
       agent: root,
       turn: { text: sameResponsePlan },
@@ -1229,12 +1291,13 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.deepEqual(
       harness.enforcementState.agents.get(root.id).latestWorkfrontPlan.ids,
       ["implementation_front"],
-      "a later plan-only response is recorded for subsequent child creation"
+      "a clean plan-only response is registered"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "WORKFRONT_RECEIPT_REQUIRED",
-      "a clean plan-only response continues with a receipt/dispatch correction"
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes(
+        "WORKFRONT_RECEIPT_REQUIRED"
+      ),
+      "the unclosed plan is diagnosed without steering"
     );
     const persistedPlanEvent = root.session.events.findLast(
       (event) =>
@@ -1275,7 +1338,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         return { kind: "allow" };
       }
     );
-    assert.equal(resumedDispatch.kind, "allow", "a resumed runtime accepts only the persisted completed plan");
+    assert.equal(resumedDispatch.kind, "allow", "a resumed runtime accepts the persisted completed plan");
     assert.equal(resumedNextCalls, 1);
 
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 3 });
@@ -1424,7 +1487,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(rootState.workflowTaskId, initialWorkflowTaskId, "duplicated context does not change task identity");
     assert.equal(rootState.latestWorkfrontPlan, null, "a message with tool calls is not itself the completed plan-only response");
 
-    const denied = await harness.ctx.emit(
+    const withoutPlan = await harness.ctx.emit(
       "tools/pre-execute",
       {
         agent: root,
@@ -1435,8 +1498,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       },
       async () => ({ kind: "allow" })
     );
-    assert.equal(denied.kind, "deny");
-    assert.equal(denied.info.code, "WORKFRONT_PLAN_REQUIRED");
+    assert.equal(withoutPlan.kind, "allow", "the missing plan no longer blocks the child call");
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_PLAN_REQUIRED")
+    );
 
     await harness.ctx.emit("agent/pre-step", {
       agent: root,
@@ -1450,11 +1515,13 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       turn: { text: planText },
     });
     assert.deepEqual(rootState.latestWorkfrontPlan.ids, ["implementation_front"]);
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "WORKFRONT_RECEIPT_REQUIRED",
-      "the separate completed plan is accepted despite earlier blocked calls"
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes(
+        "WORKFRONT_RECEIPT_REQUIRED"
+      ),
+      "the clean completed plan is accepted and its missing receipt is diagnosed"
     );
+    assert.equal(harness.enforcementState.steers.length, 0);
 
     await harness.ctx.emit("agent/pre-step", {
       agent: root,
@@ -1525,7 +1592,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(childAgent.depth, 1);
   });
 
-  it("Scenario G (Historical workfront plan): does not replay an unverified plan from session text", async () => {
+  it("Scenario G (Historical workfront plan): session text alone never registers a plan, though a child call is allowed", async () => {
     const harness = createDshRuntimeHarness({ maxCorrectionsPerTurn: 6 });
     const root = await harness.createSessionAgent({
       id: "historical-unverified-plan-root",
@@ -1552,8 +1619,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       },
       async () => ({ kind: "allow" })
     );
-    assert.equal(firstAttempt.kind, "deny");
-    assert.equal(firstAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
+    assert.equal(firstAttempt.kind, "allow", "an unverified plan never blocks a child call");
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_PLAN_REQUIRED")
+    );
 
     await harness.ctx.emit("agent/turn-stopping", {
       agent: root,
@@ -1562,8 +1631,15 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(
       harness.enforcementState.agents.get(root.id).latestWorkfrontPlan,
       null,
-      "a plan in the same response as a child-creation call is not registered"
+      "a plan carried by a response that made a child-creation call is not registered"
     );
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes(
+        "WORKFRONT_PLAN_AND_CREATION_SAME_RESPONSE"
+      ),
+      "the same-response plan is diagnosed without steering"
+    );
+    assert.equal(harness.enforcementState.steers.length, 0);
 
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 2 });
     await harness.ctx.emit("agent/turn-stopping", {
@@ -1573,20 +1649,9 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(
       harness.enforcementState.agents.get(root.id).latestWorkfrontPlan,
       null,
-      "a later plan-less response cannot replay assistant history into runtime state"
+      "a plan-less response never replays assistant history into runtime state"
     );
-    assert.equal(
-      root.session.events.some(
-        (event) =>
-          event.type === "plugin:workflows/delegation-state" &&
-          event.data?.workfrontPlans?.some(
-            ([stage, plan]) =>
-              stage === 1 && plan?.ids?.includes("historical_front")
-          )
-      ),
-      false,
-      "unverified historical plan text is never persisted as authorization"
-    );
+    assert.equal(harness.enforcementState.steers.length, 0);
 
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 3 });
     let laterNextCalls = 0;
@@ -1604,9 +1669,8 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         return { kind: "allow" };
       }
     );
-    assert.equal(laterAttempt.kind, "deny");
-    assert.equal(laterAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
-    assert.equal(laterNextCalls, 0, "historical text cannot authorize a later child start");
+    assert.equal(laterAttempt.kind, "allow", "historical text is diagnosed, not blocked");
+    assert.equal(laterNextCalls, 1);
 
     const legacyHarness = createDshRuntimeHarness();
     const legacyRoot = await legacyHarness.createSessionAgent({
@@ -1653,9 +1717,14 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         return { kind: "allow" };
       }
     );
-    assert.equal(legacyAttempt.kind, "deny");
-    assert.equal(legacyAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
-    assert.equal(legacyNextCalls, 0, "legacy unmarked state cannot authorize a resumed child start");
+    assert.equal(legacyAttempt.kind, "allow", "legacy unmarked state never blocks a resumed child");
+    assert.equal(legacyNextCalls, 1);
+    assert.ok(
+      advisoryCodes(legacyHarness.enforcementState, legacyRoot.id).includes(
+        "WORKFRONT_PLAN_REQUIRED"
+      ),
+      "the unmarked legacy state is only diagnosed"
+    );
   });
 
   it("Scenario G (Empty stopped turn): an empty completion cannot replay the last assistant plan from session history", async () => {
@@ -1684,10 +1753,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     const state = harness.enforcementState.agents.get(root.id);
     assert.equal(state.workfrontPlans.size, 0, "history alone never registers a plan");
     assert.equal(state.latestWorkfrontPlan, null, "an empty stopped turn cannot revive an old plan");
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "WORKFRONT_PLAN_REQUIRED",
-      "the principal still owes a current completed plan and receipt"
+    assert.equal(root.steeredMessages.length, 0, "no steering for a missing plan");
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_PLAN_REQUIRED"),
+      "the missing plan is recorded as a diagnostic"
     );
 
     await harness.ctx.emit("agent/pre-step", {
@@ -1710,12 +1779,11 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         return { kind: "allow" };
       }
     );
-    assert.equal(attempt.kind, "deny");
-    assert.equal(attempt.info.code, "WORKFRONT_PLAN_REQUIRED");
-    assert.equal(nextCalls, 0, "a historical plan cannot authorize a resumed child");
+    assert.equal(attempt.kind, "allow", "a historical plan never blocks a resumed child");
+    assert.equal(nextCalls, 1);
   });
 
-  it("Scenario G (Stage transition): a later-stage plan waits for the prior stage receipt", async () => {
+  it("Scenario G (Stage transition): a later-stage plan records an advisory without blocking", async () => {
     const harness = createDshRuntimeHarness({ maxCorrectionsPerTurn: 20 });
     const root = await harness.createSessionAgent({
       id: "stage-transition-root",
@@ -1731,26 +1799,42 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       harness.enforcementState.agents.get(root.id).latestWorkfrontPlan.stage,
       1
     );
-    assert.equal(harness.enforcementState.steers.at(-1).code, "WORKFRONT_RECEIPT_REQUIRED");
+    assert.equal(
+      harness.enforcementState.steers.length,
+      0,
+      "an unclosed stage never steers"
+    );
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes(
+        "WORKFRONT_RECEIPT_REQUIRED"
+      ),
+      "the unclosed stage is diagnosed"
+    );
 
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 2 });
+    const stageTwoAdvisoriesBefore = harness.enforcementState.advisories.length;
     await harness.ctx.emit("agent/turn-stopping", {
       agent: root,
       turn: { text: "workfronts etapa=2 ids=stage_two" },
     });
-    assert.equal(
-      harness.enforcementState.agents.get(root.id).workfrontPlans.has(2),
-      false,
-      "the next stage is not persisted before the prior stage is validated"
+    const stageTwoAdvisories = harness.enforcementState.advisories.slice(
+      stageTwoAdvisoriesBefore
     );
-    assert.equal(
-      harness.enforcementState.agents.get(root.id).latestWorkfrontPlan.stage,
-      1,
-      "later-stage text cannot replace the still-open plan"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      stageTwoAdvisories.some(
+        (advisory) => advisory.code === "WORKFRONT_STAGE_ORDER_REQUIRED"
+      ),
+      `the out-of-order stage is diagnosed: ${JSON.stringify(
+        stageTwoAdvisories.map((advisory) => advisory.code)
+      )}`
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "WORKFRONT_STAGE_ORDER_REQUIRED"
+    assert.ok(
+      harness.enforcementState.agents
+        .get(root.id)
+        .workfrontPlans.keys()
+        .next().value !== undefined,
+      "the stage bookkeeping stays inspectable"
     );
 
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 3 });
@@ -1769,9 +1853,12 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         return { kind: "allow" };
       }
     );
-    assert.equal(prematureDispatch.kind, "deny");
-    assert.equal(prematureDispatch.info.code, "UNPLANNED_WORKFRONT");
-    assert.equal(nextCalls, 0, "an unclosed earlier stage cannot authorize later work");
+    assert.equal(prematureDispatch.kind, "allow", "an unclosed earlier stage never blocks a child");
+    assert.equal(nextCalls, 1);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_STAGE_ORDER_REQUIRED") ||
+        advisoryCodes(harness.enforcementState, root.id).includes("UNPLANNED_WORKFRONT")
+    );
 
     const validStageOneReceipt =
       "topologia etapa=1 frentes=stage_one paralelas=1 despachados=0 profundidade=0 nao_divididas=stage_one:unica";
@@ -1817,9 +1904,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "a receipt without its stage plan cannot close etapa=2"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "WORKFRONT_RECEIPT_MISMATCH"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_RECEIPT_MISMATCH"),
+      "WORKFRONT_RECEIPT_MISMATCH is recorded as an advisory"
     );
 
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 6 });
@@ -1832,9 +1920,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "a validated etapa=1 receipt does not authorize skipping etapa=2"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "WORKFRONT_STAGE_ORDER_REQUIRED"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_STAGE_ORDER_REQUIRED"),
+      "WORKFRONT_STAGE_ORDER_REQUIRED is recorded as an advisory"
     );
 
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 7 });
@@ -1865,9 +1954,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "an invalid receipt is not persisted as completion evidence"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "INVALID_TOPOLOGY_RECEIPT"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("INVALID_TOPOLOGY_RECEIPT"),
+      "INVALID_TOPOLOGY_RECEIPT is recorded as an advisory"
     );
 
     const zeroParallelReceipt =
@@ -1882,9 +1972,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "paralelas=0 cannot close a stage"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "INVALID_TOPOLOGY_RECEIPT"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("INVALID_TOPOLOGY_RECEIPT"),
+      "INVALID_TOPOLOGY_RECEIPT is recorded as an advisory"
     );
 
     const excessiveParallelReceipt =
@@ -1899,9 +1990,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "paralelas cannot exceed the receipt's front count"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "INVALID_TOPOLOGY_RECEIPT"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("INVALID_TOPOLOGY_RECEIPT"),
+      "INVALID_TOPOLOGY_RECEIPT is recorded as an advisory"
     );
 
     const extraFrontReceipt =
@@ -1916,9 +2008,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "a receipt cannot close a front that was not authorized by its plan"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "WORKFRONT_RECEIPT_MISMATCH"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_RECEIPT_MISMATCH"),
+      "WORKFRONT_RECEIPT_MISMATCH is recorded as an advisory"
     );
 
     const unlistedClosedFrontReceipt =
@@ -1938,9 +2031,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "a receipt with an unlisted closed front is not persisted"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "INVALID_TOPOLOGY_RECEIPT"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("INVALID_TOPOLOGY_RECEIPT"),
+      "INVALID_TOPOLOGY_RECEIPT is recorded as an advisory"
     );
 
     const duplicateClosedFrontReceipt =
@@ -1960,9 +2054,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "a receipt with duplicate closed fronts is not persisted"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "INVALID_TOPOLOGY_RECEIPT"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("INVALID_TOPOLOGY_RECEIPT"),
+      "INVALID_TOPOLOGY_RECEIPT is recorded as an advisory"
     );
 
     const emptyFrontItemReceipt =
@@ -1977,9 +2072,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "an empty item in frentes cannot close a stage"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "INVALID_TOPOLOGY_RECEIPT"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("INVALID_TOPOLOGY_RECEIPT"),
+      "INVALID_TOPOLOGY_RECEIPT is recorded as an advisory"
     );
 
     const emptyReasonItemReceipt =
@@ -1994,9 +2090,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "an empty item in nao_divididas cannot close a stage"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "INVALID_NAO_DIVIDIDAS_REASON"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("INVALID_NAO_DIVIDIDAS_REASON"),
+      "INVALID_NAO_DIVIDIDAS_REASON is recorded as an advisory"
     );
 
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 16 });
@@ -2009,9 +2106,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       false,
       "a malformed etapa=2 receipt cannot authorize a later stage"
     );
-    assert.equal(
-      harness.enforcementState.steers.at(-1).code,
-      "WORKFRONT_STAGE_ORDER_REQUIRED"
+    assert.equal(harness.enforcementState.steers.length, 0);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_STAGE_ORDER_REQUIRED"),
+      "WORKFRONT_STAGE_ORDER_REQUIRED is recorded as an advisory"
     );
 
     const resumedHarness = createDshRuntimeHarness();
@@ -2113,7 +2211,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     );
   });
 
-  it("Scenario G (Failed immediate steer): retries the correction on a later turn without allowing creation", async () => {
+  it("Scenario G (Failed immediate steer): a missing plan is always advisory, so a failing steer never leaves a correction pending", async () => {
     const harness = createDshRuntimeHarness();
     const root = await harness.createSessionAgent({
       id: "failed-missing-plan-steer-root",
@@ -2149,22 +2247,18 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     );
 
     const firstAttempt = await attempt();
-    assert.equal(firstAttempt.kind, "deny");
-    assert.equal(firstAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
-    assert.equal(root.steeredMessages.length, 0);
-    assert.equal(harness.enforcementState.steers[0].steerError, "simulated steer failure");
-    assert.equal(harness.enforcementState.agents.get(root.id)._steeredPending, false);
+    assert.equal(firstAttempt.kind, "allow", "a missing plan never blocks the child call");
+    assert.equal(root.steeredMessages.length, 0, "no steer is attempted for advisory codes");
+    assert.equal(harness.enforcementState.steers.length, 0);
 
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
     const laterAttempt = await attempt();
-    assert.equal(laterAttempt.kind, "deny");
-    assert.equal(laterAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
-    assert.equal(root.steeredMessages.length, 1, "the later turn gets one fresh steer attempt");
-    assert.equal(nextCalls, 0, "neither failed nor retried steering may admit the unplanned child");
-    assert.deepEqual(
-      harness.enforcementState.steers.map((entry) => entry.turnIndex),
-      [1, 2],
-      "a failed steer must not poison the next turn's retry budget"
+    assert.equal(laterAttempt.kind, "allow");
+    assert.equal(root.steeredMessages.length, 0);
+    assert.equal(nextCalls, 2, "both child calls reach next()");
+    assert.equal(harness.enforcementState.agents.get(root.id)._steeredPending, false);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_PLAN_REQUIRED")
     );
   });
 
@@ -2215,9 +2309,12 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         return { kind: "allow" };
       }
     );
-    assert.equal(stalePlanAttempt.kind, "deny");
-    assert.equal(stalePlanAttempt.info.code, "WORKFRONT_PLAN_REQUIRED");
-    assert.equal(nextCalls, 0, "a previous assistant plan cannot authorize the new task");
+    assert.equal(stalePlanAttempt.kind, "allow", "a stale plan never blocks the child call");
+    assert.equal(nextCalls, 1);
+    assert.ok(
+      advisoryCodes(harness.enforcementState, root.id).includes("WORKFRONT_PLAN_REQUIRED"),
+      "the new task's missing plan is diagnosed"
+    );
 
     declareWorkfronts(root, 1, ["shared_front"]);
     await harness.spawnSubagent(root, {
@@ -2238,10 +2335,16 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(secondTaskRecord.frontId, firstTaskRecord.frontId);
     assert.notEqual(secondTaskRecord.taskId, firstTaskRecord.taskId);
     assert.notEqual(secondTaskRecord.frontPath, firstTaskRecord.frontPath);
-    assert.equal(harness.enforcementState.delegations.length, 2);
+    assert.equal(
+      harness.enforcementState.delegations.filter(
+        (entry) => entry.status !== "aborted"
+      ).length,
+      2,
+      "only the two real starts are recorded; the stale-plan probe was released"
+    );
   });
 
-  it("Scenario G (Assigned roles): principal may dispatch executors or coordinators, only coordinators may recurse, and invalid roles are rejected", async () => {
+  it("Scenario G (Assigned roles): principal may dispatch executors or coordinators, and an executor cannot create children", async () => {
     const harness = createDshRuntimeHarness();
     const root = await harness.createSessionAgent({
       id: "role-principal",
@@ -2291,6 +2394,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
           }
         );
         assert.equal(denied.kind, "deny");
+        assert.equal(denied.info.code, "ROLE_DELEGATION_DENIED");
         assert.equal(nextCalls, 0, "executor delegation is denied before next()");
         return { role: executor.runtimeDelegationContext.role };
       },
@@ -2313,7 +2417,8 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         return { kind: "allow" };
       }
     );
-    assert.equal(invalidRole.kind, "deny");
+    assert.equal(invalidRole.kind, "deny", "an invalid role stays a hard deny");
+    assert.equal(invalidRole.info.code, "INVALID_DELEGATION_ROLE");
     assert.equal(invalidNextCalls, 0, "invalid role assignments cannot start a child");
     await harness.ctx.emit("agent/turn-stopping", {
       agent: root,
@@ -2342,13 +2447,19 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         assert.equal(coordinator.runtimeDelegationContext.role, "coordinator");
         declareWorkfronts(coordinator, 2, ["independent_alpha", "independent_beta"]);
 
-        await assert.rejects(
-          () =>
-            harness.executeTool(coordinator, "write", {
-              file_path: "src/coordinator-local-write.js",
-              content: "wait for fronts",
-            }),
-          (error) => error.code === "WORKFRONT_DISPATCH_REQUIRED"
+        // A local write before dispatching the declared fronts is allowed and
+        // only recorded as an advisory.
+        await harness.executeTool(coordinator, "write", {
+          file_path: "src/coordinator-local-write.js",
+          content: "wait for fronts",
+        });
+        assert.ok(
+          advisoryCodes(harness.enforcementState, coordinator.id).includes(
+            "WORKFRONT_DISPATCH_REQUIRED"
+          ),
+          `the undispatched local write is diagnosed: ${JSON.stringify(
+            advisoryCodes(harness.enforcementState, coordinator.id)
+          )}`
         );
 
         const children = await Promise.all(
@@ -2853,7 +2964,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(harness.enforcementState.violations.length, 0);
   });
 
-  it("Scenario F (Principal mission closure): DELIVER, DEBUG, and RESEARCH require assessment receipts without requiring a child; PLANNING stays personal", async () => {
+  it("Scenario F (Principal mission closure): DELIVER, DEBUG, and RESEARCH record an advisory without requiring a child; PLANNING stays personal", async () => {
     const harness = createDshRuntimeHarness();
     for (const mode of ["DELIVER", "DEBUG", "RESEARCH"]) {
       const root = await harness.createSessionAgent({
@@ -2868,8 +2979,16 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       });
       assert.equal(
         root.steeredMessages.length,
-        1,
-        `${mode} principal must assess the scope and close it with a topology receipt even without lexical split cues`
+        0,
+        `${mode} principal is never steered for missing receipt bookkeeping`
+      );
+      assert.ok(
+        advisoryCodes(harness.enforcementState, root.id).includes(
+          "WORKFRONT_PLAN_REQUIRED"
+        ),
+        `${mode} principal records the missing plan: ${JSON.stringify(
+          advisoryCodes(harness.enforcementState, root.id)
+        )}`
       );
       assert.equal(
         harness.enforcementState.agents.get(root.id).actualDispatchedTotal,
@@ -2877,6 +2996,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         `${mode} assessment does not impose a minimum child count`
       );
     }
+    assert.equal(harness.enforcementState.steers.length, 0);
 
     const simple = await harness.createSessionAgent({
       id: "principal-simple-receipt",
@@ -3637,7 +3757,8 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     );
     assert.ok(getEnforcementState(harness.ctx));
 
-    // 6. Workflow sequential-in-parallel-plan call is denied in E2E harness while parallel workflow is allowed
+    // 6. A sequential workflow plan is recorded as an advisory while the same
+    // workflow with parallel() runs cleanly.
     const wfCoord = await harness.createSessionAgent({
       id: "reg-wf-coord",
       depth: 0,
@@ -3645,25 +3766,29 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     });
     await harness.ctx.emit("agent/pre-step", { agent: wfCoord, step: 1 });
     declareWorkfronts(wfCoord, 3, ["review_gateway", "review_topstep"]);
-    await assert.rejects(
-      () =>
-        harness.executeTool(wfCoord, "workflow", {
-          meta: {
-            name: "aera-fixes-review",
-            description: "Revisao independente em quatro revisores paralelos.",
-            phases: [{ title: "revisao", detail: "Quatro revisores em paralelo" }],
-          },
-          script: [
-            "phase('revisao');",
-            "const gateway = await agent('mode=DELIVER depth=1\\nfront=review_gateway\\nrole=reviewer\\nRole: Read-only reviewer for gateway');",
-            "const topstep = await agent('mode=DELIVER depth=1\\nfront=review_topstep\\nrole=reviewer\\nRole: Read-only reviewer for topstep');",
-            "return { gateway, topstep };",
-          ].join("\n"),
-        }),
-      (err) =>
-        err.name === "WorkflowParallelismError" &&
-        err.code === "SEQUENTIAL_IN_PARALLEL_PLAN"
+    const sequentialWfRes = await harness.executeTool(wfCoord, "workflow", {
+      meta: {
+        name: "aera-fixes-review",
+        description: "Revisao independente em quatro revisores paralelos.",
+        phases: [{ title: "revisao", detail: "Quatro revisores em paralelo" }],
+      },
+      script: [
+        "phase('revisao');",
+        "const gateway = await agent('mode=DELIVER depth=1\\nfront=review_gateway\\nrole=reviewer\\nRole: Read-only reviewer for gateway');",
+        "const topstep = await agent('mode=DELIVER depth=1\\nfront=review_topstep\\nrole=reviewer\\nRole: Read-only reviewer for topstep');",
+        "return { gateway, topstep };",
+      ].join("\n"),
+    });
+    assert.deepEqual(sequentialWfRes, { ok: true });
+    assert.ok(
+      advisoryCodes(harness.enforcementState, wfCoord.id).includes(
+        "SEQUENTIAL_IN_PARALLEL_PLAN"
+      ),
+      "sequential composition is diagnosed, not denied"
     );
+    assert.equal(harness.enforcementState.toolBlocks.filter(
+      (block) => block.code === "SEQUENTIAL_IN_PARALLEL_PLAN"
+    ).length, 0);
 
     const parallelWfRes = await harness.executeTool(wfCoord, "workflow", {
       meta: {
@@ -3927,13 +4052,20 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       "numeric turn-stopping registers the pure-text Etapa 2 workfront plan"
     );
     assert.equal(
-      harness.enforcementState.steers.at(-1)?.code,
-      "WORKFRONT_RECEIPT_REQUIRED"
+      harness.enforcementState.steers.length,
+      0,
+      "numeric turn-stopping records a diagnostic instead of steering"
     );
-    assert.match(
-      harness.enforcementState.steers.at(-1)?.reason ?? "",
-      /plan from this completed assistant response is now registered/i
+    const receiptAdvisories = advisoryEntriesFor(
+      harness.enforcementState,
+      "WORKFRONT_RECEIPT_REQUIRED",
+      root.id
     );
+    assert.equal(receiptAdvisories.length >= 1, true);
+    for (const advisory of receiptAdvisories) {
+      assert.equal(typeof advisory.reason, "string");
+      assert.ok(advisory.reason.length > 0);
+    }
   });
 });
 

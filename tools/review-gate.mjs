@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Review receipt gate: a commit only passes when a receipt matches the exact
-// tree being committed, carries an APROVADA verdict and carries the delivery
-// topology line.
+// tree being committed and carries an APROVADA verdict from a named reviewer.
 //
-// record: node review-gate.mjs record --verdict APROVADA --reviewer <id> --topologia "<linha>" [--note text]
+// record: node review-gate.mjs record --verdict APROVADA --reviewer <id> [--topologia "<linha>"] [--note text]
 // check:  node review-gate.mjs check
+//
+// A topologia line is optional: a delivery topology is an advisory artefact, so
+// the gate never demands it. When it is supplied it is validated and stored,
+// and a malformed value is rejected.
 //
 // Topologia line (canonical, one line, ASCII lowercase, keys in this order):
 //   topologia etapa=<1-6> frentes=<a,b,c> paralelas=<n> despachados=<n> profundidade=<0-3> nao_divididas=<frente:motivo,...|nenhuma>
@@ -63,8 +66,6 @@ const TOPO_KEYS = ['etapa', 'frentes', 'paralelas', 'despachados', 'profundidade
 // stays in the rules text.
 const TOPO_FRENTE = /^[a-z0-9][a-z0-9_.-]*$/;
 const TOPO_MOTIVO = /^[a-z0-9][a-z0-9_.=-]*$/;
-
-const TOPO_EXAMPLE = 'topologia etapa=1 frentes=a paralelas=1 despachados=0 profundidade=0 nao_divididas=a:unica';
 
 function nonNegativeInt(value) {
   return /^\d+$/.test(value) ? Number(value) : null;
@@ -139,22 +140,22 @@ if (command === 'record') {
     process.exit(2);
   }
   const topologiaInput = String(args.topologia ?? '');
-  if (!topologiaInput.trim()) {
-    console.error(`topologia obrigatoria: informe --topologia "${TOPO_EXAMPLE}".`);
-    process.exit(2);
-  }
-  const topoProblem = topologiaProblem(topologiaInput);
-  if (topoProblem) {
-    console.error(`topologia invalida: ${topoProblem}`);
-    process.exit(2);
-  }
+  // Optional: a missing topologia is accepted. A supplied one must be valid,
+  // and it is validated as given so a stray line break is still rejected.
   const topologia = topologiaInput.trim();
+  if (topologiaInput) {
+    const topoProblem = topologiaProblem(topologiaInput);
+    if (topoProblem) {
+      console.error(`topologia invalida: ${topoProblem}`);
+      process.exit(2);
+    }
+  }
   const tree = stagedTree('registro bloqueado');
   const receipt = {
     tree,
     verdict,
     reviewer,
-    topologia,
+    ...(topologia ? { topologia } : {}),
     note: args.note ?? '',
     at: new Date().toISOString(),
   };
@@ -185,14 +186,28 @@ if (command === 'check') {
     console.error(`commit bloqueado: veredito ${receipt.verdict} nao autoriza commit. Corrija o apontado e recheck.`);
     process.exit(1);
   }
-  if (typeof receipt.topologia !== 'string' || !receipt.topologia.trim()) {
-    console.error('commit bloqueado: recibo sem topologia da entrega. Registre o recibo de novo com --topologia.');
+  // The receipt is an attestation by a named independent reviewer: a hand-edited
+  // or truncated receipt that drops the name must not pass the gate either.
+  const receiptReviewer = typeof receipt.reviewer === 'string' ? receipt.reviewer.trim() : '';
+  if (!receiptReviewer || receiptReviewer.toLowerCase() === 'desconhecido') {
+    console.error('commit bloqueado: recibo sem revisor nomeado. Registre de novo com --reviewer.');
     process.exit(1);
   }
-  const topoProblem = topologiaProblem(receipt.topologia);
-  if (topoProblem) {
-    console.error(`commit bloqueado: topologia invalida: ${topoProblem}`);
-    process.exit(1);
+  if (receipt.topologia !== undefined && receipt.topologia !== null) {
+    // Optional field, but a stored value must still be a string of valid shape: a
+    // hand edited receipt cannot smuggle a malformed or non-string value past the
+    // gate by replacing it with an object, array or number.
+    if (typeof receipt.topologia !== 'string') {
+      console.error('commit bloqueado: topologia invalida: valor nao textual.');
+      process.exit(1);
+    }
+    if (receipt.topologia.trim()) {
+      const topoProblem = topologiaProblem(receipt.topologia);
+      if (topoProblem) {
+        console.error(`commit bloqueado: topologia invalida: ${topoProblem}`);
+        process.exit(1);
+      }
+    }
   }
   console.log(JSON.stringify({ ok: true, verdict: receipt.verdict, reviewer: receipt.reviewer }));
   process.exit(0);

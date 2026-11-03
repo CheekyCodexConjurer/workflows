@@ -4,6 +4,18 @@
   "private": true,
   "type": "module",
   "main": "./index.mjs",
-  "exports": "./index.mjs",
-  "description": "DSH Cordis runtime enforcement plugin for Workflows delegation, depth=3 hierarchy, mode permissions, and receipt integrity"
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "slots"
+      ]
+    }
+  },
+  "description": "DSH Cordis runtime plugin for Workflows delegation: hard mode/role/depth/capacity/provider safety, advisory workfront and topology diagnostics, and per-chat worker model selection"
 }

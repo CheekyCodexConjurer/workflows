@@ -426,9 +426,9 @@ test('syncRules and checkRulesSync sync all PLUGIN_REL_DIRS including dsh-workfl
   }
 });
 
-test('dsh-workflow-parallel-guard hardens inspectWorkflow and tools/pre-execute against sequential agent dispatches', async () => {
+test('dsh-workflow-parallel-guard hardens inspectWorkflow and advises on sequential agent dispatches', async () => {
   const guardMod = await import('../plugins/dsh-workflow-parallel-guard/index.mjs');
-  const { inspectWorkflow, apply } = guardMod;
+  const { inspectWorkflow, getParallelGuardState, apply } = guardMod;
 
   // 1. Prompt string mentioning parallel() / Promise.all() must NOT bypass sequential await agent() detection
   const promptContamination = inspectWorkflow({
@@ -449,7 +449,7 @@ test('dsh-workflow-parallel-guard hardens inspectWorkflow and tools/pre-execute 
   assert.equal(promptContamination.violation, true);
   assert.equal(promptContamination.awaits.length, 2);
 
-  // 2. Mixed parallel() + sequential await agent() stack when plan declares parallel must still be blocked
+  // 2. Mixed parallel() + sequential await agent() stack when plan declares parallel is still diagnosed
   const mixedSequential = inspectWorkflow({
     meta: {
       name: 'mixed-review',
@@ -464,7 +464,7 @@ test('dsh-workflow-parallel-guard hardens inspectWorkflow and tools/pre-execute 
   });
   assert.equal(mixedSequential.violation, true);
 
-  // 3. Undeclared parallel (meta omits parallel keywords) with independent sequential await agent() calls must be blocked
+  // 3. Undeclared parallel (meta omits parallel keywords) with independent sequential await agent() calls is diagnosed
   const undeclaredIndependent = inspectWorkflow({
     meta: {
       name: 'aera-fixes',
@@ -508,7 +508,7 @@ test('dsh-workflow-parallel-guard hardens inspectWorkflow and tools/pre-execute 
   });
   assert.equal(multilineDestructured.violation, true);
 
-  // 5. Loop with await agent() is blocked even without parallel keywords in meta
+  // 5. Loop with await agent() is diagnosed even without parallel keywords in meta
   const loopAwait = inspectWorkflow({
     meta: { name: 'loop-seq', description: 'Run items' },
     script: [
@@ -544,19 +544,22 @@ test('dsh-workflow-parallel-guard hardens inspectWorkflow and tools/pre-execute 
   });
   assert.equal(dependentSequential.violation, false);
 
-  // 7. JSON string args and tools/pre-execute hook behavior (including undefined next() fallback and exec.call.arguments)
+  // 7. JSON string args and tools/pre-execute hook behavior (including undefined next() fallback and exec.call.arguments).
+  // Sequential dispatches are advisory now: the call is allowed and one diagnostic is recorded.
   let handler = null;
-  apply({
+  const advisoryCtx = {
     on(event, fn) {
       if (event === 'tools/pre-execute') handler = fn;
     },
-  });
+  };
+  apply(advisoryCtx);
   assert.equal(typeof handler, 'function');
 
   const allowNonWorkflow = await handler({ name: 'read', arguments: {} }, async () => undefined);
   assert.deepEqual(allowNonWorkflow, { kind: 'allow' });
+  assert.deepEqual(getParallelGuardState(advisoryCtx).advisories, []);
 
-  const denyStringArgs = await handler({
+  const allowStringArgs = await handler({
     name: 'workflow',
     call: {
       arguments: JSON.stringify({
@@ -565,8 +568,25 @@ test('dsh-workflow-parallel-guard hardens inspectWorkflow and tools/pre-execute 
       }),
     },
   });
-  assert.equal(denyStringArgs.kind, 'deny');
-  assert.equal(denyStringArgs.info.code, 'SEQUENTIAL_IN_PARALLEL_PLAN');
+  assert.equal(allowStringArgs.kind, 'allow');
+  const recorded = getParallelGuardState(advisoryCtx).advisories;
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].code, 'SEQUENTIAL_IN_PARALLEL_PLAN');
+  assert.match(recorded[0].reason, /dsh-workflow-parallel-guard/);
+  assert.doesNotMatch(recorded[0].reason, /blocked/);
+
+  // A conforming workflow leaves no diagnostic behind.
+  await handler(
+    {
+      name: 'workflow',
+      arguments: {
+        meta: { name: 'par', description: 'Revisores em paralelo' },
+        script: 'return await parallel([() => agent("1"), () => agent("2")]);',
+      },
+    },
+    async () => ({ kind: 'allow' })
+  );
+  assert.equal(getParallelGuardState(advisoryCtx).advisories.length, 1);
 });
 
 test('dsh-workflow-parallel-guard treats awaited agents inside concurrent thunks as parallel', async () => {

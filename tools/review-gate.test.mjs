@@ -69,8 +69,8 @@ function patchReceipt(dir, patch) {
   writeFileSync(path, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
 }
 
-// A topologia must be rejected by both surfaces: check on an existing receipt
-// and record on a new one, with exit 1 and exit 2 respectively.
+// A malformed topologia must be rejected by both surfaces: check on an existing
+// receipt and record on a new one, with exit 1 and exit 2 respectively.
 function assertBlocked(topologia, pattern) {
   const dir = repo();
   try {
@@ -127,32 +127,56 @@ test('passes with APROVADA and topologia for the staged tree', () => {
   }
 });
 
-test('record requires a valid topologia', () => {
+test('record accepts a receipt without topologia', () => {
   const dir = repo();
   try {
     stageChange(dir, 'v2\n');
-    const missing = run(dir, ['record', '--verdict', 'APROVADA', '--reviewer', 'rev-1']);
-    assert.equal(missing.code, 2);
-    assert.match(missing.stderr, /topologia/);
+    const recorded = run(dir, ['record', '--verdict', 'APROVADA', '--reviewer', 'rev-1']);
+    assert.equal(recorded.code, 0);
+    const receipt = JSON.parse(readFileSync(join(dir, '.git', 'review-receipt.json'), 'utf8'));
+    assert.equal('topologia' in receipt, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('check passes on a receipt without topologia', () => {
+  const dir = repo();
+  try {
+    stageChange(dir, 'v2\n');
+    assert.equal(run(dir, ['record', '--verdict', 'APROVADA', '--reviewer', 'rev-1']).code, 0);
+    const checked = run(dir, ['check']);
+    assert.equal(checked.code, 0);
+    assert.deepEqual(JSON.parse(checked.stdout), { ok: true, verdict: 'APROVADA', reviewer: 'rev-1' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('record rejects a malformed topologia', () => {
+  const dir = repo();
+  try {
+    stageChange(dir, 'v2\n');
     const malformed = run(dir, ['record', '--verdict', 'APROVADA', '--reviewer', 'rev-1', '--topologia', 'topologia etapa=7 frentes=api paralelas=1 despachados=0 profundidade=1 nao_divididas=nenhuma']);
     assert.equal(malformed.code, 2);
+    assert.match(malformed.stderr, /topologia invalida/);
     assert.equal(existsSync(join(dir, '.git', 'review-receipt.json')), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('blocks a receipt without topologia', () => {
+test('check rejects a malformed topologia stored in an existing receipt', () => {
   const dir = repo();
   try {
     stageChange(dir, 'v2\n');
     assert.equal(recordApproved(dir).code, 0);
     patchReceipt(dir, (receipt) => {
-      delete receipt.topologia;
+      receipt.topologia = 'topologia etapa=7 frentes=api paralelas=1 despachados=0 profundidade=1 nao_divididas=nenhuma';
     });
     const result = run(dir, ['check']);
     assert.equal(result.code, 1);
-    assert.match(result.stderr, /sem topologia/);
+    assert.match(result.stderr, /topologia invalida/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -263,6 +287,58 @@ test('requires a named reviewer', () => {
     assert.equal(existsSync(join(dir, '.git', 'review-receipt.json')), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('check rejects a receipt whose named reviewer was removed or blanked', () => {
+  for (const patch of [
+    (receipt) => {
+      delete receipt.reviewer;
+    },
+    (receipt) => {
+      receipt.reviewer = '';
+    },
+    (receipt) => {
+      receipt.reviewer = '   ';
+    },
+    (receipt) => {
+      receipt.reviewer = 'desconhecido';
+    },
+    (receipt) => {
+      receipt.reviewer = 42;
+    },
+  ]) {
+    const dir = repo();
+    try {
+      stageChange(dir, 'v2\n');
+      assert.equal(recordApproved(dir).code, 0);
+      // Sanity: the untouched receipt passes, so the rejection is the patch.
+      assert.equal(run(dir, ['check']).code, 0);
+      patchReceipt(dir, patch);
+      const result = run(dir, ['check']);
+      assert.equal(result.code, 1, 'a receipt without a named reviewer must not pass');
+      assert.match(result.stderr, /revisor nomeado/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('check rejects a non-string topologia instead of skipping the validator', () => {
+  for (const value of [{ etapa: 1 }, ['topologia'], 7, true]) {
+    const dir = repo();
+    try {
+      stageChange(dir, 'v2\n');
+      assert.equal(recordApproved(dir).code, 0);
+      patchReceipt(dir, (receipt) => {
+        receipt.topologia = value;
+      });
+      const result = run(dir, ['check']);
+      assert.equal(result.code, 1, `topologia=${JSON.stringify(value)} must not pass`);
+      assert.match(result.stderr, /topologia invalida/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 

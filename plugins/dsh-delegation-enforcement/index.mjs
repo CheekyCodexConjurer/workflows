@@ -1,4 +1,5 @@
-import { statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -152,6 +153,8 @@ const TRANSIENT_PROVIDER_ERROR_CODES = new Set([
  */
 const HARD_PROVIDER_ERROR_CODES = new Set([
   "QUOTA_EXCEEDED",
+  // The E2E host contract reports an exhausted worker quota under this code.
+  "QUOTA_EXHAUSTED",
   "AUTH",
   "INVALID_CREDENTIAL",
   "UNAUTHORIZED",
@@ -190,6 +193,13 @@ export function isContextWindowFailure(failure, failureMessage = "") {
     typeof actualFailure?.code === "string"
       ? actualFailure.code.trim().toUpperCase()
       : "";
+  // A hard provider code outranks any context-length wording in the message: a
+  // dead credential or an exhausted quota that happens to mention "maximum
+  // context length" must still cool the route instead of being swallowed by the
+  // compaction-recovery branch.
+  if (code && HARD_PROVIDER_ERROR_CODES.has(code)) {
+    return false;
+  }
   if (code && CONTEXT_WINDOW_ERROR_CODES.has(code)) {
     return true;
   }
@@ -215,7 +225,7 @@ const TRANSIENT_PROVIDER_MESSAGE_RE =
   /^(?:HTTP\s*)?50[0234]\b\s*[:{]|\bHTTP\s+50[0234]\b|HTTP\/[\d.]+\s+50[0234]\b|\b(?:status|code|error|http_code|response_code)[\s:="']*50[0234]\b|workspace_billing_scope_unavailable|ttft_admission_refused|context deadline exceeded|Client\.Timeout|ECONNRESET|ETIMEDOUT/i;
 
 const CONCURRENCY_LIMIT_MESSAGE_RE =
-  /\btier_limit_exceeded\b|\bconcurrency[_\s]+limit[_\s]+exceeded\b|\bmembership\s+concurrency\s+limit\b|\btoo[_\s]+many[_\s]+concurrent\b/i;
+  /\btier_limit_exceeded\b|\bconcurrency[_\s]+limit[_\s]+exceeded\b|\bmembership\s+concurrency\s+limit\b|\btoo[_\s]+many[_\s]+concurrent\b|\bhit your [^.]*\bconcurrency\b[^.]*\blimit\b/i;
 
 const RETRY_AFTER_HINT_RE =
   /retry(?:\s+shortly)?\s*(?:\(\s*)?(?:after|in)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|seconds?|m|min|minutes?)\b/i;
@@ -357,11 +367,663 @@ export function resolveProviderCooldownMs(
   return DEFAULT_PROVIDER_COOLDOWN_MS;
 }
 
+/**
+ * Consecutive retryable failures that the plugin tolerates in one conversation
+ * before it stops the tree as a safety net. Retryable failures (transport,
+ * server, timeout, rate limit) belong to the native retry layer, so the plugin
+ * must never declare exhaustion on the first blip: this limit only exists so a
+ * permanently broken provider cannot retry forever, and the notice always says
+ * how many attempts failed and names the cause.
+ */
+export const DEFAULT_MAX_CONSECUTIVE_PROVIDER_FAILURES = 6;
+
+/** How long a concurrency refusal waits when the upstream gives no window. */
+const DEFAULT_CONCURRENCY_WAIT_MS = 15_000;
+
+/** Provider telemetry is diagnostic, never an audit log: newest entries win. */
+const MAX_PROVIDER_TELEMETRY = 200;
+
+const BILLING_FAILURE_CODES = new Set([
+  "INSUFFICIENT_BALANCE",
+  "INSUFFICIENT_FUNDS",
+  "PAYMENT_REQUIRED",
+  "CREDIT_EXHAUSTED",
+  "BILLING_HARD_LIMIT",
+]);
+
+const QUOTA_FAILURE_CODES = new Set([
+  "QUOTA_EXCEEDED",
+  "QUOTA_EXHAUSTED",
+  "INSUFFICIENT_QUOTA",
+  "USAGE_LIMIT_EXCEEDED",
+]);
+
+const CREDENTIAL_FAILURE_CODES = new Set([
+  "AUTH",
+  "AUTHENTICATION",
+  "INVALID_CREDENTIAL",
+  "INVALID_API_KEY",
+  "UNAUTHORIZED",
+  "PERMISSION_DENIED",
+]);
+
+// Status-shaped 402, never an incidental number such as "402 lines".
+const BILLING_STATUS_SHAPED_RE =
+  /^(?:HTTP\s*)?402\b\s*[:{]|\bHTTP\s+402\b|\b(?:status|code|error)[\s:="']*402\b/i;
+const BILLING_FAILURE_MESSAGE_RE =
+  /insufficient[_\s-]*balance|insufficient funds|payment required|no credit|credit balance|wallet[^.]{0,30}(?:empty|no balance)|saldo/i;
+// A textual quota claim needs a plan/usage/quota token: "hit your rate limit" or
+// "hit your concurrency limit" must never be read as an exhausted plan quota.
+const QUOTA_FAILURE_MESSAGE_RE =
+  /quota\s*(?:exceeded|exhausted|reached)|out of quota|insufficient quota|(?:exceeded|reached) your (?:current\s+)?quota|quota has been exceeded|usage limit|hit your [^.]*\b(?:usage|plan|quota)\b[^.]*\blimit\b|plan\s+(?:quota|limit)|monthly limit/i;
+// A status-shaped 401 only ("401: ...", "HTTP 401", "status=401"), never a bare
+// number that can appear in a retry hint such as "retry after 401ms".
+const CREDENTIAL_STATUS_SHAPED_RE =
+  /^(?:HTTP\s*)?401\b\s*[:{]|\bHTTP\s+401\b|\bstatus[\s:="']*401\b|\bcode[\s:="']*401\b/i;
+// "credential" counts only with an invalid/expired-style context: a message such
+// as "credential refresh failed: timeout" is a timeout, not a dead credential.
+const CREDENTIAL_FAILURE_MESSAGE_RE =
+  /invalid\s+(?:api\s*)?key|unauthorized|api key\s+(?:expired|invalid)|(?:invalid|expired|rejected|missing|revoked|dead)\s+credential|credential[^.]{0,30}\b(?:invalid|expired|rejected|missing|revoked|dead)\b|sign in|not logged in/i;
+// A real model-family block needs BOTH a family token and a temporary/blocked
+// context: "unsupported model family" is a permanent complaint, not a window.
+const FAMILY_TOKEN_MESSAGE_RE = /model family/i;
+const FAMILY_BLOCK_MESSAGE_RE =
+  /temporarily\s+(?:blocked|unavailable|unreachable)|accounts are temporarily/i;
+const RATE_LIMIT_MESSAGE_RE =
+  /rate limit|429|too many requests|ttft_admission_refused|at capacity/i;
+// A per-minute/per-hour window is capacity, not an exhausted plan quota.
+const PER_INTERVAL_LIMIT_RE =
+  /per\s+minute|\/\s*(?:min|minute)\b|per\s+hour|\/\s*(?:h|hour)\b/i;
+const PLAN_QUOTA_TOKEN_RE = /\bquotas?\b|\bplan\b|monthly|\bbilling\b/i;
+const TIMEOUT_MESSAGE_RE = /timeout|timed out|deadline exceeded|ETIMEDOUT/i;
+const TRANSPORT_MESSAGE_RE =
+  /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|network|EPIPE|UND_ERR/i;
+const ISO_RESET_MESSAGE_RE =
+  /resets?\s*(?:at\s+)?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))/i;
+const TRY_AGAIN_IN_MESSAGE_RE =
+  /try again in\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|seconds?|secs?|m|minutes?|mins?|h|hours?|hrs?)/i;
+const CONCURRENCY_PAIR_RE = /(\d+)\s*\/\s*(\d+)/;
+
+const DEFINITIVE_FAILURE_CAUSES = new Set(["quota", "billing", "credential"]);
+
+/** A temporary model-family block needs the family token AND a blocked context. */
+function isFamilyUnavailabilityMessage(message) {
+  return (
+    FAMILY_TOKEN_MESSAGE_RE.test(message) &&
+    FAMILY_BLOCK_MESSAGE_RE.test(message)
+  );
+}
+
+/**
+ * A per-minute/per-hour limit without any plan/quota/monthly token is capacity,
+ * not a plan quota: such a message must never be reported as an exhausted plan.
+ */
+function isPerIntervalLimitMessage(message) {
+  return (
+    PER_INTERVAL_LIMIT_RE.test(message) &&
+    !PLAN_QUOTA_TOKEN_RE.test(message)
+  );
+}
+
+/** Unwraps the `{failure: {...}}` envelope the host may put around a failure. */
+function unwrapProviderFailure(failure) {
+  return failure &&
+    typeof failure === "object" &&
+    "failure" in failure &&
+    failure.failure !== undefined
+    ? failure.failure
+    : failure;
+}
+
+function providerFailureMessageOf(failure, failureMessage = "") {
+  const actualFailure = unwrapProviderFailure(failure);
+  if (typeof failureMessage === "string" && failureMessage.length > 0) {
+    return failureMessage;
+  }
+  if (typeof actualFailure?.message === "string") return actualFailure.message;
+  if (typeof failure?.message === "string") return failure.message;
+  return typeof actualFailure === "string" ? actualFailure : "";
+}
+
+function providerFailureCodeOf(failure) {
+  const actualFailure = unwrapProviderFailure(failure);
+  return typeof actualFailure?.code === "string"
+    ? actualFailure.code.trim().toUpperCase()
+    : "";
+}
+
+/**
+ * Converts a provider failure into ONE honest cause plus the facts the caller
+ * needs to decide: definitive failures (quota, billing, credential) end the
+ * attempt loop, everything else is retryable and belongs to the native retry
+ * layer, except a context-window overflow which is a request-size problem.
+ *
+ * `retryAfterMs` and `resetAt` are always parsed, never invented: an explicit
+ * numeric field wins, then an ISO reset instant, then a retry/again-in hint.
+ */
+export function classifyProviderFailure(failure, failureMessage = "") {
+  const code = providerFailureCodeOf(failure);
+  const message = providerFailureMessageOf(failure, failureMessage);
+  const actualFailure = unwrapProviderFailure(failure);
+
+  let cause = "unknown";
+  // A per-minute/per-hour window without a plan/quota token is capacity, so a
+  // textual "usage limit" of that shape never counts as a plan quota.
+  const perIntervalLimit = isPerIntervalLimitMessage(message);
+  if (
+    BILLING_FAILURE_CODES.has(code) ||
+    BILLING_FAILURE_MESSAGE_RE.test(message) ||
+    BILLING_STATUS_SHAPED_RE.test(message)
+  ) {
+    cause = "billing";
+  } else if (
+    QUOTA_FAILURE_CODES.has(code) ||
+    (!perIntervalLimit && QUOTA_FAILURE_MESSAGE_RE.test(message))
+  ) {
+    cause = "quota";
+  } else if (
+    CREDENTIAL_FAILURE_CODES.has(code) ||
+    CREDENTIAL_STATUS_SHAPED_RE.test(message) ||
+    CREDENTIAL_FAILURE_MESSAGE_RE.test(message)
+  ) {
+    cause = "credential";
+  } else if (
+    code === "TIER_LIMIT_EXCEEDED" ||
+    CONCURRENCY_LIMIT_MESSAGE_RE.test(message)
+  ) {
+    cause = "concurrency";
+  } else if (isFamilyUnavailabilityMessage(message)) {
+    cause = "family_unavailable";
+  } else if (
+    code === "RATE_LIMIT" ||
+    RATE_LIMIT_MESSAGE_RE.test(message) ||
+    perIntervalLimit
+  ) {
+    cause = "rate_limit";
+  } else if (code === "TIMEOUT" || TIMEOUT_MESSAGE_RE.test(message)) {
+    cause = "timeout";
+  } else if (code === "TRANSPORT" || TRANSPORT_MESSAGE_RE.test(message)) {
+    cause = "transport";
+  } else if (code === "SERVER" || TRANSIENT_PROVIDER_MESSAGE_RE.test(message)) {
+    cause = "server";
+  }
+
+  const definitive = DEFINITIVE_FAILURE_CAUSES.has(cause);
+  let retryable = !definitive;
+  if (!definitive && isContextWindowFailure(failure, message)) {
+    cause = "context_window";
+    retryable = false;
+  }
+
+  let retryAfterMs = null;
+  const rawRetry =
+    actualFailure?.providerRetryAfterMs ??
+    actualFailure?.retryAfterMs ??
+    failure?.providerRetryAfterMs ??
+    failure?.retryAfterMs;
+  if (
+    typeof rawRetry === "number" &&
+    Number.isFinite(rawRetry) &&
+    rawRetry > 0
+  ) {
+    retryAfterMs = Math.ceil(rawRetry);
+  }
+
+  let resetAt = null;
+  const isoMatch = message.match(ISO_RESET_MESSAGE_RE);
+  if (isoMatch) {
+    const parsed = Date.parse(isoMatch[1]);
+    if (Number.isFinite(parsed)) {
+      resetAt = isoMatch[1];
+      if (retryAfterMs === null) {
+        retryAfterMs = Math.max(0, parsed - Date.now());
+      }
+    }
+  }
+
+  if (retryAfterMs === null) {
+    const retryMatch = message.match(RETRY_AFTER_HINT_RE);
+    if (retryMatch) {
+      const amount = Number(retryMatch[1]);
+      const unit = retryMatch[2].toLowerCase();
+      if (Number.isFinite(amount) && amount > 0) {
+        const multiplier =
+          unit.startsWith("ms") || unit.startsWith("millisecond")
+            ? 1
+            : unit.startsWith("m")
+            ? 60_000
+            : 1_000;
+        retryAfterMs = Math.ceil(amount * multiplier);
+      }
+    }
+  }
+
+  if (retryAfterMs === null) {
+    const againMatch = message.match(TRY_AGAIN_IN_MESSAGE_RE);
+    if (againMatch) {
+      const amount = Number(againMatch[1]);
+      const unit = againMatch[2].toLowerCase();
+      if (Number.isFinite(amount) && amount > 0) {
+        const multiplier =
+          unit.startsWith("ms") || unit.startsWith("millisecond")
+            ? 1
+            : unit.startsWith("h")
+            ? 3_600_000
+            : unit.startsWith("m")
+            ? 60_000
+            : 1_000;
+        retryAfterMs = Math.ceil(amount * multiplier);
+      }
+    }
+  }
+
+  let current = null;
+  let ceiling = null;
+  if (cause === "concurrency") {
+    const pair = message.match(CONCURRENCY_PAIR_RE);
+    if (pair) {
+      const parsedCurrent = Number(pair[1]);
+      const parsedCeiling = Number(pair[2]);
+      if (Number.isFinite(parsedCurrent) && Number.isFinite(parsedCeiling)) {
+        current = parsedCurrent;
+        ceiling = parsedCeiling;
+      }
+    }
+  }
+
+  return {
+    cause,
+    definitive,
+    retryable,
+    retryAfterMs,
+    resetAt,
+    ceiling,
+    current,
+    familyBlocked: cause === "family_unavailable",
+  };
+}
+
+/**
+ * Builds the human-facing notice for ONE classified cause. The rule is strict:
+ * only a quota cause may state that the plan quota ran out; every other cause
+ * says what actually happened and may explicitly deny being a quota failure.
+ */
+export function buildProviderFailureNotice({
+  cause = "unknown",
+  attempts = 1,
+  resetAt = null,
+  ceiling = null,
+  current = null,
+} = {}) {
+  const attemptCount =
+    Number.isFinite(Number(attempts)) && Number(attempts) > 0
+      ? Math.floor(Number(attempts))
+      : 1;
+  // Only an announced instant may be quoted; the builder never invents one.
+  const resetText = typeof resetAt === "string" && resetAt ? resetAt : null;
+  const hasCeiling = Number.isFinite(Number(ceiling)) && Number(ceiling) > 0;
+  const hasCurrent = Number.isFinite(Number(current)) && Number(current) >= 0;
+
+  switch (cause) {
+    case "quota":
+      return (
+        "The worker provider plan quota is genuinely exhausted" +
+        (resetText ? ` and resets at ${resetText}` : "") +
+        ". Wait for the plan quota to reset before delegating again; this is a real plan quota wall, not a transient failure."
+      );
+    case "billing":
+      return "The worker provider account has insufficient balance or requires payment. Add funds or change the plan before delegating again; this is a billing condition, not a quota failure.";
+    case "credential":
+      return "The worker provider credential is invalid or expired. Sign in again to refresh the worker provider login; this is a credential condition, not a quota failure.";
+    case "concurrency":
+      return (
+        "The worker provider refused the request on its membership concurrency limit" +
+        (hasCeiling ? ` (${hasCurrent ? current : "?"}/${ceiling})` : "") +
+        ". Use fewer parallel subagents to stay under the ceiling" +
+        (resetText ? `, and the limit resets at ${resetText}` : "") +
+        "; this is backpressure, not a quota failure."
+      );
+    case "family_unavailable":
+      return (
+        (attemptCount > 1
+          ? `${attemptCount} consecutive attempts hit the same temporary block. `
+          : "") +
+        "The worker provider model family is temporarily blocked" +
+        (resetText ? ` until ${resetText}` : "") +
+        ". Wait for the window to pass and it resumes automatically; this is temporary unavailability, not a quota failure."
+      );
+    case "context_window":
+      return "The request exceeded the model context window. Compaction owns that recovery; this is a request-size problem, not a provider quota failure.";
+    default: {
+      const causeLabel =
+        cause === "transport"
+          ? "transport/network"
+          : cause === "timeout"
+          ? "timeout"
+          : cause === "rate_limit"
+          ? "rate limit"
+          : cause === "server"
+          ? "upstream server error"
+          : "unrecognized provider error";
+      return `${attemptCount} consecutive attempts failed (${causeLabel}). This is network or upstream instability, not a quota problem; retry later.`;
+    }
+  }
+}
+
+function buildExhaustionSteerText(notice) {
+  return `[DSH Delegation Enforcement] ALL_WORKER_PROVIDERS_EXHAUSTED: ${notice} All active workers in this chat were stopped; stop delegation in this chat and report the condition to the user.`;
+}
+
 const WORKER_EXHAUSTED_MESSAGE =
-  "The worker provider (openai-codex / gpt-6-luna) is out of quota or unavailable.";
+  "The worker provider is unavailable for this chat and no other route is configured.";
 const WORKER_EXHAUSTED_RETURN_REASON =
-  "The worker provider (openai-codex / gpt-6-luna) is out of quota or unavailable. Returning control to depth=0.";
-const WORKER_EXHAUSTED_STEER_MESSAGE = `[DSH Delegation Enforcement] ALL_WORKER_PROVIDERS_EXHAUSTED: ${WORKER_EXHAUSTED_MESSAGE} All active workers have been stopped; stop delegation and report to the user that the worker provider is out of quota.`;
+  "The worker provider is unavailable for this chat. Returning control to depth=0.";
+
+function pushCappedTelemetry(list, entry) {
+  list.push(entry);
+  while (list.length > MAX_PROVIDER_TELEMETRY) list.shift();
+  return entry;
+}
+
+function recordProviderFailure(state, entry = {}) {
+  if (!Array.isArray(state.providerFailures)) state.providerFailures = [];
+  return pushCappedTelemetry(state.providerFailures, {
+    agentId: entry.agentId ?? "default",
+    provider: entry.provider ?? null,
+    cause: entry.cause ?? "unknown",
+    definitive: Boolean(entry.definitive),
+    attempts: Number.isFinite(Number(entry.attempts)) ? Number(entry.attempts) : 1,
+    message: String(entry.message ?? ""),
+    resetAt: entry.resetAt ?? null,
+    timestamp: Date.now(),
+  });
+}
+
+function recordProviderNotice(state, entry = {}) {
+  if (!Array.isArray(state.providerNotices)) state.providerNotices = [];
+  return pushCappedTelemetry(state.providerNotices, {
+    agentId: entry.agentId ?? "default",
+    provider: entry.provider ?? null,
+    cause: entry.cause ?? "unknown",
+    message: String(entry.message ?? ""),
+    resetAt: entry.resetAt ?? null,
+    ceiling: entry.ceiling ?? null,
+    current: entry.current ?? null,
+    timestamp: Date.now(),
+  });
+}
+
+function recordProviderWait(state, entry = {}) {
+  if (!Array.isArray(state.providerWaits)) state.providerWaits = [];
+  return pushCappedTelemetry(state.providerWaits, {
+    provider: entry.provider ?? null,
+    waitMs: Number.isFinite(Number(entry.waitMs)) ? Number(entry.waitMs) : 0,
+    cause: entry.cause ?? "concurrency",
+    agentId: entry.agentId ?? "default",
+    timestamp: Date.now(),
+  });
+}
+
+function recordExhaustionEvent(state, entry = {}) {
+  if (!Array.isArray(state.exhaustionEvents)) state.exhaustionEvents = [];
+  return pushCappedTelemetry(state.exhaustionEvents, {
+    conversationId: entry.conversationId ?? null,
+    agentId: entry.agentId ?? "default",
+    provider: entry.provider ?? null,
+    cause: entry.cause ?? "unknown",
+    attempts: Number.isFinite(Number(entry.attempts)) ? Number(entry.attempts) : 1,
+    resetAt: entry.resetAt ?? null,
+    reason: String(entry.reason ?? ""),
+    // Present only when a stop could not be delivered (for example an
+    // unresolvable lineage), so the skip is diagnosable instead of silent.
+    ...(entry.skipped ? { skipped: String(entry.skipped) } : {}),
+    timestamp: Date.now(),
+  });
+}
+
+/**
+ * Exhaustion is a property of ONE conversation, never of the process. A quota
+ * wall in one chat must not stop every other chat running on the same account,
+ * so the record is keyed by the depth=0 root session id.
+ */
+function conversationExhaustionMap(state) {
+  if (!(state.conversationExhaustion instanceof Map)) {
+    state.conversationExhaustion = new Map();
+  }
+  return state.conversationExhaustion;
+}
+
+function getConversationExhaustion(state, conversationId) {
+  if (!conversationId) return null;
+  return conversationExhaustionMap(state).get(String(conversationId)) ?? null;
+}
+
+function isConversationExhausted(state, conversationId) {
+  return Boolean(getConversationExhaustion(state, conversationId));
+}
+
+function syncExhaustionMirror(state) {
+  const map = conversationExhaustionMap(state);
+  if (map.size === 0) {
+    state.allWorkersExhausted = false;
+    state.exhaustedReason = null;
+    return;
+  }
+  const newest = [...map.values()].sort(
+    (left, right) => (right.timestamp ?? 0) - (left.timestamp ?? 0)
+  )[0];
+  state.allWorkersExhausted = true;
+  state.exhaustedReason = newest?.reason ?? WORKER_EXHAUSTED_MESSAGE;
+}
+
+function setConversationExhaustion(state, conversationId, record = {}) {
+  const map = conversationExhaustionMap(state);
+  const key = String(conversationId);
+  const entry = {
+    conversationId: key,
+    cause: record.cause ?? "unknown",
+    code: record.code ?? "",
+    provider: record.provider ?? null,
+    message: String(record.message ?? ""),
+    reason: String(record.reason ?? WORKER_EXHAUSTED_MESSAGE),
+    attempts: Number.isFinite(Number(record.attempts))
+      ? Number(record.attempts)
+      : 1,
+    resetAt: record.resetAt ?? null,
+    ceiling: record.ceiling ?? null,
+    current: record.current ?? null,
+    // A safety-net stop does not cool the provider, so it needs its own short
+    // hold: without it the very next call would find a selectable route and
+    // clear the record, contradicting the steer that just told the chat to stop.
+    holdUntil: Number.isFinite(Number(record.holdUntil))
+      ? Number(record.holdUntil)
+      : 0,
+    timestamp: Date.now(),
+  };
+  map.set(key, entry);
+  syncExhaustionMirror(state);
+  recordExhaustionEvent(state, { ...entry, conversationId: key });
+  return entry;
+}
+
+function isConversationHoldActive(record, now = Date.now()) {
+  return Boolean(
+    record && Number.isFinite(Number(record.holdUntil)) && now < Number(record.holdUntil)
+  );
+}
+
+/**
+ * Single removal path for a conversation's exhaustion record driven by staleness
+ * or recovery: the mirror, the streaks and the root's steer flag all belong to
+ * that record, so dropping it resets them together. Leaving the steer flag set
+ * after a drop would let the next episode interrupt without ever steering.
+ * An explicit operator route selection is a different thing: it intentionally
+ * clears every conversation at once (see setSelectedWorkerRoute).
+ */
+function dropConversationExhaustionRecord(state, conversationId) {
+  if (!conversationId) return false;
+  const map = conversationExhaustionMap(state);
+  const key = String(conversationId);
+  const removed = map.delete(key);
+  if (state.providerFailureStreaks instanceof Map) {
+    const prefix = `${key}::`;
+    for (const streakKey of [...state.providerFailureStreaks.keys()]) {
+      if (String(streakKey).startsWith(prefix)) {
+        state.providerFailureStreaks.delete(streakKey);
+      }
+    }
+  }
+  resetExhaustionSteerFlagForRoot(state, key);
+  return removed;
+}
+
+function clearConversationExhaustion(state, conversationId) {
+  if (!conversationId) return false;
+  const cleared = dropConversationExhaustionRecord(state, conversationId);
+  if (cleared) syncExhaustionMirror(state);
+  return cleared;
+}
+
+function resetExhaustionSteerFlagForRoot(state, conversationId) {
+  if (!conversationId || !(state.agents instanceof Map)) return;
+  const rootState = state.agents.get(String(conversationId));
+  if (rootState && typeof rootState === "object") {
+    rootState._exhaustionSteered = false;
+  }
+}
+
+/**
+ * A record whose provider is selectable again no longer blocks anything: the
+ * reset window elapsed, the safety-net hold expired, or the provider left the
+ * roster. Dropping it keeps the mirror honest and lets a later delegation in
+ * that chat proceed, and it re-arms that chat's root for a new episode.
+ */
+function pruneStaleConversationExhaustion(state, { now = Date.now() } = {}) {
+  const map = conversationExhaustionMap(state);
+  if (map.size === 0) {
+    syncExhaustionMirror(state);
+    return 0;
+  }
+  let removed = 0;
+  for (const [key, record] of [...map.entries()]) {
+    if (isConversationHoldActive(record, now)) continue;
+    const health =
+      record?.provider && state.providerHealth instanceof Map
+        ? state.providerHealth.get(record.provider) ?? null
+        : null;
+    const stillBlocked = health
+      ? health.status === "exhausted" ||
+        (health.status === "cooldown" && now < health.cooldownUntil)
+      : false;
+    if (!stillBlocked) {
+      dropConversationExhaustionRecord(state, key);
+      removed += 1;
+    }
+  }
+  if (removed > 0) syncExhaustionMirror(state);
+  return removed;
+}
+
+/**
+ * Consecutive-failure streak per conversation and provider. It resets when the
+ * (turn, step) pair changes, so a new step or turn is a fresh budget, exactly
+ * like a retried step is not.
+ */
+function bumpProviderFailureStreak(
+  state,
+  { conversationId, provider, turn = null, step = null } = {}
+) {
+  if (!(state.providerFailureStreaks instanceof Map)) {
+    state.providerFailureStreaks = new Map();
+  }
+  const key = `${conversationId ?? "default"}::${provider ?? "unknown"}`;
+  const previous = state.providerFailureStreaks.get(key) ?? null;
+  const sameStep =
+    previous !== null &&
+    previous.turn === turn &&
+    previous.step === step;
+  const count = (sameStep ? Number(previous.count) || 0 : 0) + 1;
+  state.providerFailureStreaks.set(key, {
+    count,
+    turn,
+    step,
+    provider: provider ?? null,
+    conversationId: conversationId ?? null,
+    timestamp: Date.now(),
+  });
+  if (state.providerFailureStreaks.size > MAX_PROVIDER_TELEMETRY) {
+    const oldest = [...state.providerFailureStreaks.entries()].sort(
+      (left, right) => (left[1].timestamp ?? 0) - (right[1].timestamp ?? 0)
+    )[0];
+    if (oldest) state.providerFailureStreaks.delete(oldest[0]);
+  }
+  return count;
+}
+
+function resolveMaxConsecutiveProviderFailures(config = {}) {
+  const raw = Number(config?.maxConsecutiveProviderFailures);
+  if (Number.isFinite(raw) && raw >= 1) return Math.floor(raw);
+  return DEFAULT_MAX_CONSECUTIVE_PROVIDER_FAILURES;
+}
+
+function resolveMaxConcurrentPerProvider(config = {}) {
+  const raw = Number(config?.maxConcurrentPerProvider);
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  return 0;
+}
+
+/**
+ * First roster entry, ignoring cooldown and exclusions. Used only when the
+ * conversation is NOT exhausted, so a temporary cooldown cannot masquerade as an
+ * exhausted pool: the request still gets the configured route while the health
+ * layer recovers on its own.
+ */
+function resolveTemporaryFallbackWorkerRoute(state, sessionId = null) {
+  const roster = getActiveWorkerRoster(state, sessionId);
+  for (const route of roster) {
+    if (!route || typeof route.provider !== "string" || !route.model) continue;
+    return {
+      provider: route.provider,
+      model: route.model,
+      reasoningEffort: route.reasoningEffort ?? DEFAULT_WORKER_REASONING_EFFORT,
+    };
+  }
+  return null;
+}
+
+/**
+ * Waits the announced window before the optional in-place concurrency retry.
+ * An aborted turn resolves immediately: the wait must never outlive the request
+ * it belongs to.
+ */
+function waitForProviderWindow(waitMs, signal = null) {
+  const ms = Number.isFinite(Number(waitMs)) && Number(waitMs) > 0
+    ? Math.floor(Number(waitMs))
+    : 0;
+  if (ms === 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolveWait) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (signal && typeof signal.removeEventListener === "function") {
+        signal.removeEventListener("abort", onAbort);
+      }
+      resolveWait();
+    };
+    const onAbort = () => {
+      clearTimeout(timer);
+      finish();
+    };
+    const timer = setTimeout(finish, ms);
+    if (signal && typeof signal.addEventListener === "function") {
+      signal.addEventListener("abort", onAbort, { once: true });
+      // An abort between the pre-check above and this listener would otherwise
+      // be missed and the wait would run its full window.
+      if (signal.aborted) onAbort();
+    }
+  });
+}
 
 /**
  * Model-route selection only, never a role decision. Only depth=0 keeps the
@@ -387,17 +1049,339 @@ export function shouldUseWorkerPool(depth) {
   return Number.isFinite(numericDepth) && numericDepth >= 1;
 }
 
+export function normalizeWorkerRoute(candidate) {
+  if (!candidate || typeof candidate !== "object") return null;
+  const provider =
+    typeof candidate.provider === "string" ? candidate.provider.trim() : "";
+  const model =
+    typeof candidate.model === "string" ? candidate.model.trim() : "";
+  if (!provider || !model) return null;
+  const rawEffort =
+    typeof candidate.reasoningEffort === "string"
+      ? candidate.reasoningEffort.trim()
+      : typeof candidate.reasoning_effort === "string"
+      ? candidate.reasoning_effort.trim()
+      : "";
+  return {
+    provider,
+    model,
+    reasoningEffort: rawEffort || DEFAULT_WORKER_REASONING_EFFORT,
+  };
+}
+
+export function getSelectedWorkerRouteForSession(state, sessionId = null) {
+  if (!state || typeof state !== "object") return null;
+  // A route chosen without a session id is the legacy global bucket: it applies
+  // to every chat that has no per-session choice of its own. Per-session entries
+  // always win over it, and it is kept for backward compatibility.
+  if (typeof sessionId === "string" && sessionId.trim()) {
+    const key = sessionId.trim();
+    if (
+      state.selectedWorkerRouteBySession instanceof Map &&
+      state.selectedWorkerRouteBySession.has(key)
+    ) {
+      return normalizeWorkerRoute(state.selectedWorkerRouteBySession.get(key));
+    }
+    return normalizeWorkerRoute(state.selectedWorkerRoute);
+  }
+  return normalizeWorkerRoute(state.selectedWorkerRoute);
+}
+
+export function getActiveWorkerRoster(state, sessionId = null) {
+  const custom = getSelectedWorkerRouteForSession(state, sessionId);
+  if (custom) {
+    return [custom];
+  }
+  const configured = state?.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
+  return Array.isArray(configured) && configured.length > 0
+    ? configured
+    : DEFAULT_WORKER_PROVIDERS;
+}
+
+function getAllConfiguredAndSelectedWorkerRoutes(state) {
+  const configured = state?.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
+  const baseRoster =
+    Array.isArray(configured) && configured.length > 0
+      ? configured
+      : DEFAULT_WORKER_PROVIDERS;
+  const routes = [];
+  const customGlobal = normalizeWorkerRoute(state?.selectedWorkerRoute);
+  if (customGlobal) {
+    routes.push(customGlobal);
+  } else {
+    routes.push(...baseRoster);
+  }
+  if (state?.selectedWorkerRouteBySession instanceof Map) {
+    for (const sessionRoute of state.selectedWorkerRouteBySession.values()) {
+      const normalized = normalizeWorkerRoute(sessionRoute);
+      if (normalized) routes.push(normalized);
+    }
+  }
+  return routes;
+}
+
+function resolveWorkerRouteStatePath(config = {}) {
+  if (
+    typeof config?.workerRouteStatePath === "string" &&
+    config.workerRouteStatePath.trim()
+  ) {
+    return resolve(config.workerRouteStatePath.trim());
+  }
+  if (
+    config?.workerRouteStatePath === false ||
+    config?.persistWorkerRoute === false
+  ) {
+    return null;
+  }
+  if (
+    process.env.NODE_TEST_CONTEXT ||
+    (Array.isArray(config?.workerProviders) &&
+      config.workerProviders.length > 0)
+  ) {
+    return null;
+  }
+  const rulesRoot = getRulesRoot();
+  const baseDir =
+    rulesRoot && /[\\/]\.dsh$/i.test(rulesRoot)
+      ? rulesRoot
+      : join(homedir(), ".dsh");
+  return join(baseDir, "state", "subagent-worker-route.json");
+}
+
+function parseBySessionWorkerRoutes(rawBySession) {
+  const map = new Map();
+  if (!rawBySession || typeof rawBySession !== "object" || Array.isArray(rawBySession)) {
+    return map;
+  }
+  for (const [rawId, rawRoute] of Object.entries(rawBySession)) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id) continue;
+    const normalized = normalizeWorkerRoute(rawRoute);
+    if (normalized) {
+      map.set(id, normalized);
+    }
+  }
+  return map;
+}
+
+function readPersistedWorkerRouteResult(filePath) {
+  if (!filePath || typeof filePath !== "string") {
+    return { ok: false, route: null, bySession: new Map() };
+  }
+  try {
+    if (!existsSync(filePath)) {
+      return { ok: false, route: null, bySession: new Map() };
+    }
+    const st = statSync(filePath);
+    if (!st.isFile()) return { ok: false, route: null, bySession: new Map() };
+    const raw = readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") {
+      return { ok: false, route: null, bySession: new Map() };
+    }
+    const bySession = parseBySessionWorkerRoutes(parsed.bySession);
+    if ("selectedWorkerRoute" in parsed || "bySession" in parsed) {
+      if (
+        parsed.selectedWorkerRoute === null ||
+        parsed.selectedWorkerRoute === undefined
+      ) {
+        return { ok: true, route: null, bySession, mtimeMs: st.mtimeMs };
+      }
+      const route = normalizeWorkerRoute(parsed.selectedWorkerRoute);
+      return route
+        ? { ok: true, route, bySession, mtimeMs: st.mtimeMs }
+        : { ok: false, route: null, bySession: new Map() };
+    }
+    const route = normalizeWorkerRoute(parsed);
+    return route
+      ? { ok: true, route, bySession, mtimeMs: st.mtimeMs }
+      : { ok: false, route: null, bySession: new Map() };
+  } catch {
+    return { ok: false, route: null, bySession: new Map() };
+  }
+}
+
+function loadPersistedWorkerRoute(filePath) {
+  const res = readPersistedWorkerRouteResult(filePath);
+  return res.ok ? res.route : null;
+}
+
+function savePersistedWorkerRoute(filePath, routeOrNull, bySessionMap = null) {
+  if (!filePath || typeof filePath !== "string") return false;
+  let tmpPath = null;
+  try {
+    if (existsSync(filePath) && statSync(filePath).isDirectory()) {
+      return false;
+    }
+    mkdirSync(dirname(filePath), { recursive: true });
+    const normalized = normalizeWorkerRoute(routeOrNull);
+    const bySession = {};
+    if (bySessionMap instanceof Map) {
+      for (const [id, route] of bySessionMap.entries()) {
+        const cleanId = typeof id === "string" ? id.trim() : "";
+        const cleanRoute = normalizeWorkerRoute(route);
+        if (cleanId && cleanRoute) {
+          bySession[cleanId] = cleanRoute;
+        }
+      }
+    }
+    const content = `${JSON.stringify(
+      {
+        selectedWorkerRoute: normalized,
+        bySession,
+        updatedAt: Date.now(),
+      },
+      null,
+      2
+    )}\n`;
+    tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmpPath, content, "utf8");
+    renameSync(tmpPath, filePath);
+    return true;
+  } catch {
+    if (tmpPath) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    return false;
+  }
+}
+
+export function setSelectedWorkerRoute(
+  state,
+  routeOrNull,
+  { sessionId = null, persist = true } = {}
+) {
+  if (!state || typeof state !== "object") return null;
+  const normalized = routeOrNull ? normalizeWorkerRoute(routeOrNull) : null;
+  const cleanSessionId =
+    typeof sessionId === "string" && sessionId.trim()
+      ? sessionId.trim()
+      : null;
+  if (!(state.selectedWorkerRouteBySession instanceof Map)) {
+    state.selectedWorkerRouteBySession = new Map();
+  }
+  const nextBySession = new Map(state.selectedWorkerRouteBySession);
+  let nextGlobalRoute = state.selectedWorkerRoute ?? null;
+  if (cleanSessionId) {
+    if (normalized) {
+      nextBySession.set(cleanSessionId, normalized);
+    } else {
+      nextBySession.delete(cleanSessionId);
+    }
+  } else {
+    nextGlobalRoute = normalized;
+  }
+
+  let persisted = true;
+  if (persist && state.workerRouteStatePath) {
+    persisted = savePersistedWorkerRoute(
+      state.workerRouteStatePath,
+      nextGlobalRoute,
+      nextBySession
+    );
+    state.lastPersistOk = persisted;
+    if (!persisted) {
+      return getSelectedWorkerRouteForSession(state, cleanSessionId);
+    }
+    try {
+      state._lastLoadedRouteMtimeMs = statSync(
+        state.workerRouteStatePath
+      ).mtimeMs;
+    } catch {
+      // Ignore stat errors
+    }
+  } else {
+    state.lastPersistOk = true;
+  }
+
+  state.selectedWorkerRouteBySession = nextBySession;
+  state.selectedWorkerRoute = nextGlobalRoute;
+  // An explicit route choice is an OPERATOR action that re-arms delegation for
+  // every chat at once: each conversation's exhaustion record and streak belong
+  // to the previous route. This whole-map clear is the one removal path that is
+  // not driven by staleness or recovery.
+  conversationExhaustionMap(state).clear();
+  if (state.providerFailureStreaks instanceof Map) {
+    state.providerFailureStreaks.clear();
+  }
+  state.allWorkersExhausted = false;
+  state.exhaustedReason = null;
+  if (state.agents instanceof Map) {
+    for (const agentState of state.agents.values()) {
+      if (agentState && typeof agentState === "object") {
+        agentState._exhaustionSteered = false;
+      }
+    }
+  }
+  const activeRoster = getAllConfiguredAndSelectedWorkerRoutes(state);
+  initProviderHealth(state, activeRoster);
+  for (const route of getActiveWorkerRoster(state, cleanSessionId)) {
+    if (!route?.provider) continue;
+    const health = state.providerHealth.get(route.provider);
+    if (health) {
+      health.model = route.model;
+      health.reasoningEffort =
+        route.reasoningEffort ?? DEFAULT_WORKER_REASONING_EFFORT;
+      health.status = "available";
+      health.cooldownUntil = 0;
+      health.failures = 0;
+      health.lastError = null;
+    }
+  }
+  return getSelectedWorkerRouteForSession(state, cleanSessionId);
+}
+
+function serializeBySessionMap(map) {
+  if (!(map instanceof Map) || map.size === 0) return "";
+  return JSON.stringify(
+    [...map.entries()].sort(([a], [b]) => a.localeCompare(b))
+  );
+}
+
+function syncPersistedWorkerRouteFromDisk(state) {
+  if (!state || typeof state !== "object" || !state.workerRouteStatePath) {
+    return;
+  }
+  try {
+    if (!existsSync(state.workerRouteStatePath)) return;
+    const st = statSync(state.workerRouteStatePath);
+    if (!st.isFile() || state._lastLoadedRouteMtimeMs === st.mtimeMs) return;
+    const parsed = readPersistedWorkerRouteResult(state.workerRouteStatePath);
+    if (!parsed.ok) return;
+    state._lastLoadedRouteMtimeMs = parsed.mtimeMs ?? st.mtimeMs;
+    const loaded = parsed.route;
+    const prev = state.selectedWorkerRoute;
+    const globalChanged =
+      (prev?.provider ?? null) !== (loaded?.provider ?? null) ||
+      (prev?.model ?? null) !== (loaded?.model ?? null) ||
+      (prev?.reasoningEffort ?? null) !== (loaded?.reasoningEffort ?? null);
+    const sessionsChanged =
+      serializeBySessionMap(state.selectedWorkerRouteBySession) !==
+      serializeBySessionMap(parsed.bySession);
+    if (globalChanged || sessionsChanged) {
+      state.selectedWorkerRouteBySession = parsed.bySession;
+      setSelectedWorkerRoute(state, loaded, { persist: false });
+    }
+  } catch {
+    // Ignore transient file read errors
+  }
+}
+
 /**
  * Sequential provider selection with cooldown recovery. Expired cooldowns flip
  * back to "available" in place and the first usable provider wins.
  */
 export function selectWorkerRoute(
   state,
-  { now = Date.now(), excludeProviders = null } = {}
+  { now = Date.now(), excludeProviders = null, sessionId = null } = {}
 ) {
   if (!state || typeof state !== "object") return null;
-  const configured = state.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
-  const roster = Array.isArray(configured) ? configured : DEFAULT_WORKER_PROVIDERS;
+  syncPersistedWorkerRouteFromDisk(state);
+  const roster = getActiveWorkerRoster(state, sessionId);
   const healthMap =
     state.providerHealth instanceof Map ? state.providerHealth : null;
   const excluded = excludeProviders instanceof Set ? excludeProviders : null;
@@ -469,8 +1453,10 @@ function initProviderHealth(state, workerProviders) {
 }
 
 /**
- * The mandatory value-based delegation directive for principals and
- * coordinators. Exported so runtime policy can be pinned by tests.
+ * The value-based delegation guidance for principals, coordinators and
+ * reviewers. Advisory: it recommends workfront/topologia bookkeeping and a
+ * three-line child brief without imposing a plan gate or a minimum fan-out.
+ * Exported so runtime policy can be pinned by tests.
  */
 export function buildRecursiveDivisionDirective(
   depth,
@@ -479,30 +1465,31 @@ export function buildRecursiveDivisionDirective(
 ) {
   const assignment =
     role === "principal"
-      ? "As the principal, use role=executor at depth=1 only for atomic or small tasks (<5 files with no multiple subdomains); any broad mapping, multi-module diagnosis, implementation with multiple deliverables, or scope of >=5 files MUST use role=coordinator at depth=1 (and role=reviewer for reviews). Never prohibit subagents or prefill :unica. Assign bounded fronts directly to executors (role=executor) and broad missions to coordinators (role=coordinator); dispatch bounded fronts with known write zones directly to depth=1 executors (role=executor), and use a coordinator only for broad missions that still require discovery and decomposition across multiple independent subdomains (or a reviewer for independent reviews with distinct subdomains). Choose the smallest structure that preserves useful parallel work. Evaluate the topology in every eligible turn and close it with a matching workfront plan and receipt, even when one local front needs no agent. "
+      ? "As the principal, role=executor at depth=1 suits atomic or small scopes (<5 files, no multiple subdomains); a broad mapping, multi-module diagnosis, implementation with multiple deliverables, or a scope of >=5 files is usually better as role=coordinator at depth=1, and reviews as role=reviewer. Assign bounded fronts directly to executors and broad missions to coordinators; choose the smallest structure that preserves useful parallel work. "
       : role === "reviewer"
-      ? "As an independent reviewer, stay read-only and delegate materially independent audit fronts only to reviewer children; retain responsibility for the integrated review. Number workfronts etapa=1 for a local stage or use the active mission stage (etapa=1..6). "
-      : "As a coordinator, assess your assigned mission and delegate every materially independent front whose parallel value exceeds coordination cost. Executors complete their assigned front without creating child trees. Number workfronts etapa=1 for a local stage or use the active mission stage (etapa=1..6). ";
+      ? "As an independent reviewer, stay read-only and delegate materially independent audit fronts only to reviewer children; retain responsibility for the integrated review. "
+      : "As a coordinator, assess your assigned mission and delegate each materially independent front whose parallel value exceeds coordination cost. Executors complete their assigned front without creating child trees. ";
   const waveGuidance =
     Number(depth) === 0
-      ? "There is no minimum number of agents. A useful wave is often 5–10 only when the work supports it; expand when additional independent fronts still produce a material parallel gain. Reuse an inactive compatible agent or existing context for assigned work. "
-      : "There is no minimum number of agents. At depth>=1, when division has worthwhile parallel gain, split only across 2–4 real independent subdomains per stage (never by single file, function, test, or symptom); keep genuinely atomic or indivisible single-front work local and close it with unica. Reuse an inactive compatible agent or existing context for assigned work. ";
+      ? "There is no minimum number of agents; a wave of 5-10 helps only when the work supports it. Reuse an inactive compatible agent or existing context for assigned work. "
+      : "There is no minimum number of agents. When division has worthwhile parallel gain, prefer 2-4 genuinely independent subdomains per stage (not single files, functions, tests, or symptoms); keep genuinely atomic single-front work local. Reuse an inactive compatible agent or existing context. ";
   const recursiveProtocol =
     Number(depth) >= 1 &&
     Number(depth) < Number(maxDepth) &&
     (role === "coordinator" || role === "reviewer")
-      ? `CONDITIONAL 3-STEP RECURSIVE PROTOCOL: Apply the 2–4 child protocol only when the assigned scope contains at least two genuinely independent subdomains/fronts and parallel execution has worthwhile gain. For that divisible scope: 1. Before child creation, emit on its own line workfronts etapa=<1-6> ids=<subfront_a,subfront_b> (2–4 unique lowercase IDs). 2. Dispatch 2–4 subagents in parallel for those IDs at depth=${Number(depth) + 1} in the same or a later assistant response (never more than 4 per stage); a valid plan may authorize those calls in the same response. Reviewer children must use role=reviewer, and coordinators choose role=executor or role=coordinator by scope. 3. Integrate the child results and close with a matching topologia receipt using actual despachados and deepest observed profundidade. A genuinely atomic/indivisible single-front scope stays local and closes with motivo=unica. `
+      ? `When the assigned scope does contain two or more genuinely independent fronts, this sequence usually pays off: 1. Optionally emit on its own line workfronts etapa=<1-6> ids=<subfront_a>,<subfront_b> (2-4 unique lowercase ids). 2. Dispatch subagents for those fronts at depth=${Number(depth) + 1} in the same or a later assistant response; reviewer children stay role=reviewer. 3. Integrate the child results and, as useful bookkeeping, close with a matching topologia receipt using the actual despachados and deepest observed profundidade. `
       : "";
   return (
-    "MANDATORY VALUE-BASED DELEGATION: " +
+    "VALUE-BASED DELEGATION GUIDANCE: " +
     assignment +
-    "Identify material, independently verifiable work fronts with no unresolved dependencies. " +
-    "Delegate every front whose parallel execution has greater expected value than its coordination cost; merge small or overlapping work into one front and do not split merely to fill depth. " +
+    "Look for material, independently verifiable work fronts with no unresolved dependencies. " +
+    "Delegating a front is worth it when its parallel execution has greater expected value than its coordination cost; merge small or overlapping work into one front. " +
     waveGuidance +
     recursiveProtocol +
-    `Emit \`workfronts etapa=<1-6> ids=<a,b>\` and a matching \`topologia\` receipt for each assessment; a single local front closes with \`unica\`, and an explicit user instruction against subagents closes with \`instrucao_usuario\`. This assessment is not a minimum agent count. The principal at depth=0 must emit the workfront plan in a separate assistant response with no child-creation tool calls; a plan in the same response as child calls does not authorize them. ${Number(depth) >= 1 ? "At depth>=1, a valid current-step workfront plan may authorize child-creation calls in that same response. " : ""}Use one unique id per assigned front. Child brief lines one to three are \`mode=<MODE> depth=<1..${maxDepth}>\`, \`front=<id>\`, and \`role=coordinator|executor|reviewer\`; a missing role safely defaults to executor. Reviewers are read-only and independent. ` +
+    `Optional bookkeeping: a \`workfronts etapa=<1-6> ids=<a,b>\` line plus a matching \`topologia\` receipt makes your topology legible, with \`unica\` for a single local front and \`instrucao_usuario\` for an explicit user instruction against subagents. This is not a minimum agent count and is not a precondition for dispatch. A child brief reads best with the header lines \`mode=<MODE> depth=<1..${maxDepth}>\`, \`front=<id>\`, and \`role=coordinator|executor|reviewer\`; a missing role defaults to executor. Reviewers are read-only and independent. ` +
     "The runtime atomically reserves active plus starting agents across the mission tree, up to the lesser of configured capacity and the absolute ceiling 20; this is not a cumulative creation limit. " +
-    `Keep worthwhile independent fronts parallel and recurse only as justified up to depth=${maxDepth}; depth=${maxDepth} is terminal. Emit one topologia receipt per stage.`
+    "Keeping worthwhile independent fronts parallel and recurse only as justified up to depth=" +
+    `${maxDepth}; depth=${maxDepth} is terminal. A \`topologia\` receipt per stage is worth emitting when it helps you and the parent follow the mission.`
   );
 }
 
@@ -522,20 +1509,20 @@ export function buildChildPromptDelegationFooter(mode, childDepth, maxDepth, rol
   const childRole = role === "reviewer" ? "reviewer" : "executor";
   const childRoleGuidance =
     role === "reviewer"
-      ? "Reviewer children must remain role=reviewer."
-      : "Use role=executor for bounded fronts and role=coordinator only for a broad front that still needs decomposition.";
+      ? "Reviewer children stay role=reviewer."
+      : "role=executor suits bounded fronts; role=coordinator suits a broad front that still needs decomposition.";
   return [
-    `[MANDATORY SUBAGENT DELEGATION DIRECTIVE — DEPTH=${depth}/${depthLimit} ROLE=${role}]`,
-    `Apply this 2–4 child protocol only when the assigned scope contains at least two genuinely independent subdomains/fronts and parallel execution has worthwhile gain. A genuinely atomic or indivisible single-front scope stays local and closes with motivo=unica; do not create children just to fill depth.`,
-    `1. PLAN: When that division condition is met, emit this on its own line before child creation (alongside any initial read/grep/glob calls):`,
+    `[WORKFLOWS DELEGATION GUIDANCE — DEPTH=${depth}/${depthLimit} ROLE=${role}]`,
+    `Splitting is optional. When the assigned scope contains at least two genuinely independent subdomains and parallel execution has worthwhile gain, dividing it usually pays off; a genuinely atomic or indivisible single-front scope stays local.`,
+    `1. PLAN (optional): if you divide, a line like this makes the split legible:`,
     "   workfronts etapa=1 ids=<subfront_a>,<subfront_b>",
-    "   (listing 2 to 4 unique lowercase subfront IDs).",
-    `2. DISPATCH: In the same or a later assistant response, call subagent in parallel for each planned ID using this exact 3-line header at the top of each prompt; a valid plan may authorize same-response calls at depth=${depth}:`,
+    "   (2 to 4 unique lowercase subfront IDs).",
+    `2. DISPATCH: in the same or a later assistant response, call subagent per chosen front. A recommended brief header at the top of each prompt:`,
     `   mode=${modeName} depth=${nextDepth}`,
     "   front=<id>",
     `   role=${childRole}`,
     childRoleGuidance,
-    `3. SYNTHESIZE & CLOSE: After your depth=${nextDepth} subagents finish, integrate their findings and emit your matching topologia receipt with despachados=<actual> and profundidade=<max_depth>.`,
+    `3. SYNTHESIZE & CLOSE: after your depth=${nextDepth} subagents finish, integrate their findings; a matching topologia receipt with despachados=<actual> and profundidade=<max_depth> is useful bookkeeping.`,
   ].join("\n");
 }
 
@@ -879,15 +1866,17 @@ export function inspectWorkflow(rawArgs = {}) {
   const claimDetail =
     verdict.claims.length > 0
       ? "The plan says (" + verdict.claims.join(" | ") + "), yet " + where + "."
-      : "Multiple independent agents are dispatched sequentially (" + where + ").";
+      : "The workflow script dispatches multiple independent agents sequentially (" +
+        where +
+        ").";
 
   verdict.violation = true;
   verdict.reason = [
-    "Workflow blocked by dsh-workflow-parallel-guard: the plan promises parallel work but the script runs agents sequentially.",
+    "Advisory from dsh-workflow-parallel-guard: independent agents are awaited sequentially instead of running in parallel. The call is allowed to proceed.",
     claimDetail,
-    "Nothing runs concurrently: each agent finishes before the next one starts.",
-    "Dispatch the independent agents together: parallel([() => agent(promptA), () => agent(promptB)]), pipeline(items, (item) => agent(item.prompt)), or await Promise.all([agent(promptA), agent(promptB)]).",
-    "Keep sequential awaits only for work that genuinely depends on a previous agent's result, and then remove the parallel claim from the plan.",
+    "Nothing runs concurrently when each agent is awaited before the next one starts.",
+    "Dispatch independent agents together: parallel([() => agent(promptA), () => agent(promptB)]), pipeline(items, (item) => agent(item.prompt)), or await Promise.all([agent(promptA), agent(promptB)]).",
+    "Keep sequential awaits only for stages that genuinely consume a previous agent's result, and do not claim parallel execution for sequential stages.",
   ].join(" ");
   return verdict;
 }
@@ -1131,6 +2120,65 @@ function parseAssignedFrontId(prompt, expectedMode = null, expectedDepth = null)
   return parseAssignedBrief(prompt, expectedMode, expectedDepth)?.frontId ?? null;
 }
 
+const TOLERANT_ROLE_LINE = /^\s*role=(coordinator|executor|reviewer|principal)\s*$/i;
+
+/**
+ * Role tokens that can never be assigned to a child. `principal` belongs to the
+ * depth=0 agent only, so a brief that declares it is an illegal child role rather
+ * than a silent downgrade to executor.
+ */
+function isForbiddenChildRole(role) {
+  return role === "principal";
+}
+
+/**
+ * One declared role assignment on its own line, tolerating the decorations a
+ * brief may carry: `role=reviewer`, `role = reviewer`, `**role=reviewer**`,
+ * `- role: reviewer`. Only a whole line counts, so prose that merely mentions a
+ * role never becomes a declaration.
+ */
+const ROLE_ASSIGNMENT_LINE =
+  /^[\s>*_`~-]*(?:role\s*[=:]\s*)([A-Za-z_]+)[\s*_`~.]*$/i;
+
+function parseRoleAssignmentLine(line) {
+  const match = ROLE_ASSIGNMENT_LINE.exec(String(line ?? "").trim());
+  if (!match) return null;
+  return match[1].toLowerCase();
+}
+
+/** Tolerant role extraction: the first whole-line role declaration, else null. */
+function findDeclaredRole(prompt) {
+  if (typeof prompt !== "string") return null;
+  const body = stripAppendedChildDelegationFooter(prompt);
+  for (const line of body.split(/\r?\n/)) {
+    const role = parseRoleAssignmentLine(line);
+    if (!role) continue;
+    if (isForbiddenChildRole(role)) return role;
+    if (WORKFLOWS_AGENT_ROLES.includes(role)) return role;
+    return role;
+  }
+  return null;
+}
+
+/**
+ * Tolerant role extraction: line three of the canonical three-line header, or
+ * any later whole-line `role=<x>` declaration. Defaults to executor. Used where
+ * role enforcement must keep working without a `front=<id>` line. The appended
+ * delegation footer is stripped first so its `role=` line cannot masquerade as
+ * the brief's role.
+ */
+function parseAssignedRole(prompt) {
+  const declared = findDeclaredRole(prompt);
+  if (
+    declared &&
+    WORKFLOWS_AGENT_ROLES.includes(declared) &&
+    !isForbiddenChildRole(declared)
+  ) {
+    return declared;
+  }
+  return "executor";
+}
+
 function parseAssignedBrief(prompt, expectedMode = null, expectedDepth = null) {
   if (typeof prompt !== "string") return null;
   const lines = prompt.split(/\r?\n/);
@@ -1148,11 +2196,16 @@ function parseAssignedBrief(prompt, expectedMode = null, expectedDepth = null) {
   const front = /^front=([a-z0-9_-]+)$/.exec((lines[1] ?? "").trim());
   if (!front) return null;
 
-  const roleLine = (lines[2] ?? "").trim();
-  const explicitRole = roleLine.startsWith("role=");
-  const role = explicitRole ? roleLine.slice("role=".length) : "executor";
+  // Line three is the canonical slot, but a decorated line there or the
+  // declaration on a later line still counts: a reviewer declaration must never
+  // silently degrade to a writable executor. Only whole-line declarations are
+  // read, so prose cannot claim a role.
+  const lineThreeRole = parseRoleAssignmentLine(lines[2] ?? "");
+  const declaredRole = lineThreeRole ?? findDeclaredRole(prompt);
+  const explicitRole = declaredRole !== null;
+  const role = declaredRole ?? "executor";
   const validRole =
-    WORKFLOWS_AGENT_ROLES.includes(role) && role !== "principal";
+    WORKFLOWS_AGENT_ROLES.includes(role) && !isForbiddenChildRole(role);
   const validDepthForRole =
     role !== "coordinator" || Number(header[2]) < ABSOLUTE_MAX_DEPTH;
 
@@ -1164,36 +2217,86 @@ function parseAssignedBrief(prompt, expectedMode = null, expectedDepth = null) {
   };
 }
 
+/**
+ * Removes a previously appended child delegation footer. The footer is rebuilt
+ * for every plausible (mode, depth, maxDepth, role) combination and compared
+ * exactly, so a stale or hand-written lookalike is never stripped.
+ */
+/**
+ * Resolves the child role of one subagent brief for admission checks. The
+ * canonical three-line header wins when present; otherwise the tolerant role
+ * extraction applies, so `role=reviewer` / `role=executor` work without a
+ * `front=<id>` line. Illegal roles come back as `{validRole: false}` so the
+ * hard role gate can deny them.
+ */
+function resolveChildRoleAssignment(prompt, expectedMode = null, expectedDepth = null) {
+  const brief = parseAssignedBrief(prompt, expectedMode, expectedDepth);
+  if (brief) return brief;
+  const text = String(prompt ?? "");
+  const declared = [...text.matchAll(/\brole\s*=\s*([A-Za-z_]+)\b/gi)]
+    .map((match) => match[1].toLowerCase())
+    .filter(Boolean);
+  // A standalone `Role: principal` line is also an explicit assignment, not
+  // prose: it must be rejected as an illegal child role rather than silently
+  // defaulting to executor.
+  if (/^\s*Role:\s*principal\s*$/im.test(text)) {
+    declared.push("principal");
+  }
+  const illegal = declared.find(
+    (role) =>
+      !WORKFLOWS_AGENT_ROLES.includes(role) || isForbiddenChildRole(role)
+  );
+  if (illegal) {
+    return {
+      frontId: null,
+      role: "executor",
+      explicitRole: true,
+      validRole: false,
+    };
+  }
+  const role = parseAssignedRole(text);
+  const depth = Number(expectedDepth);
+  const targetDepth = Number.isFinite(depth)
+    ? depth
+    : Number(String(text.match(/\bdepth\s*=\s*(\d+)\b/i)?.[1] ?? 1));
+  return {
+    frontId: null,
+    role,
+    explicitRole: declared.length > 0,
+    validRole: !(role === "coordinator" && targetDepth >= ABSOLUTE_MAX_DEPTH),
+  };
+}
+
 function stripAppendedChildDelegationFooter(prompt) {
   const text = String(prompt ?? "");
-  const marker = "[MANDATORY SUBAGENT DELEGATION DIRECTIVE ";
-  const markerIndex = text.lastIndexOf(marker);
-  if (markerIndex < 0) return text;
-
-  const footer = text.slice(markerIndex);
-  const header =
-    /^\[MANDATORY SUBAGENT DELEGATION DIRECTIVE — DEPTH=(\d+)\/(\d+) ROLE=(coordinator|reviewer)\]/.exec(
-      footer
-    );
-  const mode = /\n\s+mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=(\d+)\r?\n/.exec(
-    footer
-  );
-  if (!header || !mode || Number(mode[2]) !== Number(header[1])) return text;
-  if (
-    footer !==
-    buildChildPromptDelegationFooter(
-      mode[1],
-      Number(header[1]),
-      Number(header[2]),
-      header[3]
-    )
-  ) {
-    return text;
+  for (const marker of [
+    "[WORKFLOWS DELEGATION GUIDANCE ",
+    "[MANDATORY SUBAGENT DELEGATION DIRECTIVE ",
+  ]) {
+    const markerIndex = text.lastIndexOf(marker);
+    if (markerIndex < 0) continue;
+    const footer = text.slice(markerIndex);
+    const recognized =
+      /^\[(?:WORKFLOWS DELEGATION GUIDANCE|MANDATORY SUBAGENT DELEGATION DIRECTIVE) — DEPTH=(\d+)\/(\d+) ROLE=(coordinator|reviewer)\]/.exec(
+        footer
+      );
+    if (!recognized) continue;
+    const depth = Number(recognized[1]);
+    const maxDepth = Number(recognized[2]);
+    const role = recognized[3];
+    let matches = false;
+    for (const mode of WORKFLOWS_MODES) {
+      if (buildChildPromptDelegationFooter(mode, depth, maxDepth, role) === footer) {
+        matches = true;
+        break;
+      }
+    }
+    if (!matches) continue;
+    const separator = /(?:\r?\n)+$/.exec(text.slice(0, markerIndex));
+    if (!separator) continue;
+    return text.slice(0, markerIndex - separator[0].length);
   }
-
-  const separator = /(?:\r?\n)+$/.exec(text.slice(0, markerIndex));
-  if (!separator) return text;
-  return text.slice(0, markerIndex - separator[0].length);
+  return text;
 }
 
 function inspectDelegationBriefScope(prompt) {
@@ -1484,18 +2587,161 @@ function workfrontPathFor(parentState, frontId, rootId) {
 
 function applyAssignedChildRole(childState, record, role, explicitReadOnly = false) {
   if (!childState || !record) return;
+  // The admission role is latched: once a child has been admitted, later session
+  // text cannot promote or demote it. Only the very first application writes it.
+  if (childState.roleLatched === true) return;
+  // The record is the authority: a settled reviewer record keeps its role, so a
+  // sanctioned swap (two provisional records) is expressed as the record's role,
+  // never as a silent demotion of a latched child.
+  const effectiveRole = role;
   childState.frontId = record.frontId ?? null;
   childState.frontPath = record.frontPath ?? null;
   childState.planStage = record.planStage ?? null;
   childState.workfrontPath = record.frontPath ?? childState.workfrontPath;
-  childState.role = role;
-  childState.isCoordinator = role === "coordinator";
+  childState.role = effectiveRole;
+  childState.isCoordinator = effectiveRole === "coordinator";
   const modeIsReadOnly =
     childState.mode === "PLANNING" || childState.mode === "RESEARCH";
   childState.readOnly =
-    role === "reviewer" || explicitReadOnly || modeIsReadOnly;
+    effectiveRole === "reviewer" || explicitReadOnly || modeIsReadOnly;
   childState.readOnlyFromModeOnly =
-    modeIsReadOnly && role !== "reviewer" && !explicitReadOnly;
+    modeIsReadOnly && effectiveRole !== "reviewer" && !explicitReadOnly;
+  // A provisional assignment was matched only for capacity; its identity is
+  // settled by the child's first real brief, so it must stay reconcilable.
+  childState.roleLatched = record.provisional !== true;
+}
+
+/**
+ * The parent's first user brief for this child. Only user-role content counts:
+ * the child's own assistant transcript must never feed its admission role.
+ */
+function firstParentUserBrief(agentObj, extraMessagesOrPrompt = null) {
+  const candidates = [];
+  for (const message of getSessionMessages(agentObj)) candidates.push(message);
+  if (Array.isArray(extraMessagesOrPrompt)) {
+    candidates.push(...extraMessagesOrPrompt);
+  } else if (typeof extraMessagesOrPrompt === "string") {
+    candidates.push(extraMessagesOrPrompt);
+  }
+  if (typeof agentObj?.prompt === "string") {
+    candidates.push(agentObj.prompt);
+  }
+  for (const message of candidates) {
+    const text =
+      typeof message === "string"
+        ? message
+        : (message?.role ?? message?.author) !== "user"
+        ? null
+        : isChildRelayOrSystemMessage(message)
+        ? null
+        : extractTextFromContent(
+            message?.content ?? message?.text ?? message
+          );
+    if (typeof text === "string" && text.trim()) return text;
+  }
+  return null;
+}
+
+/**
+ * Settles a provisional admission onto the role its first real brief declares.
+ * A provisional record was matched only for capacity (the host fired
+ * subagent/start before the prompt existed), so its identity is unknown until
+ * the brief materializes. Settlement happens exactly once: later session text
+ * can never rewrite the role again.
+ */
+function settleProvisionalAssignment(
+  state,
+  agentState,
+  briefText,
+  explicitReadOnly = false
+) {
+  if (!state || !agentState || agentState.depth <= 0) return false;
+  const record = state.delegations.findLast(
+    (entry) =>
+      entry.parentId === agentState.parentId &&
+      entry.childId === agentState.agentId &&
+      entry.admission === "workfront" &&
+      entry.status !== "aborted"
+  );
+  if (!record?.provisional) return false;
+  const declaredRole = parseAssignedRole(briefText);
+  // FIFO may have handed this child a reservation admitted for another role.
+  // When a sibling PROVISIONAL record can take the current role, swap so each
+  // child keeps the role its parent actually admitted. A settled sibling is
+  // never touched.
+  if (declaredRole !== record.role) {
+    const sibling = state.delegations.findLast(
+      (entry) =>
+        entry !== record &&
+        entry.parentId === record.parentId &&
+        entry.admission === "workfront" &&
+        entry.provisional === true &&
+        entry.status !== "aborted" &&
+        entry.role === declaredRole &&
+        (state.agents.get(String(entry.childId))?.roleLatched !== true)
+    );
+    if (sibling) {
+      const swapped = record.role;
+      record.role = sibling.role;
+      sibling.role = swapped;
+    } else if (record.role !== "reviewer") {
+      // The brief is the parent's own declaration for this child, and this is the
+      // one chance it gets to settle: adopt it. A reviewer admission is the
+      // exception: its read-only consequence is never lifted by later text.
+      record.role = declaredRole;
+    }
+  }
+  // A reviewer admission is sticky: settlement never lifts its read-only
+  // consequence, whatever the brief or later text claims.
+  if (record.role === "reviewer") {
+    record.provisional = false;
+    record.role = "reviewer";
+    applyAssignedChildRole(agentState, record, "reviewer", true);
+    agentState.roleLatched = true;
+    agentState.readOnly = true;
+    agentState.readOnlyFromModeOnly = false;
+    appendSessionRecord(agentState.agent, "plugin:workflows/delegation-state", {
+      depth: agentState.depth,
+      mode: agentState.mode,
+      role: "reviewer",
+      provisional: false,
+      hasDivisibleScope: agentState.hasDivisibleScope,
+      parentId: agentState.parentId,
+      workflowTaskId: agentState.workflowTaskId,
+      workfrontPath: agentState.workfrontPath,
+    });
+    return true;
+  }
+  record.provisional = false;
+  const settledRole =
+    WORKFLOWS_AGENT_ROLES.includes(record.role) && record.role !== "principal"
+      ? record.role
+      : "executor";
+  record.role = settledRole;
+  applyAssignedChildRole(
+    agentState,
+    record,
+    settledRole,
+    settledRole === "reviewer" || explicitReadOnly
+  );
+  agentState.roleLatched = true;
+  if (settledRole === "reviewer") {
+    agentState.readOnly = true;
+    agentState.readOnlyFromModeOnly = false;
+  }
+  // Persist the settled role: a cold resume must not restore (and latch) the
+  // provisional role it was started with.
+  appendSessionRecord(agentState.agent, "plugin:workflows/delegation-state", {
+    depth: agentState.depth,
+    mode: agentState.mode,
+    role: settledRole,
+    provisional: false,
+    hasDivisibleScope: agentState.hasDivisibleScope,
+    parentId: agentState.parentId,
+    workflowTaskId: agentState.workflowTaskId,
+    workfrontPath: agentState.workfrontPath,
+  });
+  return true;
 }
 
 function reconcileChildWorkfrontAssignment(
@@ -1508,9 +2754,22 @@ function reconcileChildWorkfrontAssignment(
     !state ||
     agentState.depth <= 0 ||
     !agentState.parentId ||
-    !assignedBrief?.validRole
+    !assignedBrief?.validRole ||
+    // The admission role is authoritative. Once latched, session text may not
+    // rewrite role, read-only or the assigned front, so a later same-front brief
+    // cannot demote a reviewer (or promote an executor to coordinator). A
+    // provisional record is the one exception: its identity was unknown at start
+    // and the first real brief settles it.
+    agentState.roleLatched === true &&
+    state.delegations.findLast(
+      (entry) =>
+        entry.parentId === agentState.parentId &&
+        entry.childId === agentState.agentId &&
+        entry.admission === "workfront" &&
+        entry.status !== "aborted"
+    )?.provisional !== true
   ) {
-    return false;
+    return "none";
   }
   const current = state.delegations.findLast(
     (entry) =>
@@ -1519,52 +2778,95 @@ function reconcileChildWorkfrontAssignment(
       entry.admission === "workfront" &&
       entry.status !== "aborted"
   );
-  if (!current) return false;
+  if (!current) return "none";
 
   const parentState = state.agents.get(agentState.parentId);
   const requestedFrontId = assignedBrief.frontId;
   const oldFrontId = current.frontId;
+  // Only a still-provisional sibling may exchange places, and only while its own
+  // child has not latched a role yet. A settled record belongs to its child: no
+  // other child may take its front, its role or its read-only consequence.
   const sibling =
-    oldFrontId !== requestedFrontId
+    requestedFrontId && oldFrontId !== requestedFrontId
       ? state.delegations.findLast(
-          (entry) =>
-            entry !== current &&
-            entry.parentId === current.parentId &&
-            entry.taskId === current.taskId &&
-            entry.planStage === current.planStage &&
-            entry.frontId === requestedFrontId &&
-            entry.admission === "workfront" &&
-            entry.status !== "aborted"
+          (entry) => {
+            if (
+              entry === current ||
+              entry.parentId !== current.parentId ||
+              entry.taskId !== current.taskId ||
+              entry.planStage !== current.planStage ||
+              entry.frontId !== requestedFrontId ||
+              entry.admission !== "workfront" ||
+              entry.status === "aborted" ||
+              entry.provisional !== true
+            ) {
+              return false;
+            }
+            const siblingState = entry.childId
+              ? state.agents.get(String(entry.childId))
+              : null;
+            return siblingState?.roleLatched !== true;
+          }
         ) ?? null
       : null;
-  if (oldFrontId !== requestedFrontId && !sibling) return false;
+  if (requestedFrontId && oldFrontId !== requestedFrontId && !sibling) {
+    // The front is already owned by another child. Record it; never steal it and
+    // never blank this child's own assignment.
+    recordAdvisory(state, agentState, {
+      agentId: agentState.agentId,
+      toolName: "agent/pre-step",
+      code: "DUPLICATE_WORKFRONT_ASSIGNMENT",
+      reason: `Front=${requestedFrontId} is already owned by another child's settled assignment; this child keeps its own front and role.`,
+      stage: current.planStage,
+      depth: agentState.depth,
+    });
+    return "duplicate";
+  }
+  if (!sibling) return "none";
 
   const oldFrontPath = current.frontPath;
+  // The role always comes from the parent's admission records, never from the
+  // child's own brief text: swapping two provisional assignments adopts each
+  // front's admitted role.
+  const targetRole = sibling.role;
   const oldRole = current.role;
-  const oldSiblingPath = sibling?.frontPath ?? null;
-  const oldSiblingRole = sibling?.role ?? null;
+  const oldSiblingPath = sibling.frontPath;
   current.frontId = requestedFrontId;
   current.frontPath = workfrontPathFor(
     parentState,
     requestedFrontId,
     current.rootId
   );
-  current.role = assignedBrief.role;
+  current.role = targetRole;
+  current.provisional = false;
   applyAssignedChildRole(
     agentState,
     current,
-    assignedBrief.role,
-    explicitReadOnly
+    targetRole,
+    targetRole === "reviewer" || explicitReadOnly
   );
 
-  if (sibling) {
-    sibling.frontId = oldFrontId;
-    sibling.frontPath = workfrontPathFor(parentState, oldFrontId, sibling.rootId);
-    sibling.role = oldRole;
-    const siblingState = sibling.childId
-      ? state.agents.get(String(sibling.childId))
-      : null;
-    applyAssignedChildRole(siblingState, sibling, oldRole ?? "executor");
+  sibling.frontId = oldFrontId;
+  sibling.frontPath = workfrontPathFor(parentState, oldFrontId, sibling.rootId);
+  sibling.role = oldRole;
+  const siblingState = sibling.childId
+    ? state.agents.get(String(sibling.childId))
+    : null;
+  if (siblingState) {
+    // The sibling is still provisional and unlatched; give it the exchanged role
+    // but leave it provisional so its own brief can settle it.
+    applyAssignedChildRole(
+      siblingState,
+      sibling,
+      oldRole ?? "executor",
+      oldRole === "reviewer"
+    );
+    siblingState.roleLatched = false;
+  }
+  agentState.roleLatched = true;
+  if (agentState.role === "reviewer") {
+    agentState.readOnly = true;
+    agentState.readOnlyFromModeOnly = false;
   }
 
   if (parentState?.workfrontAssignments instanceof Set) {
@@ -1573,7 +2875,7 @@ function reconcileChildWorkfrontAssignment(
     if (current.frontPath) parentState.workfrontAssignments.add(current.frontPath);
     if (sibling?.frontPath) parentState.workfrontAssignments.add(sibling.frontPath);
   }
-  return true;
+  return "swapped";
 }
 
 function hasAssignedWorkfront(state, rootId, frontPath) {
@@ -1590,11 +2892,13 @@ function hasAssignedWorkfront(state, rootId, frontPath) {
   );
 }
 
-function activeMissionAgentCount(state, rootId, taskId = null) {
+function activeMissionAgentCount(state, rootId) {
+  // Capacity is a property of the chat tree, not of one task inside it: a new
+  // user turn changes workflowTaskId while the previous children are still
+  // running, and filtering by taskId would hand the same tree a fresh budget.
   return state.delegations.filter(
     (entry) =>
       entry.rootId === rootId &&
-      (!taskId || !entry.taskId || entry.taskId === taskId) &&
       (entry.status === "reserved" || entry.status === "running")
   ).length;
 }
@@ -1607,6 +2911,99 @@ function releaseUnstartedReservations(state, reservations) {
       reservation.stopReason = "tool call completed without subagent/start";
     }
   }
+}
+
+const STOPPED_AGENT_STATES = new Set([
+  "inactive",
+  "completed",
+  "cancelled",
+  "canceled",
+  "failed",
+  "stopped",
+  "aborted",
+  "ended",
+]);
+
+/**
+ * Returns true only when a started child is provably no longer running. A cancel
+ * request is not proof: the child may still be tearing down. Settlement therefore
+ * happens on observation (the tracked agent reports a stopped state, or the live
+ * registry no longer lists it), and stays idempotent so a late subagent/end never
+ * double-counts the slot.
+ */
+function isChildProvablyStopped(ctx, state, record) {
+  if (!record?.childId) return false;
+  const childState = state.agents.get(String(record.childId)) ?? null;
+  const childAgent = childState?.agent ?? null;
+  const reported = String(
+    childAgent?.status ?? childAgent?.state ?? childState?.status ?? ""
+  ).toLowerCase();
+  if (STOPPED_AGENT_STATES.has(reported)) return true;
+  // A live registry that does not list the child is evidence it has gone. When no
+  // registry is available, absence proves nothing, so the record stays running.
+  let registry = null;
+  try {
+    const agentsSvc = ctx?.get?.("agents") ?? ctx?.agents ?? null;
+    registry = typeof agentsSvc?.list === "function" ? agentsSvc : null;
+  } catch {
+    registry = null;
+  }
+  if (!registry) return false;
+  return !listLiveAgents(ctx, state).some(
+    (agent) => String(agent?.id ?? "") === String(record.childId)
+  );
+}
+
+/**
+ * Cold-resume liveness reconciliation. Restored records claim slots from a
+ * previous process; if the host never delivered their subagent/end, those slots
+ * would stay reserved forever and repeated restarts could fill the tree. When a
+ * restored child is provably gone it is settled here; when liveness cannot be
+ * proven the record is kept (conservative), and the counters are not touched
+ * because this process never incremented them.
+ */
+function reconcileRestoredLiveness(ctx, state, rootId) {
+  let settled = 0;
+  for (const record of state.delegations) {
+    if (record.rootId !== rootId) continue;
+    if (record.status !== "running" && record.status !== "reserved") continue;
+    if (!isChildProvablyStopped(ctx, state, record)) continue;
+    record.status = record.status === "reserved" ? "aborted" : "completed";
+    record.endedAt = Date.now();
+    record.stopReason =
+      record.stopReason ?? "no-longer-live-after-resume";
+    const activeChildren = state.activeChildIdsByParent.get(record.parentId);
+    if (activeChildren && record.childId) activeChildren.delete(record.childId);
+    settled += 1;
+  }
+  return settled;
+}
+
+/**
+ * Settles records whose start was cancelled as a capacity/depth backstop but
+ * whose subagent/end may never arrive. Runs only on positive evidence that the
+ * child stopped, so a still-running child keeps its slot.
+ */
+function settleStoppedCancelledRecords(ctx, state, parentId) {
+  let settled = 0;
+  for (const record of state.delegations) {
+    if (
+      record.parentId !== parentId ||
+      record.status !== "running" ||
+      !record.cancelRequestedAt ||
+      !isChildProvablyStopped(ctx, state, record)
+    ) {
+      continue;
+    }
+    record.status = "cancelled";
+    record.endedAt = Date.now();
+    record.stopReason = record.stopReason ?? "cancelled-before-end";
+    state.activeSubagentCount = Math.max(0, state.activeSubagentCount - 1);
+    const activeChildren = state.activeChildIdsByParent.get(parentId);
+    if (activeChildren && record.childId) activeChildren.delete(record.childId);
+    settled += 1;
+  }
+  return settled;
 }
 
 const NON_USER_MESSAGE_SOURCE_KINDS = new Set([
@@ -1690,6 +3087,52 @@ function authoritativeHeaderDepth(agentObj) {
     return 0;
   }
   return null;
+}
+
+const READ_ONLY_DIRECTIVE_RE =
+  /\byou(?:\s+must)?\s+(?:are|'re|stay|remain)\s+(?:a\s+|an\s+|strictly\s+|fully\s+)?read-?only\b|\b(?:do\s+not|don't|never)\s+(?:modify|change|edit|write|touch)\s+(?:any\s+)?files?\b|\bread-?only\s+(?:task|work|mode|assignment|brief|mission)\b|\bthis\s+(?:task|brief|mission|assignment|front)\s+is\s+read-?only\b|\bn[aã]o\s+(?:modifique|altere|edite|escreva)\b|\bsomente\s+leitura\b|\bapenas\s+leitura\b/i;
+
+// A bare imperative on its own line ("Stay read-only.", "Remain strictly
+// read-only") addresses the reader without needing a pronoun.
+const READ_ONLY_IMPERATIVE_LINE_RE =
+  /^[\s>*\-]*(?:stay|remain)\s+(?:strictly\s+|fully\s+)?read-?only\b/im;
+
+const READ_ONLY_ROLE_LINE_RE =
+  /\bRole:\s*(?:Independent\s+)?(?:Read-?only\s+)?(?:Reviewer|Inspector|Researcher)\b|\bRole:\s*Read-?only\s+\w+/i;
+
+// A `Role: Reviewer` mention that describes somebody else ("the child agent has
+// Role: Reviewer") is prose, not an assignment to the addressee.
+const THIRD_PERSON_ROLE_DESCRIPTION_RE =
+  /\b(?:the|a|an|each|every|other|another|its|their|his|her|child|children|agent|agents|subagent|subagents|reviewer|reviewers|auditor|auditors)\b[^.\n]{0,48}\bRole:\s*(?:Independent\s+)?(?:Read-?only\s+)?(?:Reviewer|Inspector|Researcher)\b/i;
+
+/**
+ * Whether a brief explicitly assigns THIS agent a read-only role, rather than
+ * merely mentioning a read-only reviewer in passing. Prose like "the reviewer
+ * must stay read-only", "reviewer-isolation", "a read-only reviewer reviews your
+ * work", or "the child agent has Role: Reviewer" describes someone else, so it
+ * must not lock the addressee out of writes.
+ */
+function isExplicitReadOnlyAssignment(text, assignedBrief = null) {
+  if (assignedBrief?.role === "reviewer") return true;
+  const source = String(text ?? "");
+  if (!source.trim()) return false;
+
+  // A whole-line role declaration naming a read-only role is the strongest
+  // signal, but only when it is not describing another agent.
+  const declaredRole = findDeclaredRole(source);
+  const describesAnotherAgent =
+    THIRD_PERSON_ROLE_DESCRIPTION_RE.test(source) ||
+    /\b(?:the|a|an|each|every|other|another|its|their|his|her|child|children|agent|agents|subagent|subagents)\b[^.\n]{0,40}\bread-?only\b|\bread-?only\b[^.\n]{0,40}\b(?:reviewer|reviewers|auditor|auditors|child|children|agent|agents|subagent|subagents)\b/i.test(
+      source
+    );
+  if (declaredRole === "reviewer" && !describesAnotherAgent) return true;
+  if (!describesAnotherAgent && READ_ONLY_ROLE_LINE_RE.test(source)) return true;
+
+  // Explicit imperative/directive addressed at this brief's reader.
+  return (
+    READ_ONLY_DIRECTIVE_RE.test(source) ||
+    READ_ONLY_IMPERATIVE_LINE_RE.test(source)
+  );
 }
 
 /**
@@ -1886,12 +3329,10 @@ export function detectWorkflowsContext(messagesOrText) {
       }
     }
 
-    if (
-      /\bread-only\s+(?:inspector|reviewer|agent|subagent|mode|exploration)\b/i.test(
-        chunkForRoleCues
-      ) ||
-      /\bRole:\s*(?:Independent\s+)?Reviewer\b/i.test(chunkForRoleCues)
-    ) {
+    // Only an explicit assignment to this addressee locks read-only. A bare
+    // `Role: Reviewer` mention is handled inside the helper, which filters
+    // third-person descriptions of another agent.
+    if (isExplicitReadOnlyAssignment(chunkForRoleCues, assignedBrief)) {
       readOnly = true;
     }
   }
@@ -1950,15 +3391,93 @@ function createFreshState() {
     steers: [],
     violations: [],
     toolBlocks: [],
+    advisories: [],
     handlers: {},
+    httpHandlers: {},
     providerHealth: new Map(),
     rotations: [],
+    // Derived mirrors kept for the client and the existing state contract: the
+    // source of truth is `conversationExhaustion`, keyed by depth=0 root session.
     allWorkersExhausted: false,
     exhaustedReason: null,
+    conversationExhaustion: new Map(),
+    providerFailureStreaks: new Map(),
+    providerFailures: [],
+    providerNotices: [],
+    providerWaits: [],
+    exhaustionEvents: [],
     rootBrainRoute: null,
+    selectedWorkerRoute: null,
+    selectedWorkerRouteBySession: new Map(),
+    workerRouteStatePath: null,
   };
   initProviderHealth(state, DEFAULT_WORKER_PROVIDERS);
   return state;
+}
+
+/**
+ * Codes that are diagnostic only. They never deny a tool call, never steer the
+ * agent and never cancel a child; each downgraded path appends one advisory to
+ * `state.advisories` and continues. `state.violations` and `state.toolBlocks`
+ * stay hard-deny-only.
+ */
+const ADVISORY_CODES = new Set([
+  "WORKFRONT_PLAN_REQUIRED",
+  "WORKFRONT_PLAN_AND_CREATION_SAME_RESPONSE",
+  "WORKFRONT_PLAN_SHRANK",
+  "INVALID_WORKFRONT_PLAN",
+  "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED",
+  "UNPLANNED_WORKFRONT",
+  "DUPLICATE_WORKFRONT_ASSIGNMENT",
+  "WORKFRONT_ASSIGNMENT_REQUIRED",
+  "WORKFRONT_STAGE_ORDER_REQUIRED",
+  "WORKFRONT_RECEIPT_REQUIRED",
+  "WORKFRONT_RECEIPT_MISMATCH",
+  "WORKFRONT_START_COUNT_MISMATCH",
+  "WORKFRONT_ASSIGNMENT_INCOMPLETE",
+  "FABRICATED_RECEIPT_DESPACHADOS",
+  "FABRICATED_RECEIPT_PROFUNDIDADE",
+  "INVALID_NAO_DIVIDIDAS_REASON",
+  "INVALID_TOPOLOGY_RECEIPT",
+  "MULTI_FRONT_DELEGATION_REQUIRED",
+  "BRIEF_FORBIDS_DELEGATION",
+  "COORDINATOR_ROLE_REQUIRED",
+  "WORKFRONT_DISPATCH_REQUIRED",
+  "WORKFRONT_ADMISSION_REQUIRED",
+  "SEQUENTIAL_IN_PARALLEL_PLAN",
+]);
+
+/**
+ * Advisories are diagnostics, not an audit log: a long session must not grow
+ * one array without bound. The newest entries win; older ones are dropped.
+ */
+const MAX_ADVISORIES = 200;
+
+function recordAdvisory(state, agentState, entry = {}) {
+  if (!state || typeof state !== "object") return null;
+  if (!Array.isArray(state.advisories)) state.advisories = [];
+  const advisory = {
+    agentId: entry.agentId ?? agentState?.agentId ?? "default",
+    toolName: entry.toolName ?? null,
+    code: String(entry.code ?? "UNKNOWN"),
+    reason: String(entry.reason ?? ""),
+    stage: Number.isFinite(Number(entry.stage))
+      ? Number(entry.stage)
+      : agentState?.latestWorkfrontPlan?.stage ?? null,
+    depth: Number.isFinite(Number(entry.depth))
+      ? Number(entry.depth)
+      : Number(agentState?.depth ?? 0),
+    timestamp: Date.now(),
+  };
+  state.advisories.push(advisory);
+  if (state.advisories.length > MAX_ADVISORIES) {
+    state.advisories.splice(0, state.advisories.length - MAX_ADVISORIES);
+  }
+  return advisory;
+}
+
+function isAdvisoryCode(code) {
+  return ADVISORY_CODES.has(String(code ?? ""));
 }
 
 /**
@@ -2048,6 +3567,9 @@ function createAgentState(agentId, initial = {}) {
     workfrontPath: initial.workfrontPath ?? "",
     mode: initial.mode ?? null,
     role: initial.role ?? (Number(initial.depth ?? 0) === 0 ? "principal" : "executor"),
+    // Set once the role comes from the parent's admission (or a persisted
+    // admission record). After that, session text may not change it.
+    roleLatched: Boolean(initial.roleLatched),
     isWorkflows: Boolean(initial.isWorkflows),
     isMultiFront: Boolean(initial.isMultiFront),
     isCoordinator: Boolean(initial.isCoordinator),
@@ -2072,6 +3594,7 @@ function createAgentState(agentId, initial = {}) {
     latestWorkfrontPlan: null,
     workfrontPlans: new Map(),
     completedWorkfrontStages: new Set(),
+    sessionHighestCompletedStage: 0,
     validatedWorkfrontReceipts: new Map(),
     processedCompletedSteps: new Set(),
     workfrontAssignments: new Set(),
@@ -2081,7 +3604,6 @@ function createAgentState(agentId, initial = {}) {
     receipts: [],
     runtimeGuidance: "",
     failedProvidersInStep: new Set(),
-    transientRetriedProvidersInStep: new Set(),
     currentProvider: null,
     currentModel: null,
     currentReasoningEffort: null,
@@ -2141,6 +3663,12 @@ function stripEmbeddedWorkflowRules(value) {
   );
 }
 
+function normalizeTaskUserText(value) {
+  return stripChildRelayAndSystemSegments(
+    stripEmbeddedWorkflowRules(String(value ?? ""))
+  ).trim();
+}
+
 function currentUserTaskMarker(agentObj, extraMessagesOrPrompt = null) {
   const sessionMessages = getSessionMessages(agentObj);
   const extraMessages = Array.isArray(extraMessagesOrPrompt)
@@ -2153,9 +3681,9 @@ function currentUserTaskMarker(agentObj, extraMessagesOrPrompt = null) {
       const message = messages[index];
       if ((message?.role ?? message?.author) !== "user") continue;
       if (isChildRelayOrSystemMessage(message)) continue;
-      const content = stripEmbeddedWorkflowRules(
+      const content = normalizeTaskUserText(
         extractTextFromContent(message?.content ?? message?.text ?? message)
-      ).trim();
+      );
       if (!content) continue;
       ordinal += 1;
       latest = { index, ordinal, message, content };
@@ -2175,7 +3703,9 @@ function currentUserTaskMarker(agentObj, extraMessagesOrPrompt = null) {
     const sameTask =
       sessionId && extraId
         ? sessionId === extraId
-        : sessionTask.content === extraTask.content;
+        : sessionTask.content === extraTask.content ||
+          sessionTask.content.includes(extraTask.content) ||
+          extraTask.content.includes(sessionTask.content);
     if (!sameTask) {
       task = {
         ...extraTask,
@@ -2248,18 +3778,47 @@ function syncAgentMetadata(
     !isChildAgent(agentObj, agentState)
   ) {
     const taskMarker = currentUserTaskMarker(agentObj, extraMessagesOrPrompt);
-    if (taskMarker && taskMarker !== agentState.workflowTaskId) {
+    const baseWorkflowTaskId = typeof agentState.workflowTaskId === "string" ? agentState.workflowTaskId.replace(/(?:-r[a-z0-9]+)+$/i, "") : null;
+    if (taskMarker && taskMarker !== baseWorkflowTaskId) {
+      const previousTaskId = agentState.workflowTaskId;
+      const hasOpenWorkfrontPlan = Boolean(
+        agentState.latestWorkfrontPlan?.valid &&
+          !agentState.completedWorkfrontStages.has(
+            agentState.latestWorkfrontPlan.stage
+          )
+      );
+      if (agentState.completedWorkfrontStages.size > 0) {
+        agentState.sessionHighestCompletedStage = Math.max(
+          agentState.sessionHighestCompletedStage ?? 0,
+          ...agentState.completedWorkfrontStages
+        );
+      }
       agentState.workflowTaskId = taskMarker;
       agentState.workfrontPath = `${agentState.agentId}/${taskMarker}`;
       agentState.hasDivisibleScope = false;
       agentState.hasUserNoDelegateInstruction = false;
-      agentState.latestWorkfrontPlan = null;
-      agentState.workfrontPlans.clear();
-      agentState.completedWorkfrontStages.clear();
-      agentState.validatedWorkfrontReceipts.clear();
-      agentState.processedCompletedSteps.clear();
-      agentState.workfrontAssignments.clear();
-      agentState.unadmittedFrontStarts = 0;
+      if (hasOpenWorkfrontPlan) {
+        const openStage = agentState.latestWorkfrontPlan.stage;
+        if (previousTaskId && Array.isArray(enforcementState?.delegations)) {
+          for (const entry of enforcementState.delegations) {
+            if (
+              entry.parentId === agentState.agentId &&
+              entry.taskId === previousTaskId &&
+              entry.planStage === openStage
+            ) {
+              entry.taskId = taskMarker;
+            }
+          }
+        }
+      } else {
+        agentState.latestWorkfrontPlan = null;
+        agentState.workfrontPlans.clear();
+        agentState.completedWorkfrontStages.clear();
+        agentState.validatedWorkfrontReceipts.clear();
+        agentState.processedCompletedSteps.clear();
+        agentState.workfrontAssignments.clear();
+        agentState.unadmittedFrontStarts = 0;
+      }
       const latestUserIndex = latestUserSessionMessageIndex(agentObj);
       if (latestUserIndex >= 0) {
         agentState.sessionMessageCursor = latestUserIndex + 1;
@@ -2325,6 +3884,16 @@ function syncAgentMetadata(
   let detected = null;
   let assignedBrief = null;
   for (const source of [...sources].reverse()) {
+    // Only the parent's own user content may declare the child's role; an
+    // assistant/tool message in the child transcript is self-authored text.
+    if (
+      source &&
+      typeof source === "object" &&
+      ((source.role ?? source.author) === "assistant" ||
+        (source.role ?? source.author) === "tool")
+    ) {
+      continue;
+    }
     const brief = parseAssignedBrief(
       extractTextFromContent(source),
       null,
@@ -2335,6 +3904,20 @@ function syncAgentMetadata(
       break;
     }
   }
+
+  // An admitted child's role comes from its delegation record (admission or
+  // settlement), never from brief text on the side: a brief that claims another
+  // front must not be able to rewrite the role either.
+  const admissionRecord =
+    agentState.depth > 0
+      ? enforcementState?.delegations?.findLast?.(
+          (entry) =>
+            entry.parentId === agentState.parentId &&
+            entry.childId === agentState.agentId &&
+            entry.admission === "workfront" &&
+            entry.status !== "aborted"
+        ) ?? null
+      : null;
 
   if (sources.length > 0) {
     detected = detectWorkflowsContext(sources);
@@ -2360,14 +3943,19 @@ function syncAgentMetadata(
     }
     if (detected.hasDelegationHeader) {
       // The agent's own brief decides its role; inherited history must not override it.
-      agentState.isMultiFront = Boolean(detected.isMultiFront);
-      agentState.isCoordinator = Boolean(detected.isCoordinator);
-      if (
-        agentState.depth > 0 &&
-        detected.role &&
-        detected.role !== "principal"
-      ) {
-        agentState.role = detected.role;
+      // A role already latched at admission is authoritative: later session text
+      // must not promote an executor or demote a reviewer.
+      if (agentState.roleLatched !== true) {
+        agentState.isMultiFront = Boolean(detected.isMultiFront);
+        agentState.isCoordinator = Boolean(detected.isCoordinator);
+        if (
+          agentState.depth > 0 &&
+          !admissionRecord &&
+          detected.role &&
+          detected.role !== "principal"
+        ) {
+          agentState.role = detected.role;
+        }
       }
       if (
         (agentState.role === "coordinator" || agentState.role === "reviewer") &&
@@ -2375,7 +3963,7 @@ function syncAgentMetadata(
       ) {
         agentState.hasDivisibleScope = true;
       }
-    } else {
+    } else if (agentState.roleLatched !== true) {
       if (detected.isMultiFront) {
         agentState.isMultiFront = true;
       }
@@ -2415,13 +4003,44 @@ function syncAgentMetadata(
     agentState.readOnly = false;
     agentState.readOnlyFromModeOnly = false;
   }
+  // A reviewer admitted by its parent stays read-only for its whole life: a later
+  // mode change or session text must never lift it.
+  if (agentState.roleLatched === true && agentState.role === "reviewer") {
+    agentState.readOnly = true;
+    agentState.readOnlyFromModeOnly = false;
+  }
   if (assignedBrief?.validRole) {
-    reconcileChildWorkfrontAssignment(
+    const reconciled = reconcileChildWorkfrontAssignment(
       enforcementState,
       agentState,
       assignedBrief,
       Boolean(detected?.readOnly)
     );
+    // A brief that claims another child's front is recorded, and it must not
+    // settle this child's identity either: it waits for its own front.
+    if (reconciled === "none") {
+      settleProvisionalAssignment(
+        enforcementState,
+        agentState,
+        firstParentUserBrief(agentObj, extraMessagesOrPrompt) ?? "",
+        Boolean(detected?.readOnly)
+      );
+    }
+  } else if (agentState.depth > 0) {
+    // A legal brief does not have to carry the canonical three-line header: a
+    // provisional admission still has to settle on its first real brief, or it
+    // would keep borrowing another role (and a reviewer's slot would stay
+    // read-only forever). Only the parent's first user brief counts: the child's
+    // own transcript must never feed its own admission role.
+    const parentBriefText = firstParentUserBrief(agentObj, extraMessagesOrPrompt);
+    if (parentBriefText) {
+      settleProvisionalAssignment(
+        enforcementState,
+        agentState,
+        parentBriefText,
+        Boolean(detected?.readOnly)
+      );
+    }
   }
   if (agentState.depth >= ABSOLUTE_MAX_DEPTH) {
     agentState.isCoordinator = false;
@@ -2631,12 +4250,37 @@ function resolveRootAgentIdForLineage(
       return idStr;
     }
 
+    const delegationEntry = Array.isArray(state?.delegations)
+      ? state.delegations.findLast(
+          (entry) =>
+            entry?.childId === idStr &&
+            entry?.status !== "aborted" &&
+            (entry?.rootId || entry?.parentId)
+        )
+      : null;
+    if (delegationEntry?.rootId && !visited.has(String(delegationEntry.rootId))) {
+      return String(delegationEntry.rootId);
+    }
+    let sessionObj = null;
+    if (!parentObj) {
+      try {
+        const sessionsSvc = safeGetService(ctx, "sessions");
+        if (typeof sessionsSvc?.get === "function") {
+          sessionObj = sessionsSvc.get(idStr);
+        }
+      } catch {
+        sessionObj = null;
+      }
+    }
+
     const nextParentId =
       parentState?.parentId ??
       parentObj?.parentId ??
       parentObj?.parentSessionId ??
       parentObj?.session?.header?.parentSession ??
       parentObj?.options?.parentSessionId ??
+      sessionObj?.header?.parentSession ??
+      delegationEntry?.parentId ??
       null;
     if (!nextParentId) {
       return idStr;
@@ -2648,9 +4292,11 @@ function resolveRootAgentIdForLineage(
 }
 
 /**
- * Stops every live worker under depth 0 (scoped to the origin chat tree when
- * lineage is known). Best effort only: it can never throw into
- * `agent/request-error` or `tools/pre-execute`.
+ * Stops every live worker under depth 0 of the ORIGIN chat tree. Without an
+ * identifiable origin root there is no tree to stop, and stopping every worker
+ * of the process would let one chat kill the others; in that case nothing is
+ * interrupted. Best effort only: it can never throw into `agent/request-error`
+ * or `tools/pre-execute`.
  */
 async function interruptActiveSubagents(ctx, state, originAgent = null) {
   const interrupted = [];
@@ -2663,6 +4309,7 @@ async function interruptActiveSubagents(ctx, state, originAgent = null) {
     }
 
     const originRootId = resolveRootAgentIdForLineage(ctx, state, originAgent);
+    if (!originRootId) return interrupted;
 
     for (const candidate of listLiveAgents(ctx, state)) {
       try {
@@ -2670,14 +4317,16 @@ async function interruptActiveSubagents(ctx, state, originAgent = null) {
           state.agents.get(String(candidate?.id ?? "")) ?? null;
         if (!(resolveAgentDepth(candidate, candidateState) > 0)) continue;
 
-        if (originRootId) {
+        {
           const candidateRootId = resolveRootAgentIdForLineage(
             ctx,
             state,
             candidate,
             candidateState
           );
-          if (candidateRootId && candidateRootId !== originRootId) {
+          // Only this tree. A candidate whose lineage cannot be tied to the
+          // origin root might belong to another chat, so it is left alone.
+          if (candidateRootId !== originRootId) {
             continue;
           }
         }
@@ -2749,25 +4398,20 @@ async function interruptActiveSubagents(ctx, state, originAgent = null) {
 }
 
 /**
- * A recovered pool starts a new exhaustion episode, so the root can be steered
- * again if every provider goes down later in the same session.
- */
-function clearExhaustionSteerFlags(state) {
-  for (const agentState of state.agents.values()) {
-    agentState._exhaustionSteered = false;
-  }
-}
-
-/**
- * Steers the depth=0 agent of the affected chat tree (or the first available
- * depth=0 candidate when lineage is unlinked) at most once per exhaustion episode.
+ * Steers the depth=0 root of the affected chat tree at most once per exhaustion
+ * episode. The reason is always the caller's: it must describe THIS conversation,
+ * never another chat's newest record. When the origin root is not identifiable
+ * (or has no steer surface) the correction is skipped and recorded, so no other
+ * chat is ever steered.
  */
 async function steerRootOnExhaustion(
   ctx,
   state,
-  reason = state.exhaustedReason ?? WORKER_EXHAUSTED_MESSAGE,
-  originAgent = null
+  reason = WORKER_EXHAUSTED_MESSAGE,
+  originAgent = null,
+  { cause = null } = {}
 ) {
+  const steerText = buildExhaustionSteerText(reason);
   const candidates = [];
   const seen = new Set();
   const consider = (agent) => {
@@ -2788,14 +4432,40 @@ async function steerRootOnExhaustion(
   for (const entry of state.agents.values()) consider(entry?.agent ?? null);
 
   const originRootId = resolveRootAgentIdForLineage(ctx, state, originAgent);
-  const matchingCandidates = originRootId
-    ? candidates.filter(
-        ({ agent: c, agentState: cs }) =>
-          String(c?.id ?? cs?.agentId ?? "") === originRootId
-      )
-    : [];
-  const targetCandidates =
-    matchingCandidates.length > 0 ? matchingCandidates : candidates;
+  if (!originRootId) {
+    // Without a resolvable origin root, steering ANY root would inject the stop
+    // into an unrelated chat. Record the skipped correction and stop there.
+    recordExhaustionEvent(state, {
+      conversationId: null,
+      agentId: String(originAgent?.id ?? "default"),
+      provider: null,
+      cause: cause ?? "unknown",
+      attempts: 1,
+      resetAt: null,
+      reason,
+      skipped: "lineage_unresolved",
+    });
+    return false;
+  }
+  const targetCandidates = candidates.filter(
+    ({ agent: c, agentState: cs }) =>
+      String(c?.id ?? cs?.agentId ?? "") === originRootId
+  );
+  if (targetCandidates.length === 0) {
+    // The root exists but exposes no steer surface (or is not a candidate), so
+    // the interrupt ran and the correction could not be delivered. Record it.
+    recordExhaustionEvent(state, {
+      conversationId: originRootId,
+      agentId: originRootId,
+      provider: null,
+      cause: cause ?? "unknown",
+      attempts: 1,
+      resetAt: null,
+      reason,
+      skipped: "root_not_steerable",
+    });
+    return false;
+  }
 
   for (const { agent: rootAgent, agentState } of targetCandidates) {
     const rootState =
@@ -2814,11 +4484,12 @@ async function steerRootOnExhaustion(
       await rootAgent.steer({
         id: newInjectedMessageId(),
         role: "user",
-        content: [{ type: "text", text: WORKER_EXHAUSTED_STEER_MESSAGE }],
+        content: [{ type: "text", text: steerText }],
         source: {
           kind: "delegation-enforcement",
           form: "correction",
           code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+          ...(cause ? { cause } : {}),
         },
       });
     } catch {
@@ -2832,8 +4503,9 @@ async function steerRootOnExhaustion(
       correctionCount: rootState.correctionCount,
       reason,
       code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+      cause: cause ?? "unknown",
       timestamp: Date.now(),
-      message: WORKER_EXHAUSTED_STEER_MESSAGE,
+      message: steerText,
     });
     return true;
   }
@@ -2851,8 +4523,9 @@ function resolveWorkerRouteForChild(
   state,
   agentState,
   toolName,
-  { excludeProviders = null } = {}
+  { excludeProviders = null, sessionId = null } = {}
 ) {
+  syncPersistedWorkerRouteFromDisk(state);
   const excluded = excludeProviders instanceof Set ? excludeProviders : null;
 
   if (toolName === "subagent_fork" && agentState?.depth >= 1) {
@@ -2877,7 +4550,7 @@ function resolveWorkerRouteForChild(
     // Prefix-cache affinity only applies while the preferred provider is still
     // in the configured roster: after a later apply() drops a provider, its
     // stale health entry must not keep routing forked children to it.
-    const roster = state.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
+    const roster = getActiveWorkerRoster(state, sessionId);
     const preferredRoute =
       preferredProvider && Array.isArray(roster)
         ? roster.find((route) => route?.provider === preferredProvider) ?? null
@@ -2896,7 +4569,7 @@ function resolveWorkerRouteForChild(
       }
     }
   }
-  return selectWorkerRoute(state, { excludeProviders });
+  return selectWorkerRoute(state, { excludeProviders, sessionId });
 }
 
 /**
@@ -3307,9 +4980,9 @@ function findLatestTaskUserEventIndex(events, agentState = null) {
     if (ev?.type !== "user/message") continue;
     const msg = ev.data?.message ?? ev.data;
     if (isChildRelayOrSystemMessage(msg)) continue;
-    const content = stripEmbeddedWorkflowRules(
+    const content = normalizeTaskUserText(
       extractTextFromContent(msg?.content ?? msg?.text ?? msg)
-    ).trim();
+    );
     if (!content) continue;
     ordinal += 1;
     latestUserIndex = index;
@@ -3330,7 +5003,8 @@ function findLatestTaskUserEventIndex(events, agentState = null) {
       }
     } else {
       const committedMarker = `u${ordinal - 1}-${hashTaskUserContent(latestContent)}`;
-      if (committedMarker !== expectedTaskId) {
+      const baseExpectedTaskId = expectedTaskId.replace(/(?:-r[a-z0-9]+)+$/i, "");
+      if (committedMarker !== baseExpectedTaskId) {
         return events.length;
       }
     }
@@ -3423,6 +5097,10 @@ function syncCompletedSessionSteps(
       if (agentState.completedWorkfrontStages.has(receipt.etapa)) continue;
       if (!isReceiptValidForStage(state, agentState, receipt)) continue;
       agentState.completedWorkfrontStages.add(receipt.etapa);
+      agentState.sessionHighestCompletedStage = Math.max(
+        agentState.sessionHighestCompletedStage ?? 0,
+        receipt.etapa
+      );
       agentState.validatedWorkfrontReceipts.set(receipt.etapa, receipt.raw);
       if (agentState.latestWorkfrontPlan?.stage === receipt.etapa) {
         agentState.latestWorkfrontPlan = null;
@@ -3498,6 +5176,26 @@ function syncCompletedSessionSteps(
     ) {
       for (const plan of stepPlans) {
         if (!plan.valid) break;
+        if (!isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)) {
+          continue;
+        }
+        if (
+          plan.stage === 1 &&
+          (agentState.completedWorkfrontStages.size > 0 ||
+            (agentState.sessionHighestCompletedStage ?? 0) >= 1) &&
+          [...agentState.workfrontPlans.keys()].every((stage) =>
+            agentState.completedWorkfrontStages.has(stage)
+          )
+        ) {
+          agentState.workfrontPlans.clear();
+          agentState.completedWorkfrontStages.clear();
+          agentState.validatedWorkfrontReceipts.clear();
+          agentState.workfrontAssignments.clear();
+          agentState.latestWorkfrontPlan = null;
+          agentState.sessionHighestCompletedStage = 0;
+          agentState.workflowTaskId = `${agentState.workflowTaskId ?? "task"}-r${Date.now().toString(36)}`;
+          agentState.workfrontPath = `${agentState.agentId}/${agentState.workflowTaskId}`;
+        }
         const previousPlan = agentState.workfrontPlans.get(plan.stage);
         const knownStages = [...agentState.workfrontPlans.keys()];
         const canCloseEarlierStageInThisResponse = (stage) => {
@@ -3525,7 +5223,11 @@ function syncCompletedSessionSteps(
               !canCloseEarlierStageInThisResponse(stage)
           )
           .sort((left, right) => left - right)[0];
-        const highestKnownStage = Math.max(0, ...knownStages);
+        const highestKnownStage = Math.max(
+          0,
+          agentState.sessionHighestCompletedStage ?? 0,
+          ...knownStages
+        );
         const missingNextStage =
           agentState.depth === 0 &&
           !previousPlan &&
@@ -3547,6 +5249,9 @@ function syncCompletedSessionSteps(
         const nextPlan = { ...plan, ids: mergedIds };
         if (!isWorkfrontPlanWithinRecursiveLimit(agentState, nextPlan, state.config)) {
           continue;
+        }
+        if (nextPlan.stage === 1 && knownStages.length === 0) {
+          agentState.sessionHighestCompletedStage = 0;
         }
         const planChanged =
           !previousPlan ||
@@ -3619,15 +5324,250 @@ function extractTurnAssistantText(turn) {
   return chunks.join("\n");
 }
 
+async function readHttpJsonBody(req) {
+  if (!req || typeof req !== "object") return {};
+  if (req.body !== undefined) {
+    if (typeof req.body === "string") {
+      return req.body.trim() ? JSON.parse(req.body) : {};
+    }
+    if (req.body && typeof req.body === "object") {
+      return req.body;
+    }
+  }
+  if (typeof req.on === "function") {
+    const chunks = [];
+    for await (const chunk of req) {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    }
+    const raw = Buffer.concat(chunks).toString("utf8").trim();
+    return raw ? JSON.parse(raw) : {};
+  }
+  return {};
+}
+
+function sendHttpJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  if (typeof res?.writeHead === "function") {
+    res.writeHead(statusCode, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end(body);
+    return payload;
+  }
+  if (typeof res?.status === "function" && typeof res?.json === "function") {
+    res.status(statusCode).json(payload);
+    return payload;
+  }
+  if (res && typeof res === "object") {
+    res.statusCode = statusCode;
+    if (typeof res.setHeader === "function") {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+    }
+    if (typeof res.end === "function") {
+      res.end(body);
+    } else {
+      res.body = payload;
+    }
+  }
+  return payload;
+}
+
+function safeGetService(ctx, serviceName) {
+  if (!ctx || (typeof ctx !== "object" && typeof ctx !== "function")) {
+    return null;
+  }
+  if (typeof ctx.get === "function") {
+    try {
+      const active = ctx.get(serviceName);
+      if (active !== undefined && active !== null) return active;
+    } catch {
+      // Ignore strict lookup errors
+    }
+    try {
+      const unstrict = ctx.get(serviceName, false);
+      if (unstrict !== undefined && unstrict !== null) return unstrict;
+    } catch {
+      // Ignore non-strict lookup errors
+    }
+    return null;
+  }
+  try {
+    return ctx[serviceName] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function extractRequestSessionId(req, body = null) {
+  if (typeof body?.sessionId === "string" && body.sessionId.trim()) {
+    return body.sessionId.trim();
+  }
+  if (typeof req?.query?.sessionId === "string" && req.query.sessionId.trim()) {
+    return req.query.sessionId.trim();
+  }
+  if (typeof req?.url === "string" && req.url.includes("?")) {
+    try {
+      const parsedUrl = new URL(req.url, "http://localhost");
+      const param = parsedUrl.searchParams.get("sessionId");
+      if (typeof param === "string" && param.trim()) {
+        return param.trim();
+      }
+    } catch {
+      // Ignore malformed request URL
+    }
+  }
+  return null;
+}
+
+async function buildWorkerModelCatalog(ctx, state, sessionId = null) {
+  const defaultRoute = DEFAULT_WORKER_PROVIDERS[0];
+  const llm = safeGetService(ctx, "llm");
+  const groups = [];
+
+  if (llm && typeof llm.listProviders === "function") {
+    let rawProviders = [];
+    try {
+      rawProviders = (await Promise.resolve(llm.listProviders())) ?? [];
+    } catch {
+      rawProviders = [];
+    }
+    for (const providerEntry of Array.isArray(rawProviders)
+      ? rawProviders
+      : []) {
+      const providerId =
+        typeof providerEntry?.id === "string" ? providerEntry.id.trim() : "";
+      if (!providerId) continue;
+      const providerName =
+        typeof providerEntry?.name === "string" && providerEntry.name.trim()
+          ? providerEntry.name.trim()
+          : providerId;
+      let rawModels = [];
+      try {
+        if (typeof llm.listModels === "function") {
+          rawModels = (await Promise.resolve(llm.listModels(providerId))) ?? [];
+        }
+      } catch {
+        rawModels = [];
+      }
+      const models = [];
+      for (const modelEntry of Array.isArray(rawModels) ? rawModels : []) {
+        const modelId =
+          typeof modelEntry?.id === "string"
+            ? modelEntry.id.trim()
+            : typeof modelEntry === "string"
+            ? modelEntry.trim()
+            : "";
+        if (!modelId) continue;
+        const modelName =
+          typeof modelEntry?.name === "string" && modelEntry.name.trim()
+            ? modelEntry.name.trim()
+            : modelId;
+        let efforts = [];
+        let defaultEffort = null;
+        try {
+          const info =
+            typeof llm.resolveModelInfo === "function"
+              ? await Promise.resolve(llm.resolveModelInfo(providerId, modelId))
+              : modelEntry;
+          const reasoning = info?.reasoning ?? modelEntry?.reasoning ?? null;
+          if (Array.isArray(reasoning?.efforts)) {
+            efforts = reasoning.efforts
+              .map((entry) =>
+                typeof entry === "string"
+                  ? entry.trim()
+                  : typeof entry?.id === "string"
+                  ? entry.id.trim()
+                  : ""
+              )
+              .filter(Boolean);
+          }
+          const rawDefaultEffort =
+            reasoning?.defaultEffort ?? reasoning?.default ?? null;
+          if (
+            typeof rawDefaultEffort === "string" &&
+            rawDefaultEffort.trim()
+          ) {
+            defaultEffort = rawDefaultEffort.trim();
+          } else if (efforts.length > 0) {
+            defaultEffort = efforts.at(-1);
+          }
+        } catch {
+          efforts = [];
+          defaultEffort = null;
+        }
+        models.push({
+          id: modelId,
+          name: modelName,
+          efforts,
+          defaultEffort,
+        });
+      }
+      if (models.length > 0) {
+        groups.push({
+          id: providerId,
+          name: providerName,
+          models,
+        });
+      }
+    }
+  }
+
+  let defaultGroup = groups.find((group) => group.id === defaultRoute.provider);
+  if (!defaultGroup) {
+    defaultGroup = {
+      id: defaultRoute.provider,
+      name: "OpenAI Codex",
+      models: [],
+    };
+    groups.unshift(defaultGroup);
+  }
+  if (!defaultGroup.models.some((model) => model.id === defaultRoute.model)) {
+    defaultGroup.models.unshift({
+      id: defaultRoute.model,
+      name: "GPT-6 Luna",
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      defaultEffort: defaultRoute.reasoningEffort,
+    });
+  }
+
+  const effective =
+    selectWorkerRoute(state, { sessionId }) ??
+    getSelectedWorkerRouteForSession(state, sessionId) ??
+    defaultRoute;
+  const current = getSelectedWorkerRouteForSession(state, sessionId);
+  return {
+    ok: true,
+    sessionId,
+    groups,
+    current,
+    effective,
+    defaultRoute,
+  };
+}
+
 /**
  * Cordis plugin entrypoint for DeepSeek Harness (`dsh-delegation-enforcement`).
  */
 export function apply(ctx, config = {}) {
   const state = getEnforcementState(ctx);
-  const workerProviders =
+  const explicitWorkerProviders =
     Array.isArray(config.workerProviders) && config.workerProviders.length > 0
       ? config.workerProviders
-      : DEFAULT_WORKER_PROVIDERS;
+      : null;
+  if (explicitWorkerProviders) {
+    // An explicitly configured roster must be honest: silently dropping an entry
+    // with a missing model would route that provider to the host default model.
+    explicitWorkerProviders.forEach((entry, index) => {
+      if (!normalizeWorkerRoute(entry)) {
+        throw new Error(
+          `dsh-delegation-enforcement: invalid workerProviders entry at index ${index}: both provider and model must be non-empty strings.`
+        );
+      }
+    });
+  }
+  const workerProviders = explicitWorkerProviders ?? DEFAULT_WORKER_PROVIDERS;
   state.config = {
     maxDepth: config.maxDepth ?? ABSOLUTE_MAX_DEPTH,
     maxActiveSubagents: config.maxActiveSubagents ?? ABSOLUTE_MAX_ACTIVE_SUBAGENTS,
@@ -3642,8 +5582,65 @@ export function apply(ctx, config = {}) {
     hasExplicitProviderCooldownMs: Number.isFinite(
       Number(config.providerCooldownMs)
     ),
+    // Safety net only: retryable failures belong to the native retry layer, so
+    // this limit is high enough not to compete with it.
+    maxConsecutiveProviderFailures: resolveMaxConsecutiveProviderFailures(config),
+    // 0 = off. It is only a switch that enables waiting out an UPSTREAM
+    // concurrency refusal; it is not a local counter and never gates routing by
+    // the number of active subagents this process happens to have.
+    maxConcurrentPerProvider: resolveMaxConcurrentPerProvider(config),
   };
-  initProviderHealth(state, workerProviders);
+  state.workerRouteStatePath = resolveWorkerRouteStatePath(config);
+  const recordCurrentDiskMtime = () => {
+    if (!state.workerRouteStatePath) return;
+    try {
+      if (existsSync(state.workerRouteStatePath)) {
+        const st = statSync(state.workerRouteStatePath);
+        if (st.isFile()) {
+          state._lastLoadedRouteMtimeMs = st.mtimeMs;
+        }
+      }
+    } catch {
+      // Ignore stat errors
+    }
+  };
+  if (!(state.selectedWorkerRouteBySession instanceof Map)) {
+    state.selectedWorkerRouteBySession = new Map();
+  }
+  if (config.selectedWorkerRoute !== undefined) {
+    // An explicit global route wins, but it must not discard per-chat choices
+    // already persisted on disk: those other chats keep their own model.
+    if (state.workerRouteStatePath) {
+      const parsed = readPersistedWorkerRouteResult(state.workerRouteStatePath);
+      if (parsed.ok) {
+        state.selectedWorkerRouteBySession = parsed.bySession;
+        state._lastLoadedRouteMtimeMs = parsed.mtimeMs;
+      }
+    }
+    state.selectedWorkerRoute = normalizeWorkerRoute(config.selectedWorkerRoute);
+    recordCurrentDiskMtime();
+  } else if (
+    Array.isArray(config.workerProviders) &&
+    config.workerProviders.length > 0
+  ) {
+    state.selectedWorkerRoute = null;
+    state.selectedWorkerRouteBySession.clear();
+    recordCurrentDiskMtime();
+  } else if (state.workerRouteStatePath) {
+    const parsed = readPersistedWorkerRouteResult(state.workerRouteStatePath);
+    if (parsed.ok) {
+      state.selectedWorkerRoute = parsed.route;
+      state.selectedWorkerRouteBySession = parsed.bySession;
+      state._lastLoadedRouteMtimeMs = parsed.mtimeMs;
+    } else {
+      state.selectedWorkerRoute = null;
+      state.selectedWorkerRouteBySession.clear();
+    }
+  } else if (config.resetSelectedWorkerRoute === true) {
+    state.selectedWorkerRoute = null;
+    state.selectedWorkerRouteBySession.clear();
+  }
+  initProviderHealth(state, getAllConfiguredAndSelectedWorkerRoutes(state));
 
   const onAgentCreated = (payload = {}) => {
     const agent = payload?.agent ?? payload;
@@ -3689,7 +5686,18 @@ export function apply(ctx, config = {}) {
                 data.role !== "principal"
           ) {
             agentState.role = data.role;
-            if (data.role === "reviewer") agentState.readOnly = true;
+            // A persisted admission record is authoritative on cold resume, but a
+            // provisional admission is not: it was only a capacity match and its
+            // real brief still has to settle the role.
+            if (agentState.depth > 0 && data?.provisional !== true) {
+              agentState.roleLatched = true;
+            }
+            if (data.role === "reviewer" && data?.provisional !== true) {
+              agentState.readOnly = true;
+            }
+          }
+          if (data?.isWorkflows === true) {
+            agentState.isWorkflows = true;
           }
           if (Number.isFinite(Number(data?.delegationsDispatched))) {
             agentState.actualDispatchedTotal = Math.max(
@@ -3855,6 +5863,14 @@ export function apply(ctx, config = {}) {
       }
       syncAgentMetadata(agentState, agent, null, state);
       syncCompletedSessionSteps(state, agent, agentState);
+      // Restored slots must match reality: a record whose child no longer exists
+      // (host never delivered its end, or the process restarted) is settled, so
+      // repeated restarts cannot accumulate phantom reservations up to the cap.
+      const restoredRootId =
+        resolveRootAgentIdForLineage(ctx, state, agent, agentState) ??
+        agentState.agentId ??
+        agentId;
+      reconcileRestoredLiveness(ctx, state, restoredRootId);
     }
 
     // Must return undefined so Cordis `ctx.serial("agent/created")` never bails
@@ -3909,7 +5925,6 @@ export function apply(ctx, config = {}) {
     agentState._lastTurn = turn;
     if (isFreshStep) {
       agentState.failedProvidersInStep = new Set();
-      agentState.transientRetriedProvidersInStep = new Set();
     }
 
     if (agentState._steeredPending) {
@@ -3917,6 +5932,12 @@ export function apply(ctx, config = {}) {
     } else if (isTurnStartStep) {
       agentState.turnIndex += 1;
       agentState.correctionCount = 0;
+    }
+
+    // Reclaim a slot from a cancelled start whose end never arrived, but only
+    // once the child is provably stopped.
+    if (isTurnStartStep || isFreshStep) {
+      settleStoppedCancelledRecords(ctx, state, agentId);
     }
 
     if (isTurnStartStep) {
@@ -3957,7 +5978,7 @@ export function apply(ctx, config = {}) {
         agentState.isWorkflows &&
         ["DELIVER", "DEBUG", "RESEARCH"].includes(agentState.mode) &&
         agentState.depth >= maxDepth
-          ? "\nEmit one topologia receipt per stage. At the terminal depth, close undispatched work with `limite_profundidade`."
+          ? "\nA topologia receipt per stage is optional bookkeeping; it helps you and the parent follow the mission. At the terminal depth, closing undispatched work with `limite_profundidade` is optional."
           : "";
       const baseGuidance = `[dsh-delegation-enforcement] depth=${agentState.depth}/${maxDepth} (${roleDesc}) mode=${agentState.mode ?? "PLANNING"} maxActiveSubagents=${maxActive}\n${buildRulesRootLine(rulesRoot)}${terminalReceiptGuidance}`;
       const needsRecursiveDivision =
@@ -4078,17 +6099,17 @@ export function apply(ctx, config = {}) {
     });
 
     const activeMode = agentState.mode;
+    // A reviewer is read-only because of the role it was admitted with, not
+    // because a Workflows marker happened to be restored on this turn: after a
+    // cold resume the marker may be missing while the role is still reviewer.
+    const isReviewerRole = agentState.role === "reviewer";
     const isReadOnlyAgent =
       activeMode === "PLANNING" ||
       activeMode === "RESEARCH" ||
       agentState.readOnly === true ||
-      (agentState.isWorkflows && agentState.role === "reviewer");
+      isReviewerRole;
 
-    if (
-      agentState.isWorkflows &&
-      agentState.role === "reviewer" &&
-      !isReviewerReadOnlyToolCall(toolName, args)
-    ) {
+    if (isReviewerRole && !isReviewerReadOnlyToolCall(toolName, args)) {
       const reason =
         `Read-only reviewer blocked tool=${toolName || "<unknown>"}: only runtime-approved read tools and reviewer-child delegation are permitted.`;
       state.toolBlocks.push({
@@ -4235,9 +6256,9 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    // Workflows delegation is admitted against a concrete per-parent, per-stage
-    // front plan. Task-scoped unique paths prevent repeated work; a separate
-    // per-mission reservation count bounds active plus concurrently starting agents.
+    // Capacity admission: every child-creating call reserves before next(), with
+    // or without a workfront plan. Workfront/topologia bookkeeping is advisory;
+    // only atomic capacity, role safety and depth deny here.
     if (
       isDelegationTool &&
       agentState.isWorkflows &&
@@ -4298,224 +6319,204 @@ export function apply(ctx, config = {}) {
               activeMode,
               agentState.depth + 1
             )
-          : [
-              parseAssignedBrief(
-                assignedChildPrompt,
-                activeMode,
-                agentState.depth + 1
-              ),
-            ]
-              .filter(Boolean)
-              .map((assignment) => ({ ...assignment, prompt: assignedChildPrompt }));
-      const frontIds = assignments.map((assignment) => assignment.frontId);
-      const steerMissingWorkfrontPlan = async (reason) => {
-        const alreadySteered = state.steers.some(
-          (entry) =>
-            entry.agentId === agentId &&
-            entry.turnIndex === agentState.turnIndex &&
-            entry.code === "WORKFRONT_PLAN_REQUIRED"
-        );
-        const maxCorrections = state.config.maxCorrectionsPerTurn ?? 2;
-        if (alreadySteered || agentState.correctionCount >= maxCorrections) {
-          return;
-        }
-
-        agentState.correctionCount += 1;
-        agentState._steeredPending = true;
-        const planOrderInstruction =
-          agentState.depth === 0
-            ? "First emit `workfronts etapa=<1-6> ids=<a,b>` for concrete independent fronts in a separate assistant response with no child-creation tool calls; let that response complete, then create children only for listed fronts in a later response. A plan in the same response as child calls does not authorize them. "
-            : `Emit a valid workfronts etapa=<1-6> ids=<a,b> plan before child creation; at depth=${agentState.depth}, the plan may be in the same assistant response as the child calls. `;
-        const steerMessage =
-          `[DSH Delegation Enforcement] Violation (WORKFRONT_PLAN_REQUIRED): ${reason} Stop further child-creation attempts. ${planOrderInstruction}If no split has worthwhile parallel value, keep the work local and close with motivo=unica. Retry ${agentState.correctionCount}/${maxCorrections}.`;
-        const steerRecord = {
-          agentId,
-          turnIndex: agentState.turnIndex,
-          correctionCount: agentState.correctionCount,
-          reason,
-          code: "WORKFRONT_PLAN_REQUIRED",
-          timestamp: Date.now(),
-          message: steerMessage,
-        };
-
-        // Claim the one-per-turn steer before awaiting so concurrent child
-        // creation attempts cannot fan out duplicate corrective messages.
-        state.steers.push(steerRecord);
-        appendSessionRecord(
-          agent,
-          "plugin:workflows/delegation-enforcement",
-          {
-            kind: "steer",
-            ...steerRecord,
-            depth: agentState.depth,
-            mode: agentState.mode,
-            delegationsDispatched: agentState.actualDispatchedTotal,
-          }
-        );
-
-        if (typeof agent?.steer === "function") {
-          try {
-            await agent.steer({
-              id: newInjectedMessageId(),
-              role: "user",
-              content: [{ type: "text", text: steerMessage }],
-              source: {
-                kind: "delegation-enforcement",
-                form: "correction",
-                code: "WORKFRONT_PLAN_REQUIRED",
-                retry: agentState.correctionCount,
-              },
-            });
-          } catch (error) {
-            agentState._steeredPending = false;
-            steerRecord.steerError = String(error?.message ?? error);
-            appendSessionRecord(
-              agent,
-              "plugin:workflows/delegation-enforcement",
-              {
-                kind: "steer_failed",
-                agentId,
-                turnIndex: agentState.turnIndex,
-                code: "WORKFRONT_PLAN_REQUIRED",
-                reason: steerRecord.steerError,
-                timestamp: Date.now(),
-              }
-            );
-          }
-        } else {
-          agentState._steeredPending = false;
-        }
-      };
-
-      const denyWorkfrontAdmission = async (code, reason) => {
-        state.toolBlocks.push({
+          : [resolveChildRoleAssignment(
+              assignedChildPrompt,
+              activeMode,
+              agentState.depth + 1
+            )].map((assignment) => ({
+              ...assignment,
+              prompt: assignedChildPrompt,
+            }));
+      const frontIds = assignments
+        .map((assignment) => assignment.frontId)
+        .filter(Boolean);
+      const childDepth = agentState.depth + 1;
+      const advise = (code, reason, extra = {}) =>
+        recordAdvisory(state, agentState, {
           agentId,
           toolName,
           code,
           reason,
+          stage: extra.stage ?? plan?.stage ?? null,
+          depth: extra.depth ?? agentState.depth,
+        });
+
+      // Hard role safety. A brief that only carries role=reviewer|executor must
+      // still be enforced, so the tolerant extraction feeds these checks.
+      const invalidRole = assignments.find(
+        (assignment) =>
+          !assignment.validRole ||
+          (assignment.role === "coordinator" && childDepth >= maxDepth)
+      );
+      if (invalidRole) {
+        const reason = `Delegation blocked: child role must be coordinator, executor, or reviewer; coordinators cannot be assigned at depth=${maxDepth}. The principal role belongs to the depth=0 agent.`;
+        state.toolBlocks.push({
+          agentId,
+          toolName,
+          code: "INVALID_DELEGATION_ROLE",
+          reason,
           timestamp: Date.now(),
         });
-        if (code === "WORKFRONT_PLAN_REQUIRED") {
-          await steerMissingWorkfrontPlan(reason);
-        }
         return {
           kind: "deny",
           reason,
-          info: { name: "WorkfrontBudgetError", code },
+          info: { name: "DelegationRoleError", code: "INVALID_DELEGATION_ROLE" },
         };
-      };
-
-      if (!plan || !plan.valid) {
-        return denyWorkfrontAdmission(
-          "WORKFRONT_PLAN_REQUIRED",
-          agentState.depth === 0
-            ? "Delegation blocked: no completed separate assistant response contains a valid workfront plan `workfronts etapa=<1-6> ids=<a,b>`. A plan in the same response as child-creation calls cannot authorize those calls; emit the plan-only response first, let it complete, then create children in a later response."
-            : "Delegation blocked: no valid workfront plan `workfronts etapa=<1-6> ids=<a,b>` is available from an earlier response or this step. At depth>=1, a valid plan on its own line in this response may authorize the child calls."
-        );
-      }
-      if (!isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)) {
-        return denyWorkfrontAdmission(
-          "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED",
-          `Delegation blocked: etapa=${plan.stage} has ${plan.ids.length} planned fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`
-        );
-      }
-      if (frontIds.length === 0) {
-        return denyWorkfrontAdmission(
-          "WORKFRONT_ASSIGNMENT_REQUIRED",
-          "Delegation blocked: every child brief must declare `front=<id>` on line two and may declare `role=coordinator|executor|reviewer` on line three; the front ID must come from the parent's current workfront plan."
-        );
-      }
-      if (assignments.some((assignment) => !assignment.validRole)) {
-        return denyWorkfrontAdmission(
-          "INVALID_DELEGATION_ROLE",
-          `Delegation blocked: child role must be coordinator, executor, or reviewer; coordinators cannot be assigned at depth=${maxDepth}. The principal role belongs to the depth=0 agent.`
-        );
       }
       if (
         agentState.role === "reviewer" &&
         assignments.some((assignment) => assignment.role !== "reviewer")
       ) {
-        return denyWorkfrontAdmission(
-          "REVIEWER_CHILD_ROLE_REQUIRED",
-          "Delegation blocked: independent reviewers may delegate audit fronts only to role=reviewer children, which remain read-only and independent."
-        );
+        const reason =
+          "Delegation blocked: independent reviewers may delegate audit fronts only to role=reviewer children, which remain read-only and independent.";
+        state.toolBlocks.push({
+          agentId,
+          toolName,
+          code: "REVIEWER_CHILD_ROLE_REQUIRED",
+          reason,
+          timestamp: Date.now(),
+        });
+        return {
+          kind: "deny",
+          reason,
+          info: {
+            name: "DelegationRoleError",
+            code: "REVIEWER_CHILD_ROLE_REQUIRED",
+          },
+        };
       }
-      if (agentState.depth + 1 < maxDepth) {
+
+      // Advisory workfront-plan bookkeeping. None of these paths deny, steer or
+      // cancel; each appends exactly one advisory and the call continues.
+      const advisoryOnlyChecks = [];
+      if (!plan || !plan.valid) {
+        advisoryOnlyChecks.push([
+          "WORKFRONT_PLAN_REQUIRED",
+          agentState.depth === 0
+            ? "No completed assistant response carries a valid `workfronts etapa=<1-6> ids=<a,b>` plan. Recording one before dispatch makes the split legible; it is optional."
+            : "No valid `workfronts etapa=<1-6> ids=<a,b>` plan is available from an earlier response or this step. Recording one before dispatch is optional bookkeeping.",
+        ]);
+        // Without an authorizing plan, a declared front cannot belong to one; the
+        // dispatch still proceeds, so this is recorded rather than enforced.
+        const declaredFronts = [...new Set(frontIds)].filter(Boolean);
+        if (declaredFronts.length > 0) {
+          advisoryOnlyChecks.push([
+            "UNPLANNED_WORKFRONT",
+            `Front(s) ${declaredFronts.join(", ")} are declared without an authorizing workfront plan; the dispatch still proceeds.`,
+          ]);
+        }
+      } else {
+        const previousPlan = agentState.workfrontPlans.get(plan.stage);
+        if (
+          previousPlan &&
+          previousPlan.ids.some((id) => !plan.ids.includes(id))
+        ) {
+          advisoryOnlyChecks.push([
+            "WORKFRONT_PLAN_SHRANK",
+            `Workfront plan for etapa=${plan.stage} dropped previously declared ids; the recorded plan keeps the union.`,
+          ]);
+        }
+        if (frontIds.length === 0) {
+          advisoryOnlyChecks.push([
+            "WORKFRONT_ASSIGNMENT_REQUIRED",
+            "The child brief carries no `front=<id>` line, so this dispatch is not tied to a recorded front. Declaring one is optional bookkeeping.",
+          ]);
+        }
+        const duplicateFront = frontIds.find(
+          (frontId, index) => frontIds.indexOf(frontId) !== index
+        );
+        if (duplicateFront) {
+          advisoryOnlyChecks.push([
+            "DUPLICATE_WORKFRONT_ASSIGNMENT",
+            `Front=${duplicateFront} is started more than once in this call; reusing the existing agent/context for a front keeps its work unique.`,
+          ]);
+        }
         for (const assignment of assignments) {
-          const briefScope = inspectDelegationBriefScope(assignment.prompt);
+          if (!assignment.frontId) continue;
+          if (!plan.ids.includes(assignment.frontId)) {
+            advisoryOnlyChecks.push([
+              "UNPLANNED_WORKFRONT",
+              `Front=${assignment.frontId} is not in the etapa=${plan.stage} plan; the dispatch still proceeds.`,
+            ]);
+          }
+          const frontPath = workfrontPathFor(
+            agentState,
+            assignment.frontId,
+            resolveRootAgentIdForLineage(ctx, state, agent, agentState) ??
+              agentId
+          );
+          if (
+            hasAssignedWorkfront(
+              state,
+              resolveRootAgentIdForLineage(ctx, state, agent, agentState) ??
+                agentId,
+              frontPath
+            )
+          ) {
+            advisoryOnlyChecks.push([
+              "DUPLICATE_WORKFRONT_ASSIGNMENT",
+              `Front=${assignment.frontId} was already assigned in this task tree; reuse its agent/context or define a new front.`,
+            ]);
+          }
+        }
+        const mergedPlanIds = previousPlan
+          ? [...new Set([...previousPlan.ids, ...plan.ids])]
+          : plan.ids;
+        plan.ids = mergedPlanIds;
+        agentState.workfrontPlans.set(plan.stage, plan);
+        agentState.latestWorkfrontPlan = plan;
+      }
+      if (childDepth < maxDepth) {
+        for (const assignment of assignments) {
+          const briefScope = inspectDelegationBriefScope(assignment.prompt ?? "");
           if (
             (assignment.role === "coordinator" ||
               assignment.role === "reviewer") &&
             briefScope.forbidsDelegation
           ) {
-            return denyWorkfrontAdmission(
+            advisoryOnlyChecks.push([
               "BRIEF_FORBIDS_DELEGATION",
-              `Delegation blocked: parent brief for role=${assignment.role} at depth<3 cannot forbid child delegation or preset despachados=0/:unica (RULES-delegate.md brief constraint). Allow the child to assess its scope and spawn 2–4 subagents at depth=2..3.`
-            );
+              `The ${assignment.role} brief forbids child delegation or presets despachados=0/:unica, which limits the child's own room to divide its scope.`,
+            ]);
           }
           if (
             assignment.role === "executor" &&
             briefScope.hasDivisibleScope
           ) {
-            return denyWorkfrontAdmission(
+            advisoryOnlyChecks.push([
               "COORDINATOR_ROLE_REQUIRED",
-              "Delegation blocked: this brief spans multiple independent deliverables/files and cannot be locked to role=executor (which forbids depth=2..3 subagents). Re-issue the brief with role=coordinator on line 3 so the child can decompose the work into 2–4 parallel subagents."
-            );
+              "This brief spans multiple independent deliverables/files; role=coordinator on line 3 usually lets the child decompose them in parallel.",
+            ]);
           }
         }
       }
-      if (new Set(frontIds).size !== frontIds.length) {
-        return denyWorkfrontAdmission(
-          "DUPLICATE_WORKFRONT_ASSIGNMENT",
-          "Delegation blocked: a workflow cannot start more than one new child for the same workfront ID. Reuse the existing agent/context for that front."
-        );
+      for (const [code, reason] of advisoryOnlyChecks) {
+        advise(code, reason);
       }
 
-      const previousPlan = agentState.workfrontPlans.get(plan.stage);
-      if (
-        previousPlan &&
-        previousPlan.ids.some((id) => !plan.ids.includes(id))
-      ) {
-        return denyWorkfrontAdmission(
-          "WORKFRONT_PLAN_SHRANK",
-          `Delegation blocked: workfront plan for etapa=${plan.stage} cannot drop previously declared IDs.`
-        );
-      }
-      const mergedPlanIds = previousPlan
-        ? [...new Set([...previousPlan.ids, ...plan.ids])]
-        : plan.ids;
-      if (
-        !isWorkfrontPlanWithinRecursiveLimit(agentState, {
-          ...plan,
-          ids: mergedPlanIds,
-        }, state.config)
-      ) {
-        return denyWorkfrontAdmission(
-          "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED",
-          `Delegation blocked: etapa=${plan.stage} has ${mergedPlanIds.length} planned fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`
-        );
-      }
-      plan.ids = mergedPlanIds;
-      agentState.workfrontPlans.set(plan.stage, plan);
-      agentState.latestWorkfrontPlan = plan;
-
+      // Atomic capacity admission for the whole tree. One reservation per child
+      // this call will create; a plan-less call reserves exactly like a planned
+      // one, so capacity can never be skipped by omitting the plan.
       const rootId =
         resolveRootAgentIdForLineage(ctx, state, agent, agentState) ?? agentId;
-      for (const assignment of assignments) {
-        const { frontId } = assignment;
-        if (!plan.ids.includes(frontId)) {
-          return denyWorkfrontAdmission(
-            "UNPLANNED_WORKFRONT",
-            `Delegation blocked: front=${frontId} is not in the parent's etapa=${plan.stage} workfront plan.`
-          );
-        }
-        const frontPath = workfrontPathFor(agentState, frontId, rootId);
-        if (hasAssignedWorkfront(state, rootId, frontPath)) {
-          return denyWorkfrontAdmission(
-            "DUPLICATE_WORKFRONT_ASSIGNMENT",
-            `Delegation blocked: front=${frontId} was already assigned in this task tree. Reuse its existing agent/context or define a genuinely new front.`
-          );
-        }
+      const reservationCount =
+        toolName === "workflow"
+          ? Math.max(1, workflowAgentCalls)
+          : 1;
+      const reservationAssignments =
+        assignments.length > 0
+          ? assignments
+          : [{ frontId: null, role: agentState.role === "reviewer" ? "reviewer" : "executor" }];
+      for (let index = 0; index < reservationCount; index += 1) {
+        const assignment =
+          reservationAssignments[index % reservationAssignments.length];
+        const frontId =
+          index < reservationAssignments.length
+            ? assignment.frontId ?? null
+            : null;
+        const frontPath = frontId
+          ? workfrontPathFor(agentState, frontId, rootId)
+          : null;
         workfrontReservations.push({
           runId: `reservation-${newInjectedMessageId()}`,
           childId: null,
@@ -4525,73 +6526,126 @@ export function apply(ctx, config = {}) {
           role: assignment.role,
           frontId,
           frontPath,
-          planStage: plan.stage,
+          planStage: frontId ? plan?.stage ?? null : null,
           status: "reserved",
           startedAt: null,
           endedAt: null,
           stopReason: null,
+          admission: "workfront",
         });
       }
       const maxActive = resolveMaxActiveSubagents(ctx, state.config);
-      const activeForMission = activeMissionAgentCount(
-        state,
-        rootId,
-        agentState.workflowTaskId
-      );
+      const activeForMission = activeMissionAgentCount(state, rootId);
       if (activeForMission + workfrontReservations.length > maxActive) {
-        return denyWorkfrontAdmission(
-          "ACTIVATION_LIMIT_REACHED",
-          `Delegation blocked: this mission has ${activeForMission} active or reserved subagent(s), and the configured mission limit is ${maxActive} (absolute ceiling ${ABSOLUTE_MAX_ACTIVE_SUBAGENTS}). Reuse an inactive compatible agent or dispatch after capacity frees; no cumulative creation limit applies.`
-        );
-      }
-    }
-
-    // 5. Enforce workflow parallel composition guard on workflow tool calls
-    if (toolName === "workflow") {
-      const verdict = inspectWorkflow(args);
-      if (verdict.violation) {
+        const reason = `Delegation blocked: this mission has ${activeForMission} active or reserved subagent(s), and the configured mission limit is ${maxActive} (absolute ceiling ${ABSOLUTE_MAX_ACTIVE_SUBAGENTS}). Reuse an inactive compatible agent or dispatch after capacity frees; no cumulative creation limit applies.`;
         state.toolBlocks.push({
           agentId,
           toolName,
-          code: "SEQUENTIAL_IN_PARALLEL_PLAN",
-          reason: verdict.reason,
+          code: "ACTIVATION_LIMIT_REACHED",
+          reason,
           timestamp: Date.now(),
         });
         return {
           kind: "deny",
-          reason: verdict.reason,
+          reason,
           info: {
-            name: "WorkflowParallelismError",
-            code: "SEQUENTIAL_IN_PARALLEL_PLAN",
+            name: "WorkfrontBudgetError",
+            code: "ACTIVATION_LIMIT_REACHED",
           },
         };
       }
     }
 
-    // 6. Worker brain routing: block exhausted pools, then route the child model
+    // 5. Workflow parallel composition is advisory: awaiting independent agents
+    // sequentially still runs correctly, so it is recorded, never denied.
+    if (toolName === "workflow") {
+      const verdict = inspectWorkflow(args);
+      if (verdict.violation) {
+        recordAdvisory(state, agentState, {
+          agentId,
+          toolName,
+          code: "SEQUENTIAL_IN_PARALLEL_PLAN",
+          reason: verdict.reason,
+          depth: agentState.depth,
+        });
+      }
+    }
+
+    // 5b. A safety-net hold also covers send_message: inside the announced stop
+    // window the Brain must not reactivate an interrupted child and bypass the
+    // stop. A definitive exhaustion record is NOT a send_message gate; the hold
+    // is the only reason added here.
+    if (toolName === "send_message") {
+      const sendConversationId =
+        resolveRootAgentIdForLineage(ctx, state, agent, agentState) ?? agentId;
+      pruneStaleConversationExhaustion(state, {});
+      const holdRecord = getConversationExhaustion(state, sendConversationId);
+      if (isConversationHoldActive(holdRecord)) {
+        const holdReason = holdRecord?.reason ?? WORKER_EXHAUSTED_RETURN_REASON;
+        state.toolBlocks.push({
+          agentId,
+          toolName,
+          code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+          cause: "safety_net_hold",
+          reason: holdReason,
+          timestamp: Date.now(),
+        });
+        return {
+          kind: "deny",
+          reason: holdReason,
+          info: {
+            name: "WorkerProviderUnavailableError",
+            code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+            cause: "safety_net_hold",
+          },
+        };
+      }
+    }
+
+    // 6. Worker brain routing: a conversation-scoped exhaustion stops only its
+    // own chat, and a temporary provider condition never denies delegation.
     if (isDelegationTool) {
-      if (state.allWorkersExhausted) {
-        const recoveredRoute = selectWorkerRoute(state);
+      const sessionRootId =
+        resolveRootAgentIdForLineage(ctx, state, agent, agentState) ?? agentId;
+      pruneStaleConversationExhaustion(state, {});
+      const conversationRecord = getConversationExhaustion(
+        state,
+        sessionRootId
+      );
+      if (conversationRecord) {
+        // A safety-net hold denies even while a route is selectable: the chat was
+        // just told to stop, so the gate must not reopen on the next call.
+        const holdActive = isConversationHoldActive(conversationRecord);
+        const recoveredRoute = holdActive
+          ? null
+          : selectWorkerRoute(state, {
+              sessionId: sessionRootId,
+            });
         if (!recoveredRoute) {
+          const blockedReason =
+            conversationRecord.reason ?? WORKER_EXHAUSTED_RETURN_REASON;
           state.toolBlocks.push({
             agentId,
             toolName,
             code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
-            reason: WORKER_EXHAUSTED_RETURN_REASON,
+            cause: conversationRecord.cause,
+            reason: blockedReason,
             timestamp: Date.now(),
           });
           return {
             kind: "deny",
-            reason: WORKER_EXHAUSTED_RETURN_REASON,
+            reason: blockedReason,
             info: {
-              name: "WorkerQuotaExhaustedError",
+              name:
+                conversationRecord.cause === "quota"
+                  ? "WorkerQuotaExhaustedError"
+                  : "WorkerProviderUnavailableError",
               code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+              cause: conversationRecord.cause,
             },
           };
         }
-        state.allWorkersExhausted = false;
-        state.exhaustedReason = null;
-        clearExhaustionSteerFlags(state);
+        clearConversationExhaustion(state, sessionRootId);
       }
 
       if (toolName === "subagent" || toolName === "subagent_fork") {
@@ -4601,21 +6655,19 @@ export function apply(ctx, config = {}) {
         const childIsWorker = shouldUseWorkerPool(childDepth);
 
         if (childIsWorker) {
-          const route = resolveWorkerRouteForChild(state, agentState, toolName);
+          // A null here means the provider is temporarily cooling, not that the
+          // pool is exhausted (that case denied above), so the configured route
+          // is still injected and the health layer recovers on its own.
+          const route =
+            resolveWorkerRouteForChild(state, agentState, toolName, {
+              sessionId: sessionRootId,
+            }) ?? resolveTemporaryFallbackWorkerRoute(state, sessionRootId);
           if (!route) {
-            state.allWorkersExhausted = true;
-            state.exhaustedReason = WORKER_EXHAUSTED_MESSAGE;
-            await interruptActiveSubagents(ctx, state, agent);
-            await steerRootOnExhaustion(
-              ctx,
-              state,
-              WORKER_EXHAUSTED_MESSAGE,
-              agent
-            );
             state.toolBlocks.push({
               agentId,
               toolName,
               code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+              cause: "no_route_configured",
               reason: WORKER_EXHAUSTED_RETURN_REASON,
               timestamp: Date.now(),
             });
@@ -4623,8 +6675,9 @@ export function apply(ctx, config = {}) {
               kind: "deny",
               reason: WORKER_EXHAUSTED_RETURN_REASON,
               info: {
-                name: "WorkerQuotaExhaustedError",
+                name: "WorkerProviderUnavailableError",
                 code: "ALL_WORKER_PROVIDERS_EXHAUSTED",
+                cause: "no_route_configured",
               },
             };
           }
@@ -4640,7 +6693,7 @@ export function apply(ctx, config = {}) {
           stripRouteFromToolArguments(exec, args, rawArgs);
         }
 
-        const assignment = parseAssignedBrief(
+        const assignment = resolveChildRoleAssignment(
           String(args?.prompt ?? ""),
           activeMode,
           childDepth
@@ -4708,23 +6761,15 @@ export function apply(ctx, config = {}) {
             )
         )
       ) {
-        const reason =
-          "Local writes are blocked until every front in the current Workflows plan has been assigned to its own child. Dispatch the remaining unique fronts first.";
-        state.toolBlocks.push({
+        recordAdvisory(state, agentState, {
           agentId,
           toolName,
           code: "WORKFRONT_DISPATCH_REQUIRED",
-          reason,
-          timestamp: Date.now(),
+          reason:
+            "A local write happened while some fronts of the current workfront plan were still undispatched. Writing locally first is allowed; dispatching the remaining fronts is optional bookkeeping.",
+          stage: workfrontPlan.stage,
+          depth: agentState.depth,
         });
-        return {
-          kind: "deny",
-          reason,
-          info: {
-            name: "WorkfrontBudgetError",
-            code: "WORKFRONT_DISPATCH_REQUIRED",
-          },
-        };
       }
 
       agentState.turnWriteCalls += 1;
@@ -4831,36 +6876,70 @@ export function apply(ctx, config = {}) {
             entry.status !== "aborted"
         ) ?? null
       : null;
-    const pendingFrontReservations = existingDelegation
+    // Reservation recovery. A start must consume a reservation that matches what
+    // the parent admitted, never merely the oldest free one:
+    //  - a declared front matches only the same front;
+    //  - an undeclared front matches only an undeclared reservation;
+    //  - the roles must be compatible, so a reviewer start can never absorb an
+    //    executor slot (or the reverse) and inherit that role;
+    //  - ambiguity is fail-safe: no reservation is consumed, except for the
+    //    brief-not-yet-materialized case below, which is provisional only.
+    let provisionalAssignment = false;
+    const briefRole = parseAssignedRole(childPrompt);
+    const briefIsMaterialized =
+      typeof childPrompt === "string" && childPrompt.trim().length > 0;
+    const candidateRole = (entry) =>
+      WORKFLOWS_AGENT_ROLES.includes(entry?.role) && entry.role !== "principal"
+        ? entry.role
+        : "executor";
+    const roleCompatible = (entry) =>
+      !briefIsMaterialized || candidateRole(entry) === briefRole;
+    const reservedForParent = existingDelegation
       ? []
       : state.delegations.filter(
-          (entry) =>
-            entry.status === "reserved" &&
-            entry.parentId === parentId &&
-            (childFrontId
-              ? entry.frontId === childFrontId
-              : !childPrompt.trim())
+          (entry) => entry.status === "reserved" && entry.parentId === parentId
         );
-    const frontReservation = existingDelegation
-      ? null
-      : childFrontId
-      ? pendingFrontReservations.length === 1
-        ? pendingFrontReservations[0]
-        : null
-      : pendingFrontReservations[0] ?? null;
+    let frontReservation = null;
+    if (!existingDelegation) {
+      if (childFrontId) {
+        // A declared front matches only that front, and only a compatible role.
+        const exact = reservedForParent.filter(
+          (entry) => entry.frontId === childFrontId && roleCompatible(entry)
+        );
+        frontReservation = exact.length === 1 ? exact[0] : null;
+      } else if (briefIsMaterialized) {
+        // A brief that declares no front matches only an undeclared reservation
+        // with a compatible role: never steal another front's slot, never cross
+        // roles. Ambiguity is fail-safe (no reservation consumed).
+        const undeclared = reservedForParent.filter(
+          (entry) => !entry.frontId && roleCompatible(entry)
+        );
+        frontReservation = undeclared.length === 1 ? undeclared[0] : null;
+      } else if (reservedForParent.length >= 1) {
+        // Real hosts fire subagent/start before the prompt reaches the child
+        // session, so no brief exists yet and the identity is unknown. Consume
+        // the oldest reservation only PROVISIONALLY: capacity accounting stays
+        // exact, the role is not latched from it, and the child's first real
+        // brief reconciles onto its exact front (and that front's admitted role).
+        frontReservation = reservedForParent[0];
+        provisionalAssignment = true;
+      }
+    }
     const isContinuationStart = Boolean(existingDelegation);
     const requiresWorkfrontAdmission =
       parentState.isWorkflows && parentState.mode !== "PLANNING";
     const role = requiresWorkfrontAdmission
       ? frontReservation?.role ??
         existingDelegation?.role ??
-        childState.role ??
+        (childState.role && childState.role !== "principal"
+          ? childState.role
+          : briefRole) ??
         "executor"
-      : childState.role ?? "executor";
+      : childState.role ?? briefRole;
     childState.role =
       WORKFLOWS_AGENT_ROLES.includes(role) && role !== "principal"
         ? role
-        : "executor";
+        : briefRole;
     if (childState.role === "reviewer") childState.readOnly = true;
     if (depth >= maxDepth && childState.role === "coordinator") {
       childState.role = "executor";
@@ -4872,16 +6951,21 @@ export function apply(ctx, config = {}) {
       resolveRootAgentIdForLineage(ctx, state, parentObj, parentState) ??
       parentId;
     const maxActive = resolveMaxActiveSubagents(ctx, state.config);
-    const activeForMission = activeMissionAgentCount(
-      state,
-      rootId,
-      parentState.workflowTaskId
-    );
+    const activeForMission = activeMissionAgentCount(state, rootId);
+    // Capacity backstop only: a start is cancelled only when it would push the
+    // mission past capacity or the child is over maxDepth. A start without a
+    // matching reservation is never cancelled for that reason alone.
+    //
+    // The slot maths must distinguish an already-counted slot from a new one:
+    // a consumed reservation is already inside activeMissionAgentCount, while a
+    // start that reopens a completed record (or has no record at all) adds a
+    // fresh slot that the count does not include yet. Treating both as
+    // already-counted let a full mission admit one extra child.
+    const consumesCountedSlot = Boolean(frontReservation);
+    const addsNewSlot = !consumesCountedSlot;
+    const projectedActive = activeForMission + (addsNewSlot ? 1 : 0);
     const overMissionLimit =
-      parentState.isWorkflows &&
-      (frontReservation
-        ? activeForMission > maxActive
-        : activeForMission >= maxActive);
+      parentState.isWorkflows && projectedActive > maxActive;
 
     let activeChildren = state.activeChildIdsByParent.get(parentId);
     if (!activeChildren) {
@@ -4938,8 +7022,10 @@ export function apply(ctx, config = {}) {
             ? isSeededFork &&
               parentState.depth >= 1 &&
               parentState.currentProvider
-              ? resolveWorkerRouteForChild(state, parentState, "subagent_fork")
-              : selectWorkerRoute(state)
+              ? resolveWorkerRouteForChild(state, parentState, "subagent_fork", {
+                  sessionId: rootId,
+                })
+              : selectWorkerRoute(state, { sessionId: rootId })
             : // Depth 0 has no worker route: keep the inherited Brain fallback.
               resolveBrainRouteForAgent(ctx, state, childObj, childState);
       }
@@ -4976,6 +7062,8 @@ export function apply(ctx, config = {}) {
 
     let record = frontReservation ?? existingDelegation;
     if (!record) {
+      // No reservation for this start: never cancel and never count it as a
+      // blocking violation. `bypassed` stays only as a bookkeeping label.
       if (requiresWorkfrontAdmission) {
         parentState.unadmittedFrontStarts += 1;
       }
@@ -5000,17 +7088,15 @@ export function apply(ctx, config = {}) {
       };
       state.delegations.push(record);
       if (requiresWorkfrontAdmission) {
-        try {
-          childObj?.interrupt?.();
-          Promise.resolve(
-            childObj?.cancel?.(
-              { kind: "parent", code: "WORKFRONT_ADMISSION_REQUIRED" },
-              { keepInbox: false }
-            )
-          ).catch(() => {});
-        } catch {
-          // Best effort: the turn-stopping gate also rejects bypassed starts.
-        }
+        recordAdvisory(state, parentState, {
+          agentId: parentId,
+          toolName: "subagent/start",
+          code: "WORKFRONT_ADMISSION_REQUIRED",
+          reason:
+            "A child start had no matching capacity reservation (no mode/depth header and/or no front=<id>). The start is allowed; declaring a front in the brief is optional bookkeeping.",
+          stage: record.planStage,
+          depth,
+        });
       }
     } else if (isContinuationStart) {
       record.runId = runId;
@@ -5063,6 +7149,7 @@ export function apply(ctx, config = {}) {
     }
 
     if (record.admission === "workfront") {
+      if (provisionalAssignment) record.provisional = true;
       applyAssignedChildRole(
         childState,
         record,
@@ -5075,12 +7162,26 @@ export function apply(ctx, config = {}) {
     ) {
       childState.hasDivisibleScope = true;
     }
+    // Latch the admitted role now that the record is attached: from here on the
+    // role and its read-only consequence come only from this admission. A
+    // provisional assignment (brief not yet materialized) does not latch: the
+    // child's first real brief reconciles it onto the exact front and role.
+    if (depth > 0 && !provisionalAssignment) {
+      childState.roleLatched = true;
+      if (childState.role === "reviewer") childState.readOnly = true;
+    }
 
-    if (
-      overDepth ||
-      overMissionLimit ||
-      (requiresWorkfrontAdmission && !frontReservation && !isContinuationStart)
-    ) {
+    // Hard safety backstop only: cancel a start that is over maxDepth or over
+    // whole-tree capacity. A start without a reservation proceeds. The record
+    // stays "running" until the child is provably stopped: a cancel request is
+    // not proof, and releasing the slot early would let the tree exceed capacity.
+    if (overDepth || overMissionLimit) {
+      if (record) {
+        record.cancelRequestedAt = Date.now();
+        record.cancelRequestCode = overDepth
+          ? "DEPTH_LIMIT_REACHED"
+          : "ACTIVATION_LIMIT_REACHED";
+      }
       try {
         childObj?.interrupt?.();
         Promise.resolve(
@@ -5089,15 +7190,13 @@ export function apply(ctx, config = {}) {
               kind: "parent",
               code: overDepth
                 ? "DEPTH_LIMIT_REACHED"
-                : overMissionLimit
-                ? "ACTIVATION_LIMIT_REACHED"
-                : "WORKFRONT_ADMISSION_REQUIRED",
+                : "ACTIVATION_LIMIT_REACHED",
             },
             { keepInbox: false }
           )
         ).catch(() => {});
       } catch {
-        // Capacity/admission is also enforced before creation; cancel this start as a backstop.
+        // Capacity/depth is also enforced before creation; cancel this start as a backstop.
       }
     }
 
@@ -5105,6 +7204,10 @@ export function apply(ctx, config = {}) {
       depth: childState.depth,
       mode: childState.mode,
       role: childState.role,
+      // A provisional admission must not latch a role on cold resume: its real
+      // brief settles the identity later.
+      provisional: provisionalAssignment === true,
+      isWorkflows: childState.isWorkflows,
       hasDivisibleScope: childState.hasDivisibleScope,
       parentId,
       workflowTaskId: childState.workflowTaskId,
@@ -5159,12 +7262,14 @@ export function apply(ctx, config = {}) {
     const endedAt = event?.endedAt ?? Date.now();
 
     const activeChildren = state.activeChildIdsByParent.get(parentId);
-    if (activeChildren && childId) {
+    const wasTrackedActive = Boolean(
+      activeChildren && childId && activeChildren.has(childId)
+    );
+    if (wasTrackedActive) {
       activeChildren.delete(childId);
     }
 
-    state.activeSubagentCount = Math.max(0, state.activeSubagentCount - 1);
-
+    let settledRecord = false;
     for (let i = state.delegations.length - 1; i >= 0; i--) {
       const entry = state.delegations[i];
       if (
@@ -5175,8 +7280,14 @@ export function apply(ctx, config = {}) {
         entry.endedAt = endedAt;
         entry.stopReason = stopReason;
         entry.status = event?.status ?? "completed";
+        settledRecord = true;
         break;
       }
+    }
+    // A record already settled by the cancelled-start reconciliation must not be
+    // counted twice; an end for an untracked child must not decrement anything.
+    if (settledRecord || wasTrackedActive) {
+      state.activeSubagentCount = Math.max(0, state.activeSubagentCount - 1);
     }
 
     const parentState = state.agents.get(parentId);
@@ -5317,7 +7428,6 @@ export function apply(ctx, config = {}) {
     let violationReason = null;
     let stageTransitionViolation = null;
     let workfrontPlansChanged = false;
-    let currentTurnPlanRegistered = false;
 
     for (const plan of currentTurnPlans) {
       if (!plan.valid) {
@@ -5330,6 +7440,24 @@ export function apply(ctx, config = {}) {
         violationReason = `The etapa=${plan.stage} plan has ${plan.ids.length} fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`;
         break;
       }
+      if (
+        plan.stage === 1 &&
+        (agentState.completedWorkfrontStages.size > 0 ||
+          (agentState.sessionHighestCompletedStage ?? 0) >= 1) &&
+        !(agentState.depth === 0 && responseHadChildCreationCall) &&
+        [...agentState.workfrontPlans.keys()].every((stage) =>
+          agentState.completedWorkfrontStages.has(stage)
+        )
+      ) {
+        agentState.workfrontPlans.clear();
+        agentState.completedWorkfrontStages.clear();
+        agentState.validatedWorkfrontReceipts.clear();
+        agentState.workfrontAssignments.clear();
+        agentState.latestWorkfrontPlan = null;
+        agentState.sessionHighestCompletedStage = 0;
+        agentState.workflowTaskId = `${agentState.workflowTaskId ?? "task"}-r${Date.now().toString(36)}`;
+        agentState.workfrontPath = `${agentState.agentId}/${agentState.workflowTaskId}`;
+      }
       const previousPlan = agentState.workfrontPlans.get(plan.stage);
       if (
         (agentState.depth === 0 && responseHadChildCreationCall) &&
@@ -5338,7 +7466,7 @@ export function apply(ctx, config = {}) {
       ) {
         violationCode = "WORKFRONT_PLAN_AND_CREATION_SAME_RESPONSE";
         violationReason =
-          `The etapa=${plan.stage} plan was not registered because this completed assistant response also contained a child-creation call. Emit the valid workfront plan in a separate response with no child-creation calls, let it complete, then dispatch in a later response.`;
+          `The etapa=${plan.stage} plan and a child-creation call arrived in the same assistant response. That is allowed; recording the plan in its own response is optional bookkeeping.`;
         continue;
       }
       const knownStages = [...agentState.workfrontPlans.keys()];
@@ -5365,7 +7493,11 @@ export function apply(ctx, config = {}) {
             !canCloseEarlierStageInThisResponse(stage)
         )
         .sort((left, right) => left - right)[0];
-      const highestKnownStage = Math.max(0, ...knownStages);
+      const highestKnownStage = Math.max(
+        0,
+        agentState.sessionHighestCompletedStage ?? 0,
+        ...knownStages
+      );
       const missingNextStage =
         agentState.depth === 0 &&
         !previousPlan &&
@@ -5398,6 +7530,9 @@ export function apply(ctx, config = {}) {
         violationReason = `The etapa=${plan.stage} plan has ${plan.ids.length} fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`;
         break;
       }
+      if (plan.stage === 1 && knownStages.length === 0) {
+        agentState.sessionHighestCompletedStage = 0;
+      }
       const planChanged =
         !previousPlan ||
         previousPlan.stage !== plan.stage ||
@@ -5408,7 +7543,6 @@ export function apply(ctx, config = {}) {
       }
       agentState.workfrontPlans.set(plan.stage, plan);
       agentState.latestWorkfrontPlan = plan;
-      if (planChanged) currentTurnPlanRegistered = true;
     }
 
     if (workfrontPlansChanged) {
@@ -5446,7 +7580,6 @@ export function apply(ctx, config = {}) {
     }
 
     const actualDispatched = agentState.actualDispatchedTotal;
-    const maxCorrections = state.config.maxCorrectionsPerTurn ?? 2;
     const forbiddenMultiFrontReceipt = receipts.find((receipt) =>
       isForbiddenMultiFrontClose(agentState, receipt, maxDepth)
     );
@@ -5632,6 +7765,10 @@ export function apply(ctx, config = {}) {
       if (!violationCode && closedStages.length > 0) {
         for (const stage of closedStages) {
           agentState.completedWorkfrontStages.add(stage);
+          agentState.sessionHighestCompletedStage = Math.max(
+            agentState.sessionHighestCompletedStage ?? 0,
+            stage
+          );
           const receipt = receipts.find((item) => item.etapa === stage);
           if (receipt) {
             agentState.validatedWorkfrontReceipts.set(stage, receipt.raw);
@@ -5674,6 +7811,8 @@ export function apply(ctx, config = {}) {
       }
 
       if (!violationCode && !stageTransitionViolation) {
+        const turnConversationId =
+          resolveRootAgentIdForLineage(ctx, state, agent, agentState) ?? agentId;
         for (const [stage, plan] of agentState.workfrontPlans) {
           if (
             agentState.completedWorkfrontStages.has(stage) ||
@@ -5681,7 +7820,9 @@ export function apply(ctx, config = {}) {
           ) {
             continue;
           }
-          if (state.allWorkersExhausted) continue;
+          // An exhausted conversation is not asked to close a plan it cannot
+          // dispatch: the stop is already reported to its own depth=0 root.
+          if (isConversationExhausted(state, turnConversationId)) continue;
           violationCode = "WORKFRONT_RECEIPT_REQUIRED";
           violationReason = `Etapa=${stage} workfront plan (${plan.ids.join(", ")}) has no matching topology receipt; a delegated plan cannot be left unaccounted.`;
           break;
@@ -5732,96 +7873,38 @@ export function apply(ctx, config = {}) {
           : "The principal must assess the mission with a matching workfront plan and topology receipt before ending the turn. Assign bounded fronts directly to executors and broad missions to coordinators; a single local front requires no agent and closes with motivo=unica.";
     }
 
-    const isPlanRegistrationContinuation =
-      violationCode === "WORKFRONT_RECEIPT_REQUIRED" &&
-      currentTurnPlanRegistered &&
-      currentTurnPlans.some((plan) => plan.valid) &&
-      receipts.length === 0;
-    if (isPlanRegistrationContinuation) {
-      violationReason +=
-        " The plan from this completed assistant response is now registered. Continue in a later assistant response by dispatching worthwhile listed fronts, then emit a truthful matching topology receipt.";
-    }
-
     if (!violationCode) {
       return;
     }
 
-    if (
-      isPlanRegistrationContinuation ||
-      agentState.correctionCount < maxCorrections
-    ) {
-      if (!isPlanRegistrationContinuation) {
-        agentState.correctionCount += 1;
-      }
-      agentState._steeredPending = true;
-
-      const steerMessage = `[DSH Delegation Enforcement] Violation (${violationCode}): ${violationReason} Retry ${agentState.correctionCount}/${maxCorrections}: Comply with Workflows delegation policy by dispatching eligible subagents or correcting your topologia receipt.`;
-
-      const steerRecord = {
+    // Advisory only: workfront/topologia bookkeeping never denies, never steers
+    // and never triggers a correction retry. One entry per turn-stopping review.
+    recordAdvisory(state, agentState, {
+      agentId,
+      toolName: null,
+      code: violationCode,
+      reason: violationReason,
+      stage:
+        currentTurnPlans.findLast((plan) => plan.valid)?.stage ??
+        agentState.latestWorkfrontPlan?.stage ??
+        null,
+      depth: agentState.depth,
+    });
+    appendSessionRecord(
+      agent,
+      "plugin:workflows/delegation-enforcement",
+      {
+        kind: "advisory",
         agentId,
         turnIndex: agentState.turnIndex,
-        correctionCount: agentState.correctionCount,
-        reason: violationReason,
         code: violationCode,
+        reason: violationReason,
+        depth: agentState.depth,
+        mode: agentState.mode,
+        delegationsDispatched: actualDispatched,
         timestamp: Date.now(),
-        message: steerMessage,
-      };
-      state.steers.push(steerRecord);
-
-      appendSessionRecord(
-        agent,
-        "plugin:workflows/delegation-enforcement",
-        {
-          kind: "steer",
-          ...steerRecord,
-          depth: agentState.depth,
-          mode: agentState.mode,
-          delegationsDispatched: actualDispatched,
-        }
-      );
-
-      if (typeof agent?.steer === "function") {
-        await agent.steer({
-          id: newInjectedMessageId(),
-          role: "user",
-          content: [{ type: "text", text: steerMessage }],
-          source: {
-            kind: "delegation-enforcement",
-            form: "correction",
-            code: violationCode,
-            retry: agentState.correctionCount,
-          },
-        });
       }
-    } else {
-      const blockerRecord = {
-        agentId,
-        turnIndex: agentState.turnIndex,
-        code: "POLICY_VIOLATION_MAX_RETRIES",
-        violationCode,
-        reason: `Exceeded maxCorrectionsPerTurn (${maxCorrections}) for ${violationCode}: ${violationReason}`,
-        timestamp: Date.now(),
-        details: {
-          originalCode: violationCode,
-          originalReason: violationReason,
-          correctionCount: agentState.correctionCount,
-          maxCorrectionsPerTurn: maxCorrections,
-          actualDispatched,
-          depth: agentState.depth,
-          mode: agentState.mode,
-        },
-      };
-      state.violations.push(blockerRecord);
-
-      appendSessionRecord(
-        agent,
-        "plugin:workflows/delegation-enforcement",
-        {
-          kind: "violation",
-          ...blockerRecord,
-        }
-      );
-    }
+    );
   }
 
   const onAgentRequest = async (payload = {}, next) => {
@@ -5866,7 +7949,17 @@ export function apply(ctx, config = {}) {
       agent?.session?.header?.parentSession ??
       null;
     const parentState = parentId ? state.agents.get(parentId) : null;
+    const sessionRootId = resolveRootAgentIdForLineage(
+      ctx,
+      state,
+      agent,
+      agentState
+    );
     const isSeededFork = Boolean(agent?.session?.header?.isSeeded);
+    const conversationId = sessionRootId ?? agentId;
+    pruneStaleConversationExhaustion(state, {});
+    const activeRecord = getConversationExhaustion(state, conversationId);
+    const holdActive = isConversationHoldActive(activeRecord);
     const route =
       isSeededFork &&
       parentState &&
@@ -5875,25 +7968,51 @@ export function apply(ctx, config = {}) {
       !agentState.failedProvidersInStep?.has(parentState.currentProvider)
         ? resolveWorkerRouteForChild(state, parentState, "subagent_fork", {
             excludeProviders: agentState.failedProvidersInStep,
+            sessionId: conversationId,
           })
         : selectWorkerRoute(state, {
             excludeProviders: agentState.failedProvidersInStep,
+            sessionId: conversationId,
           });
-    if (!route) {
-      state.allWorkersExhausted = true;
-      state.exhaustedReason = WORKER_EXHAUSTED_MESSAGE;
-      await interruptActiveSubagents(ctx, state, agent);
-      await steerRootOnExhaustion(ctx, state, WORKER_EXHAUSTED_MESSAGE, agent);
-      const error = new Error(WORKER_EXHAUSTED_MESSAGE);
-      error.code = "ALL_WORKER_PROVIDERS_EXHAUSTED";
-      throw error;
+    if (activeRecord && !holdActive && route) {
+      // Recovery: a route is selectable again, so only this conversation's
+      // exhaustion ends (dropping the record re-arms its root).
+      clearConversationExhaustion(state, conversationId);
+    }
+    if (!route || holdActive) {
+      const conversationRecord =
+        activeRecord ?? getConversationExhaustion(state, conversationId);
+      if (conversationRecord) {
+        // A definitive wall or an unexpired safety-net hold in THIS conversation:
+        // refuse with its own reason, even though a route exists.
+        const error = new Error(conversationRecord.reason);
+        error.code = "ALL_WORKER_PROVIDERS_EXHAUSTED";
+        error.cause = conversationRecord.cause;
+        throw error;
+      }
+      // Temporary unavailability (a cooldown or a provider window) is not
+      // exhaustion: keep serving the configured route and never set the flag.
+      const fallbackRoute = resolveTemporaryFallbackWorkerRoute(
+        state,
+        conversationId
+      );
+      if (!fallbackRoute) {
+        const error = new Error(WORKER_EXHAUSTED_RETURN_REASON);
+        error.code = "NO_WORKER_ROUTE_CONFIGURED";
+        error.cause = "no_route_configured";
+        throw error;
+      }
+      agentState.currentProvider = fallbackRoute.provider;
+      agentState.currentModel = fallbackRoute.model;
+      agentState.currentReasoningEffort = fallbackRoute.reasoningEffort;
+      return {
+        ...resolved,
+        provider: fallbackRoute.provider,
+        model: fallbackRoute.model,
+        reasoningEffort: fallbackRoute.reasoningEffort,
+      };
     }
 
-    if (state.allWorkersExhausted) {
-      state.allWorkersExhausted = false;
-      state.exhaustedReason = null;
-      clearExhaustionSteerFlags(state);
-    }
     agentState.currentProvider = route.provider;
     agentState.currentModel = route.model;
     agentState.currentReasoningEffort = route.reasoningEffort;
@@ -5926,16 +8045,19 @@ export function apply(ctx, config = {}) {
       return await delegate();
     }
 
+    const sessionRootId = resolveRootAgentIdForLineage(
+      ctx,
+      state,
+      agent,
+      agentState
+    );
     const failedProvider =
       payload?.provider ??
       agentState.currentProvider ??
-      state.config?.workerProviders?.[0]?.provider ??
+      getActiveWorkerRoster(state, sessionRootId)?.[0]?.provider ??
       null;
     if (!(agentState.failedProvidersInStep instanceof Set)) {
       agentState.failedProvidersInStep = new Set();
-    }
-    if (!(agentState.transientRetriedProvidersInStep instanceof Set)) {
-      agentState.transientRetriedProvidersInStep = new Set();
     }
     if (failedProvider) {
       agentState.failedProvidersInStep.add(failedProvider);
@@ -5944,16 +8066,24 @@ export function apply(ctx, config = {}) {
     const failureMessage =
       payload?.failure?.message ??
       String(payload?.failure ?? "unknown error");
+    const conversationId = sessionRootId ?? agentId;
+    const classification = classifyProviderFailure(
+      payload?.failure,
+      failureMessage
+    );
+    pruneStaleConversationExhaustion(state, {});
+
     // A context-window overflow is NOT a provider failure: the route and the
     // account are fine and only the request is too large. Leave recovery to
     // DSH's compaction layer (it summarizes and retries) and keep the pool
     // untouched, so one oversized turn cannot cool the single worker route and
-    // falsely report ALL_WORKER_PROVIDERS_EXHAUSTED.
-    if (isContextWindowFailure(payload?.failure, failureMessage)) {
+    // falsely report ALL_WORKER_PROVIDERS_EXHAUSTED. A definitive cause outranks
+    // context-length wording, which is why the classification runs first.
+    if (classification.cause === "context_window") {
       if (!Array.isArray(state.contextWindowFailures)) {
         state.contextWindowFailures = [];
       }
-      state.contextWindowFailures.push({
+      pushCappedTelemetry(state.contextWindowFailures, {
         agentId,
         depth: agentState.depth,
         code: payload?.failure?.code ?? "CONTEXT_WINDOW_EXCEEDED",
@@ -5964,41 +8094,57 @@ export function apply(ctx, config = {}) {
       return await delegate();
     }
 
-    const isConcurrencyRefusal =
-      CONCURRENCY_LIMIT_MESSAGE_RE.test(failureMessage) ||
-      String(payload?.failure?.code ?? "").toLowerCase() ===
-        "tier_limit_exceeded";
     const configuredCooldownMs = state.config?.hasExplicitProviderCooldownMs
       ? state.config?.providerCooldownMs
       : undefined;
-    const cooldownMs = resolveProviderCooldownMs(
-      payload?.failure,
-      failureMessage,
-      configuredCooldownMs
+    // A definitive cause also honors the announced reset instant: a plan quota
+    // that resets in hours must not reopen after the default 600 s window.
+    const announcedResetWaitMs =
+      Number.isFinite(Number(classification.retryAfterMs)) &&
+      Number(classification.retryAfterMs) > 0
+        ? Number(classification.retryAfterMs)
+        : 0;
+    const cooldownMs = Math.max(
+      resolveProviderCooldownMs(
+        payload?.failure,
+        failureMessage,
+        configuredCooldownMs
+      ),
+      announcedResetWaitMs
     );
+    // A single announced instant for the notice/record: only one that is still
+    // ahead. An elapsed reset is parsed but never announced as a future fact.
+    const announcedResetAt =
+      classification.resetAt &&
+      Number.isFinite(Date.parse(classification.resetAt)) &&
+      Date.parse(classification.resetAt) > Date.now()
+        ? classification.resetAt
+        : null;
     const health = failedProvider
       ? state.providerHealth instanceof Map
         ? state.providerHealth.get(failedProvider)
         : null
       : null;
-
-    const nextRoute = selectWorkerRoute(state, {
-      excludeProviders: agentState.failedProvidersInStep,
-    });
-
-    if (health) {
+    const recordHealthFailure = ({ cool }) => {
+      if (!health) return;
       health.failures = (health.failures ?? 0) + 1;
       health.lastError = failureMessage;
-      if (isConcurrencyRefusal && nextRoute) {
-        health.status = "available";
-        health.cooldownUntil = 0;
-      } else {
-        health.status = "cooldown";
-        health.cooldownUntil = Date.now() + cooldownMs;
+      if (!cool) {
+        // Only definitive causes cool a provider now, so an active cooldown was
+        // earned by a definitive record (possibly another conversation's). A
+        // retryable blip must not downgrade it, or the staleness prune would
+        // erase that other chat's record from a global health map.
+        return;
       }
-    }
-
-    if (nextRoute) {
+      health.status = "cooldown";
+      // Keep the FURTHEST window: a 600 s credential wall must never shorten the
+      // 2 h quota reset another conversation already announced.
+      health.cooldownUntil = Math.max(
+        Number(health.cooldownUntil) || 0,
+        Date.now() + cooldownMs
+      );
+    };
+    const rotateToRoute = (nextRoute, cause) => {
       state.rotations.push({
         agentId,
         depth: agentState.depth,
@@ -6009,46 +8155,440 @@ export function apply(ctx, config = {}) {
         model: nextRoute.model,
         reasoningEffort: nextRoute.reasoningEffort,
         code: payload?.failure?.code ?? "ERROR",
+        cause,
         reason: health?.lastError ?? failureMessage,
         timestamp: Date.now(),
       });
       agentState.currentProvider = nextRoute.provider;
       agentState.currentModel = nextRoute.model;
       agentState.currentReasoningEffort = nextRoute.reasoningEffort;
-      // Retry the same step immediately; agent/request then routes it to nextRoute.
+      // Retry the same step immediately; agent/request then routes it there.
       return { kind: "retry" };
-    }
-
-    // If the last available provider hit a transient server/timeout/capacity blip,
-    // retry it once in-step before declaring all worker providers exhausted.
-    if (
-      failedProvider &&
-      isTransientProviderFailure(payload?.failure, failureMessage) &&
-      !agentState.transientRetriedProvidersInStep.has(failedProvider)
-    ) {
-      agentState.transientRetriedProvidersInStep.add(failedProvider);
-      agentState.failedProvidersInStep.delete(failedProvider);
-      if (health) {
-        health.status = "available";
-        health.cooldownUntil = 0;
-      }
-      const inPlaceRetryRoute = selectWorkerRoute(state, {
-        excludeProviders: agentState.failedProvidersInStep,
+    };
+    const stopConversation = async ({
+      cause,
+      attempts,
+      resetAt,
+      ceiling,
+      current,
+      hold = false,
+    }) => {
+      const notice = buildProviderFailureNotice({
+        cause,
+        attempts,
+        resetAt,
+        ceiling,
+        current,
       });
-      if (inPlaceRetryRoute) {
-        agentState.currentProvider = inPlaceRetryRoute.provider;
-        agentState.currentModel = inPlaceRetryRoute.model;
-        agentState.currentReasoningEffort = inPlaceRetryRoute.reasoningEffort;
-        return { kind: "retry" };
+      const alreadyExhausted = Boolean(
+        getConversationExhaustion(state, conversationId)
+      );
+      setConversationExhaustion(state, conversationId, {
+        cause,
+        code: payload?.failure?.code ?? "",
+        provider: failedProvider,
+        message: failureMessage,
+        reason: notice,
+        attempts,
+        resetAt,
+        ceiling,
+        current,
+        // A safety-net stop leaves the provider available, so only this hold
+        // keeps the gate closed for the short window the steer announced.
+        holdUntil: hold
+          ? Date.now() + DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS
+          : 0,
+      });
+      // The tree is stopped once per episode: the steer flag keeps the
+      // correction singular, and the interrupt only runs for a new episode.
+      if (!alreadyExhausted) {
+        await interruptActiveSubagents(ctx, state, agent);
       }
+      await steerRootOnExhaustion(ctx, state, notice, agent, { cause });
+      return undefined;
+    };
+
+    // 1. Definitive failures (quota, billing, credential) end immediately: no
+    // amount of retrying can refill a plan quota, an empty wallet or a dead key.
+    if (classification.definitive) {
+      recordHealthFailure({ cool: true });
+      recordProviderFailure(state, {
+        agentId,
+        provider: failedProvider,
+        cause: classification.cause,
+        definitive: true,
+        attempts: 1,
+        message: failureMessage,
+        resetAt: announcedResetAt,
+      });
+      const nextRoute = selectWorkerRoute(state, {
+        excludeProviders: agentState.failedProvidersInStep,
+        sessionId: conversationId,
+      });
+      if (nextRoute) {
+        return rotateToRoute(nextRoute, classification.cause);
+      }
+      return await stopConversation({
+        cause: classification.cause,
+        attempts: 1,
+        resetAt: announcedResetAt,
+        ceiling: classification.ceiling,
+        current: classification.current,
+      });
     }
 
-    state.allWorkersExhausted = true;
-    state.exhaustedReason = WORKER_EXHAUSTED_MESSAGE;
-    await interruptActiveSubagents(ctx, state, agent);
-    await steerRootOnExhaustion(ctx, state, WORKER_EXHAUSTED_MESSAGE, agent);
-    return undefined;
+    // 2. A concurrency refusal is backpressure, never exhaustion: the provider
+    // stays available and the informed window is respected instead of failing.
+    if (classification.cause === "concurrency") {
+      recordHealthFailure({ cool: false });
+      agentState.failedProvidersInStep.delete(failedProvider);
+      const notice = buildProviderFailureNotice({
+        cause: "concurrency",
+        attempts: 1,
+        resetAt: announcedResetAt,
+        ceiling: classification.ceiling,
+        current: classification.current,
+      });
+      recordProviderNotice(state, {
+        agentId,
+        provider: failedProvider,
+        cause: "concurrency",
+        message: notice,
+        resetAt: announcedResetAt,
+        ceiling: classification.ceiling,
+        current: classification.current,
+      });
+      recordProviderFailure(state, {
+        agentId,
+        provider: failedProvider,
+        cause: "concurrency",
+        definitive: false,
+        attempts: 1,
+        message: failureMessage,
+        resetAt: announcedResetAt,
+      });
+      // Only when the operator opted in: this switch enables waiting out the
+      // UPSTREAM refusal. It is not a local concurrency counter and it never
+      // refuses a route on its own.
+      if ((state.config?.maxConcurrentPerProvider ?? 0) > 0) {
+        const waitMs = Math.min(
+          classification.retryAfterMs || DEFAULT_CONCURRENCY_WAIT_MS,
+          state.config?.providerCooldownMs ?? DEFAULT_PROVIDER_COOLDOWN_MS
+        );
+        await waitForProviderWindow(waitMs, payload?.signal);
+        if (payload?.signal?.aborted) {
+          // The turn was cancelled while waiting: hand back to the caller
+          // instead of retrying a request nobody wants any more.
+          recordProviderWait(state, {
+            agentId,
+            provider: failedProvider,
+            waitMs,
+            cause: "concurrency",
+          });
+          return await delegate();
+        }
+        recordProviderWait(state, {
+          agentId,
+          provider: failedProvider,
+          waitMs,
+          cause: "concurrency",
+        });
+        const waitedRoute = selectWorkerRoute(state, {
+          excludeProviders: agentState.failedProvidersInStep,
+          sessionId: conversationId,
+        });
+        if (waitedRoute) {
+          // In-place retry of the same route after waiting: this is not a
+          // provider rotation, the wait is the only thing that changed.
+          agentState.currentProvider = waitedRoute.provider;
+          agentState.currentModel = waitedRoute.model;
+          agentState.currentReasoningEffort = waitedRoute.reasoningEffort;
+          return { kind: "retry" };
+        }
+      }
+      return await delegate();
+    }
+
+    // 3. A temporary model-family block is unavailability with a window: wait
+    // and resume, without ending the tree or blaming the quota. A block that
+    // never lifts still counts toward the safety net, so it cannot retry forever.
+    if (classification.cause === "family_unavailable") {
+      recordHealthFailure({ cool: false });
+      // The provider stays selectable (health available), but the failed route is
+      // kept out of THIS step's rotation so a rotation really redirects the retry.
+      const attempts = bumpProviderFailureStreak(state, {
+        conversationId,
+        provider: failedProvider,
+        turn: payload?.turn ?? null,
+        step: payload?.step ?? null,
+      });
+      const notice = buildProviderFailureNotice({
+        cause: "family_unavailable",
+        attempts,
+        resetAt: announcedResetAt,
+        ceiling: classification.ceiling,
+        current: classification.current,
+      });
+      recordProviderNotice(state, {
+        agentId,
+        provider: failedProvider,
+        cause: "family_unavailable",
+        message: notice,
+        resetAt: announcedResetAt,
+        ceiling: classification.ceiling,
+        current: classification.current,
+      });
+      recordProviderFailure(state, {
+        agentId,
+        provider: failedProvider,
+        cause: "family_unavailable",
+        definitive: false,
+        attempts,
+        message: failureMessage,
+        resetAt: announcedResetAt,
+      });
+      // Another route is worth switching to before the chat is stopped: a
+      // temporary block on one route must not end work a healthy route can do.
+      const familyExclusions = new Set(agentState.failedProvidersInStep);
+      if (failedProvider) familyExclusions.add(failedProvider);
+      const familyNextRoute = selectWorkerRoute(state, {
+        excludeProviders: familyExclusions,
+        sessionId: conversationId,
+      });
+      if (familyNextRoute) {
+        return rotateToRoute(familyNextRoute, "family_unavailable");
+      }
+      if (
+        attempts >=
+        resolveMaxConsecutiveProviderFailures(state.config ?? {})
+      ) {
+        return await stopConversation({
+          cause: "family_unavailable",
+          attempts,
+          resetAt: announcedResetAt,
+          ceiling: classification.ceiling,
+          current: classification.current,
+          hold: true,
+        });
+      }
+      return await delegate();
+    }
+
+    // 4. Every other retryable failure (transport, server, timeout, rate limit,
+    // unknown) belongs to the native retry layer. The provider is NOT evicted so
+    // the host keeps its retry budget and the route stays resolvable.
+    recordHealthFailure({ cool: false });
+    agentState.failedProvidersInStep.delete(failedProvider);
+    const attempts = bumpProviderFailureStreak(state, {
+      conversationId,
+      provider: failedProvider,
+      turn: payload?.turn ?? null,
+      step: payload?.step ?? null,
+    });
+    recordProviderFailure(state, {
+      agentId,
+      provider: failedProvider,
+      cause: classification.cause,
+      definitive: false,
+      attempts,
+      message: failureMessage,
+      resetAt: announcedResetAt,
+    });
+    // Another route is worth switching to; the failed one stays selectable for
+    // the native retry layer, so it is excluded only from THIS rotation.
+    const rotationExclusions = new Set(agentState.failedProvidersInStep);
+    if (failedProvider) rotationExclusions.add(failedProvider);
+    const nextRoute = selectWorkerRoute(state, {
+      excludeProviders: rotationExclusions,
+      sessionId: conversationId,
+    });
+    if (nextRoute) {
+      return rotateToRoute(nextRoute, classification.cause);
+    }
+    const maxConsecutive = resolveMaxConsecutiveProviderFailures(
+      state.config ?? {}
+    );
+    if (attempts >= maxConsecutive) {
+      // Safety net only: the provider has failed this many consecutive times,
+      // so the conversation stops and says exactly that, never "out of quota".
+      return await stopConversation({
+        cause: classification.cause,
+        attempts,
+        resetAt: announcedResetAt,
+        ceiling: classification.ceiling,
+        current: classification.current,
+        hold: true,
+      });
+    }
+    return await delegate();
   };
+
+  const handleCatalogRequest = async (req, res) => {
+    const sessionId = extractRequestSessionId(req);
+    const payload = await buildWorkerModelCatalog(ctx, state, sessionId);
+    return sendHttpJson(res, 200, payload);
+  };
+
+  const handleStateRequest = async (req, res) => {
+    const sessionId = extractRequestSessionId(req);
+    const defaultRoute = DEFAULT_WORKER_PROVIDERS[0];
+    const effective =
+      selectWorkerRoute(state, { sessionId }) ??
+      getSelectedWorkerRouteForSession(state, sessionId) ??
+      defaultRoute;
+    const current = getSelectedWorkerRouteForSession(state, sessionId);
+    return sendHttpJson(res, 200, {
+      ok: true,
+      sessionId,
+      current,
+      effective,
+      defaultRoute,
+    });
+  };
+
+  const handleSelectRequest = async (req, res) => {
+    if (
+      req?.method &&
+      typeof req.method === "string" &&
+      req.method.toUpperCase() !== "POST"
+    ) {
+      return sendHttpJson(res, 405, {
+        ok: false,
+        error: "Method not allowed; use POST.",
+      });
+    }
+    let body = {};
+    try {
+      body = await readHttpJsonBody(req);
+    } catch {
+      return sendHttpJson(res, 400, {
+        ok: false,
+        error: "Invalid JSON body.",
+      });
+    }
+    const defaultRoute = DEFAULT_WORKER_PROVIDERS[0];
+    const sessionId = extractRequestSessionId(req, body);
+    if (body?.reset === true || body?.route === null) {
+      setSelectedWorkerRoute(state, null, { sessionId, persist: true });
+      if (state.workerRouteStatePath && state.lastPersistOk === false) {
+        return sendHttpJson(res, 500, {
+          ok: false,
+          error: "Failed to persist worker route state.",
+        });
+      }
+      const effective =
+        selectWorkerRoute(state, { sessionId }) ??
+        getSelectedWorkerRouteForSession(state, sessionId) ??
+        defaultRoute;
+      const current = getSelectedWorkerRouteForSession(state, sessionId);
+      return sendHttpJson(res, 200, {
+        ok: true,
+        sessionId,
+        persisted: Boolean(!state.workerRouteStatePath || state.lastPersistOk),
+        current,
+        effective,
+        defaultRoute,
+      });
+    }
+    const candidate = normalizeWorkerRoute(body?.route ?? body);
+    if (!candidate) {
+      return sendHttpJson(res, 400, {
+        ok: false,
+        error: "Both provider and model are required.",
+      });
+    }
+    setSelectedWorkerRoute(state, candidate, { sessionId, persist: true });
+    if (state.workerRouteStatePath && state.lastPersistOk === false) {
+      return sendHttpJson(res, 500, {
+        ok: false,
+        error: "Failed to persist worker route state.",
+      });
+    }
+    const effective =
+      selectWorkerRoute(state, { sessionId }) ??
+      getSelectedWorkerRouteForSession(state, sessionId) ??
+      defaultRoute;
+    const current = getSelectedWorkerRouteForSession(state, sessionId);
+    return sendHttpJson(res, 200, {
+      ok: true,
+      sessionId,
+      persisted: Boolean(!state.workerRouteStatePath || state.lastPersistOk),
+      current,
+      effective,
+      defaultRoute,
+    });
+  };
+
+  state.httpHandlers = {
+    catalog: handleCatalogRequest,
+    state: handleStateRequest,
+    select: handleSelectRequest,
+  };
+
+  const registeredWebServers = new WeakSet();
+  const mountRoutesOnWebServer = (targetCtx, ws) => {
+    if (!ws || typeof ws.register !== "function") return;
+    if (registeredWebServers.has(ws)) return;
+    registeredWebServers.add(ws);
+    const routes = [
+      {
+        kind: "exact",
+        path: "/dsh-subagent-model/catalog",
+        handler: handleCatalogRequest,
+      },
+      {
+        kind: "exact",
+        path: "/dsh-subagent-model/state",
+        handler: handleStateRequest,
+      },
+      {
+        kind: "exact",
+        path: "/dsh-subagent-model/select",
+        handler: handleSelectRequest,
+      },
+    ];
+    for (const route of routes) {
+      const registerRoute = () => {
+        try {
+          const disposer = ws.register(route);
+          return typeof disposer === "function"
+            ? disposer
+            : typeof disposer?.dispose === "function"
+            ? () => disposer.dispose()
+            : () => {};
+        } catch {
+          return () => {};
+        }
+      };
+      if (typeof targetCtx?.effect === "function") {
+        try {
+          targetCtx.effect(registerRoute);
+        } catch {
+          registerRoute();
+        }
+      } else {
+        registerRoute();
+      }
+    }
+  };
+
+  const immediateWebServer = safeGetService(ctx, "webServer");
+  if (immediateWebServer) {
+    mountRoutesOnWebServer(ctx, immediateWebServer);
+  }
+  if (typeof ctx?.inject === "function") {
+    try {
+      ctx.inject(["webServer"], (webCtx) => {
+        const injectedWebServer =
+          safeGetService(webCtx, "webServer") ?? safeGetService(ctx, "webServer");
+        if (injectedWebServer) {
+          mountRoutesOnWebServer(webCtx ?? ctx, injectedWebServer);
+        }
+      });
+    } catch {
+      // Ignore if inject is unsupported on mock context
+    }
+  }
 
   state.handlers = {
     "agent/created": onAgentCreated,
@@ -6085,9 +8625,16 @@ export default {
   resolveRulesRoot,
   buildRecursiveDivisionDirective,
   shouldUseWorkerPool,
+  normalizeWorkerRoute,
+  getSelectedWorkerRouteForSession,
+  getActiveWorkerRoster,
+  setSelectedWorkerRoute,
   selectWorkerRoute,
   isTransientProviderFailure,
   resolveProviderCooldownMs,
+  classifyProviderFailure,
+  buildProviderFailureNotice,
+  DEFAULT_MAX_CONSECUTIVE_PROVIDER_FAILURES,
   isRuleFilePath,
   isContextWindowFailure,
   CONTEXT_WINDOW_ERROR_CODES,

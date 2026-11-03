@@ -5,5 +5,5 @@
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
-  "description": "Refuses a workflow whose script awaits agents sequentially instead of dispatching independent fronts in parallel"
+  "description": "Advises, without blocking, when a workflow script awaits agents sequentially instead of dispatching independent fronts in parallel"
 }

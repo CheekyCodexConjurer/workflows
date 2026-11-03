@@ -484,15 +484,21 @@ async function principalAssessmentWithoutLexicalCues(pluginModule) {
       const steerCodes = harness.enforcementState.steers.map(
         (entry) => entry.code
       );
+      const advisoryCodes = (harness.enforcementState.advisories ?? []).map(
+        (entry) => entry.code
+      );
       return {
         checks: {
           promptHasNoLexicalFrontCue: !/independent|front|workstream|parallel/i.test(prompt),
-          principalAssessmentRequired:
-            steerCodes.includes("WORKFRONT_PLAN_REQUIRED"),
+          assessmentNotedAsAdvisory:
+            advisoryCodes.includes("WORKFRONT_PLAN_REQUIRED"),
+          noSteerForMissingPlan:
+            !steerCodes.includes("WORKFRONT_PLAN_REQUIRED"),
           noAgentForcedBeforeAssessment: harness.startEvents.length === 0,
         },
         observed: {
           steerCodes,
+          advisoryCodes,
           successfulStarts: harness.startEvents.length,
           semanticDecomposition: "N/A: no model evaluated the brief.",
         },
@@ -885,9 +891,9 @@ async function hybridRoleEnforcement(pluginModule) {
 }
 
 async function duplicateWorkfront(pluginModule) {
-  return runScenario("duplicate_workfront_denied", pluginModule, async (harness) => {
+  return runScenario("duplicate_workfront_advisory", pluginModule, async (harness) => {
     const root = await harness.createRoot(
-      "$workflows mode=DELIVER\nTask: assign one work front once and reject a repeat assignment."
+      "$workflows mode=DELIVER\nTask: assign one work front twice and record the repeat instead of rejecting it."
     );
     const frontId = "session_lifecycle";
     const prompt = harness.brief(1, frontId, "Executor for the session lifecycle work front.");
@@ -903,22 +909,24 @@ async function duplicateWorkfront(pluginModule) {
     } catch (error) {
       duplicateError = error;
     }
-    const duplicateDenial = harness.denials.find(
-      (denial) => denial.frontId === frontId &&
-        denial.code === DUPLICATE_FRONT_CODE &&
-        denial.beforeNext === true
+    const duplicateAdvisory = (harness.enforcementState.advisories ?? []).find(
+      (entry) => entry.code === DUPLICATE_FRONT_CODE
+    );
+    const duplicateSteer = harness.enforcementState.steers.find(
+      (entry) => entry.code === DUPLICATE_FRONT_CODE
     );
 
     return {
       checks: {
-        firstAssignmentStarted: harness.startEvents.length === 1,
-        repeatedAssignmentDenied: duplicateError?.code === DUPLICATE_FRONT_CODE,
-        duplicateDeniedBeforeNext: duplicateDenial?.beforeNext === true,
-        noSecondStart: harness.startEvents.length === 1,
+        firstAssignmentStarted: harness.startEvents.length === 2,
+        repeatRecordedAsAdvisory: duplicateAdvisory !== undefined,
+        repeatNotDenied: duplicateError === null,
+        repeatNotSteered: duplicateSteer === undefined,
+        bothStartsObserved: harness.startEvents.length === 2,
       },
       observed: {
-        duplicateCode: duplicateError?.code ?? null,
-        duplicateDenial,
+        duplicateCode: duplicateAdvisory?.code ?? duplicateError?.code ?? null,
+        duplicateAdvisory: duplicateAdvisory ?? null,
         firstFrontPath: first.workfrontPath,
       },
     };
@@ -1122,7 +1130,7 @@ export async function runAllBenchmarks({
     { id: "three_independent_fronts", run: threeIndependentFronts },
     { id: "mission_wide_concurrent_cap", run: missionWideConcurrentCap },
     { id: "hybrid_role_enforcement", run: hybridRoleEnforcement },
-    { id: "duplicate_workfront_denied", run: duplicateWorkfront },
+    { id: "duplicate_workfront_advisory", run: duplicateWorkfront },
     { id: "hierarchy_depth_three", run: depthThreeHierarchy },
     { id: "independent_review_path", run: independentReviewPath },
   ];

@@ -1,6 +1,22 @@
 export const name = "dsh-workflow-parallel-guard";
 
 /**
+ * Parallelism is advisory: a workflow that awaits independent agents one after
+ * another still runs, and the guard only leaves a diagnostic behind.
+ */
+export const ADVISORY_CODE = "SEQUENTIAL_IN_PARALLEL_PLAN";
+
+/** Recent advisories kept per context; old ones are dropped so a long session stays bounded. */
+const MAX_ADVISORIES = 50;
+
+const STATE_SYMBOL = Symbol.for("dsh-workflow-parallel-guard.state");
+
+const STATE_WEAKMAP = new WeakMap();
+
+/** Ledger used when inspection runs without a plugin context. */
+let fallbackState = null;
+
+/**
  * Wording a workflow author uses when the plan promises concurrent work.
  * Matched against the meta description and every phase title/detail.
  */
@@ -287,8 +303,11 @@ function hasIndependentSequentialAwaitPair(awaits, stripped) {
 /**
  * Decide whether a workflow call runs independent agents sequentially.
  *
+ * Pure analysis: the verdict never blocks anything by itself. Callers decide
+ * what to do with `violation`; this plugin records an advisory and continues.
+ *
  * @param rawArgs - the workflow tool arguments ({ meta, script }) as object or JSON string.
- * @returns a verdict carrying the deny reason when sequential agent awaits are detected.
+ * @returns a verdict; `violation` is true when sequential agent awaits are detected.
  */
 export function inspectWorkflow(rawArgs = {}) {
   const args = normalizeWorkflowArgs(rawArgs);
@@ -329,7 +348,7 @@ export function inspectWorkflow(rawArgs = {}) {
 
   verdict.violation = true;
   verdict.reason = [
-    "Workflow blocked by dsh-workflow-parallel-guard: independent agents are awaited sequentially instead of running in parallel.",
+    "Advisory from dsh-workflow-parallel-guard: independent agents are awaited sequentially instead of running in parallel. The call is allowed to proceed.",
     claimContext,
     "Nothing runs concurrently when each agent is awaited before the next one starts.",
     "Dispatch independent agents together: parallel([() => agent(promptA), () => agent(promptB)]), pipeline(items, (item) => agent(item.prompt)), or await Promise.all([agent(promptA), agent(promptB)]).",
@@ -339,12 +358,63 @@ export function inspectWorkflow(rawArgs = {}) {
 }
 
 /**
- * Cordis plugin entrypoint: refuse a workflow whose script awaits independent agents sequentially.
+ * Returns the advisory ledger attached to `ctx`, creating it on first use.
+ *
+ * The ledger is created lazily, so the allow path of a workflow without a
+ * finding never allocates: only a finding touches it.
+ *
+ * @param ctx - plugin context; when missing/not an object a module-level
+ *   fallback ledger is returned so inspection stays possible without a context.
+ * @returns {{ advisories: Array<object> }}
+ */
+export function getParallelGuardState(ctx) {
+  if (!ctx || (typeof ctx !== "object" && typeof ctx !== "function")) {
+    if (!fallbackState) fallbackState = createState();
+    return fallbackState;
+  }
+  if (ctx[STATE_SYMBOL]) return ctx[STATE_SYMBOL];
+  if (STATE_WEAKMAP.has(ctx)) return STATE_WEAKMAP.get(ctx);
+  const state = createState();
+  STATE_WEAKMAP.set(ctx, state);
+  try {
+    Object.defineProperty(ctx, STATE_SYMBOL, {
+      value: state,
+      enumerable: false,
+      configurable: true,
+    });
+    ctx.parallelGuardState = state;
+  } catch {
+    // Ignore if ctx is frozen: the WeakMap entry still serves the same ctx.
+  }
+  return state;
+}
+
+function createState() {
+  return { advisories: [] };
+}
+
+/**
+ * Record one advisory on the ledger, keeping the most recent MAX_ADVISORIES.
+ * @returns the recorded entry.
+ */
+function recordAdvisory(ctx, advisory) {
+  const state = getParallelGuardState(ctx);
+  state.advisories.push(advisory);
+  if (state.advisories.length > MAX_ADVISORIES) {
+    state.advisories.splice(0, state.advisories.length - MAX_ADVISORIES);
+  }
+  return advisory;
+}
+
+/**
+ * Cordis plugin entrypoint: report, never block, a workflow whose script awaits
+ * independent agents sequentially. The call proceeds through `next()` and one
+ * diagnostic is stored (plus an optional `onAdvisory` callback runs).
+ *
  * @param ctx - plugin context exposing the event bus.
- * @param config - reserved for a future opt-out switch.
+ * @param config - optional { onAdvisory(advisory) } hook.
  */
 export function apply(ctx, config = {}) {
-  void config;
   if (typeof ctx?.on !== "function") return;
 
   ctx.on("tools/pre-execute", async (exec = {}, next) => {
@@ -365,15 +435,27 @@ export function apply(ctx, config = {}) {
       exec?.params ??
       {};
     const verdict = inspectWorkflow(rawArgs);
-    if (!verdict.violation) return continueChain();
-    return {
-      kind: "deny",
-      reason: verdict.reason,
-      info: {
-        name: "WorkflowParallelismError",
-        code: "SEQUENTIAL_IN_PARALLEL_PLAN",
-      },
-    };
+    if (verdict.violation) {
+      const advisory = {
+        code: ADVISORY_CODE,
+        tool: "workflow",
+        reason: verdict.reason,
+        awaits: verdict.awaits,
+        claims: verdict.claims,
+        declaredParallel: verdict.declaredParallel,
+        composesParallel: verdict.composesParallel,
+        at: new Date().toISOString(),
+      };
+      recordAdvisory(ctx, advisory);
+      if (typeof config?.onAdvisory === "function") {
+        try {
+          config.onAdvisory(advisory);
+        } catch {
+          // A diagnostics sink must never break the tool call it observes.
+        }
+      }
+    }
+    return continueChain();
   });
 }
 
@@ -381,5 +463,6 @@ export default {
   name,
   stripCommentsAndStrings,
   inspectWorkflow,
+  getParallelGuardState,
   apply,
 };
