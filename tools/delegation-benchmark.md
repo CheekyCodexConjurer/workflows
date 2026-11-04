@@ -24,7 +24,7 @@
 | principal_assessment_without_lexical_cues | 使用未包含“独立前线”提示词的宽任务 brief，不提供计划或回执后结束主代理回合。 | 候选版本把缺计划的评估记为 `WORKFRONT_PLAN_REQUIRED` advisory；不因缺计划 steer，也不强制启动子代理。基线可显示旧词面检测的漏判。 |
 | three_independent_fronts | 用三个不同的 front ID 声明并启动三个独立兄弟前线，在结束前保持所有 session 运行。 | 三个启动均由插件 hook 放行；运行时路径不同且互不为祖先；测得并发峰值至少为两个；结束事件与启动事件可分别统计。Fixture 自己声明这些范围独立。 |
 | mission_wide_concurrent_cap | 并发申请 21 个不同前线，等待 20 个活动槽释放后再启动新前线。 | 峰值不超过 20；超额申请由插件在 `next()` 前拒绝；槽位释放后新前线可启动，证明不存在累计创建上限。Fixture 声明独立性，hook 时间不是任务性能。 |
-| hybrid_role_enforcement | 根代理直派执行者并委派宽使命给协调者；协调者再派执行者；`depth<3` 执行者发现本线内 2–3 条独立子前线并尝试下拆；独立审查者尝试写入、运行 shell、调用未知工具和扩树。 | 运行时持久化 principal/coordinator/executor/reviewer；协调者可派工；`depth<3` 的执行者下拆放行，仅记 `ROLE_DELEGATION_DENIED` advisory 而不阻断；审查者在 `next()` 前被拒绝写入、shell 与非 reviewer 委派，只读且与作者分支独立。Fixture 不产生模型质量结论。 |
+| hybrid_role_enforcement | 根代理直派执行者并委派宽使命给协调者；协调者再派执行者；`depth<3` 执行者发现独立子前线并尝试下拆；独立审查者尝试写入、扩树与非 reviewer 委派。 | 运行时持久化 principal/coordinator/executor/reviewer；协调者可派工；`depth<3` 的执行者下拆放行，仅记 `ROLE_DELEGATION_DENIED` advisory 而不阻断；审查者在 `next()` 前被拒绝写入与非 reviewer 委派，只读且与作者分支独立。Fixture 不产生模型质量结论。 |
 | duplicate_workfront_advisory | 启动并结束一个 workfront，再以相同 brief 和路径申请一次。 | 第二次调用被放行并产生第二个 start，同时记录一条 `DUPLICATE_WORKFRONT_ASSIGNMENT` advisory；不拒绝、不 steer。 |
 | hierarchy_depth_three | 沿一个分支逐层声明两个独立子前线，建立可观察到 depth=3 的树，再从 depth=3 尝试派生子代理。 | depth=3 已实际启动；depth=4 没有 start，且插件或模拟的 native depth 边界给出拒绝。该 fixture 树只用于验证边界，不是策略要求的固定树形。 |
 | independent_review_path | 先启动并结束实现者，再启动一个单独、只读、同级的集成审查 session。 | reviewer 与 author 是不同 session，reviewer 不在 author 的子树中，且具有只读标记。审查 verdict 和结果质量仍为 N/A。 |
