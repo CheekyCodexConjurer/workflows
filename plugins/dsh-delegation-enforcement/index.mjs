@@ -1468,7 +1468,19 @@ export function buildRecursiveDivisionDirective(
       ? "As the principal, role=executor at depth=1 suits atomic or small scopes (<5 files, no multiple subdomains); a broad mapping, multi-module diagnosis, implementation with multiple deliverables, or a scope of >=5 files is usually better as role=coordinator at depth=1, and reviews as role=reviewer. Assign bounded fronts directly to executors and broad missions to coordinators; choose the smallest structure that preserves useful parallel work. "
       : role === "reviewer"
       ? "As an independent reviewer, stay read-only and delegate materially independent audit fronts only to reviewer children; retain responsibility for the integrated review. "
-      : "As a coordinator, assess your assigned mission and delegate each materially independent front whose parallel value exceeds coordination cost. Executors complete their assigned front without creating child trees. ";
+      : "As a coordinator, assess your assigned mission and delegate each materially independent front whose parallel value exceeds coordination cost. Executors complete a bounded front directly, and at depth<3 may split into 2-3 child fronts only if they discover genuinely independent subfronts inside their assigned scope. ";
+  // One ladder for every stage: a depth=2 front that still spans independent
+  // parts becomes a coordinator and reaches depth=3 executors; a bounded depth=2
+  // front stays an executor and finishes locally. Reviewers mirror the rule with
+  // terminal reviewer children, so no stage silently stops at depth=2.
+  const roleLadder =
+    Number(depth) >= 1 && Number(depth) < Number(maxDepth)
+      ? role === "coordinator"
+        ? "The same rule bounds diagnosis, implementation, and fixes: a depth=1 coordinator assigns role=coordinator to a depth=2 front that still spans 2-3 independent parts (for example store + route, or state + UI) so it delegates atomic tasks to depth=3 role=executor children, and assigns role=executor to a depth=2 front that is already a single bounded module or file so that front completes locally; a depth=2 coordinator dispatches 2-3 terminal depth=3 role=executor children for genuinely independent atomic parts, and otherwise completes an atomic front locally. "
+        : role === "reviewer"
+        ? "The same rule bounds audit fronts: a depth=2 reviewer splits to 2-3 terminal depth=3 reviewers only when its subdomain still has genuinely distinct audit fronts, and audits a bounded subdomain locally at depth=2; depth=3 reviewers stay read-only and audit one bounded contract or slice. "
+        : ""
+      : "";
   const waveGuidance =
     Number(depth) === 0
       ? "There is no minimum number of agents; a wave of 5-10 helps only when the work supports it. Reuse an inactive compatible agent or existing context for assigned work. "
@@ -1482,6 +1494,7 @@ export function buildRecursiveDivisionDirective(
   return (
     "VALUE-BASED DELEGATION GUIDANCE: " +
     assignment +
+    roleLadder +
     "Look for material, independently verifiable work fronts with no unresolved dependencies. " +
     "Delegating a front is worth it when its parallel execution has greater expected value than its coordination cost; merge small or overlapping work into one front. " +
     waveGuidance +
@@ -1506,11 +1519,25 @@ export function buildChildPromptDelegationFooter(mode, childDepth, maxDepth, rol
   }
   const nextDepth = depth + 1;
   const modeName = String(mode ?? "DELIVER").toUpperCase();
-  const childRole = role === "reviewer" ? "reviewer" : "executor";
-  const childRoleGuidance =
-    role === "reviewer"
-      ? "Reviewer children stay role=reviewer."
-      : "role=executor suits bounded fronts; role=coordinator suits a broad front that still needs decomposition.";
+  // The recommended child role follows the remaining depth, not the parent role:
+  // a depth=2 front may still be a coordinator that reaches depth=3 executors,
+  // while the terminal hop is always a bounded executor/reviewer. Pre-filling
+  // role=executor at depth=1 used to strand every non-review stage at depth=2.
+  const atTerminalDepth = nextDepth >= depthLimit;
+  let childRole;
+  let childRoleGuidance;
+  if (role === "reviewer") {
+    childRole = "reviewer";
+    childRoleGuidance = atTerminalDepth
+      ? `Reviewer children stay role=reviewer; depth=${depthLimit} is terminal and audits one bounded contract or slice (2-3 children per depth=${depth} reviewer).`
+      : `Reviewer children stay role=reviewer; a depth=${nextDepth} reviewer splits to 2-3 terminal depth=${depthLimit} reviewers only when its subdomain still has genuinely distinct audit fronts, and audits a bounded subdomain locally at depth=${nextDepth}.`;
+  } else if (atTerminalDepth) {
+    childRole = "executor";
+    childRoleGuidance = `At terminal depth=${depthLimit}, children are role=executor for atomic diagnosis, implementation, or fix tasks (2-3 children per depth=${depth} coordinator).`;
+  } else {
+    childRole = "coordinator|executor";
+    childRoleGuidance = `Choose role=coordinator at depth=${nextDepth} when a front (diagnosis, implementation, or fix) still spans 2-3 independent parts (e.g., store + route, state + UI) so it can delegate atomic tasks to depth=${depthLimit} executors; choose role=executor when the depth=${nextDepth} front is already a single bounded module or file.`;
+  }
   return [
     `[WORKFLOWS DELEGATION GUIDANCE — DEPTH=${depth}/${depthLimit} ROLE=${role}]`,
     `Splitting is optional. When the assigned scope contains at least two genuinely independent subdomains and parallel execution has worthwhile gain, dividing it usually pays off; a genuinely atomic or indivisible single-front scope stays local.`,
@@ -3442,6 +3469,7 @@ const ADVISORY_CODES = new Set([
   "MULTI_FRONT_DELEGATION_REQUIRED",
   "BRIEF_FORBIDS_DELEGATION",
   "COORDINATOR_ROLE_REQUIRED",
+  "ROLE_DELEGATION_DENIED",
   "WORKFRONT_DISPATCH_REQUIRED",
   "WORKFRONT_ADMISSION_REQUIRED",
   "SEQUENTIAL_IN_PARALLEL_PLAN",
@@ -5973,7 +6001,7 @@ export function apply(ctx, config = {}) {
           ? "Independent Reviewer (read-only; may delegate independent audit fronts to reviewers)"
           : agentState.depth >= maxDepth
           ? `Terminal Executor (depth=${maxDepth} cutoff: subagent spawning forbidden)`
-          : "Executor (assigned scope; child spawning forbidden)";
+          : "Executor (assigned bounded scope; completes directly unless 2-3 independent subfronts emerge)";
       const terminalReceiptGuidance =
         agentState.isWorkflows &&
         ["DELIVER", "DEBUG", "RESEARCH"].includes(agentState.mode) &&
@@ -6234,26 +6262,6 @@ export function apply(ctx, config = {}) {
       ) {
         agentState.role = "executor";
       }
-      if (
-        agentState.role !== "principal" &&
-        agentState.role !== "coordinator" &&
-        agentState.role !== "reviewer"
-      ) {
-        const reason =
-          `Delegation blocked by dsh-delegation-enforcement: role=${agentState.role} cannot create child agents. Executors complete their assigned front without creating child trees.`;
-        state.toolBlocks.push({
-          agentId,
-          toolName,
-          code: "ROLE_DELEGATION_DENIED",
-          reason,
-          timestamp: Date.now(),
-        });
-        return {
-          kind: "deny",
-          reason,
-          info: { name: "DelegationRoleError", code: "ROLE_DELEGATION_DENIED" },
-        };
-      }
     }
 
     // Capacity admission: every child-creating call reserves before next(), with
@@ -6389,6 +6397,19 @@ export function apply(ctx, config = {}) {
       // Advisory workfront-plan bookkeeping. None of these paths deny, steer or
       // cancel; each appends exactly one advisory and the call continues.
       const advisoryOnlyChecks = [];
+      // Executors own a bounded front and normally complete it directly; the
+      // escape valve keeps a discovered 2-3 subfront split legal while recording
+      // the role deviation as a diagnostic, never as a block.
+      if (
+        agentState.role !== "principal" &&
+        agentState.role !== "coordinator" &&
+        agentState.role !== "reviewer"
+      ) {
+        advisoryOnlyChecks.push([
+          "ROLE_DELEGATION_DENIED",
+          `Role=${agentState.role} at depth=${agentState.depth} delegated a child agent; executors normally complete bounded fronts directly and split at depth<${maxDepth} only when genuinely independent subfronts emerge inside their scope.`,
+        ]);
+      }
       if (!plan || !plan.valid) {
         advisoryOnlyChecks.push([
           "WORKFRONT_PLAN_REQUIRED",

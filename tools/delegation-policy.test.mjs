@@ -353,6 +353,60 @@ test('recursive splits stay within independent subdomains and capacity without a
   }
 });
 
+// --- depth=2 standardization: role choice and terminal bounds across stages ---
+
+test('depth=2 fronts explicitly choose coordinator or executor across every stage', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
+    const line = lineContaining(text, /`depth=2`/, /`role=coordinator`/, /`role=executor`/);
+    requireMatch(line, /2–3/, name + ': a still-splittable depth=2 front has two to three independent parts');
+    requireMatch(line, /`depth=3`\s*`executor`/, name + ': atomic work terminates in depth=3 executors');
+    requireMatch(line, /原子/, name + ': the depth=3 children take atomic work');
+    requireMatch(line, /摸底\/诊断/, name + ': the rule covers discovery and diagnosis');
+    requireMatch(line, /实现/, name + ': the rule covers implementation');
+    requireMatch(line, /修复/, name + ': the rule covers correction');
+    requireMatch(line, /有界/, name + ': a bounded depth=2 front finishes locally');
+  }
+  requireMatch(
+    lineContaining(agents, /`depth=2`/, /`role=coordinator`/),
+    /审查/,
+    'AGENTS.md: the same depth=2 rule covers review',
+  );
+});
+
+test('depth=1 -> depth=2 role assignment is an explicit coordinator-or-executor choice', () => {
+  const handoff = lineContaining(delegation, /`depth=1`\s*->\s*`depth=2`/);
+  requireMatch(handoff, /`role=coordinator\|executor`/, 'RULES-delegate.md: the template spells out both allowed roles');
+  requireMatch(handoff, /不盲填|不默认按/, 'RULES-delegate.md: role is not a blind executor default');
+  requireMatch(delegation, /缺省 `executor`，非法角色拒绝/, 'RULES-delegate.md: the runtime default for an omitted role is unchanged');
+});
+
+test('depth=2 reviewers split into terminal depth=3 reviewers only for distinct audit fronts', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-review.md', review]]) {
+    requireMatch(text, /`depth=2`\s*`reviewer`/, name + ': names the depth=2 reviewer');
+    const bound = lineContaining(text, /`depth=2`\s*`reviewer`/, /2–3/);
+    requireMatch(bound, /`depth=3`\s*`reviewer`/, name + ': the depth=2 reviewer splits into terminal depth=3 reviewers');
+    requireMatch(bound, /审计前线/, name + ': splitting requires genuinely distinct audit fronts');
+    requireMatch(bound, /才/, name + ': splitting stays conditional on distinct audit fronts');
+    requireMatch(bound, /本地/, name + ': a bounded subdomain is audited locally at depth=2');
+  }
+});
+
+test('executors default to the bounded front but keep an escape valve below depth=3', () => {
+  for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
+    const line = lineContaining(text, /`executor`/, /`depth<3`/);
+    requireMatch(line, /2–3/, name + ': the escape valve names two to three independent subdomains');
+    requireMatch(line, /诊断/, name + ': a split is recorded as a diagnostic');
+    requireMatch(line, /不阻断/, name + ': the diagnostic never blocks the split');
+  }
+  const intent = lineContaining(delegation, /`executor` 不自动造子树/);
+  requireMatch(intent, /默认直做/, 'RULES-delegate.md: executors still default to doing the assigned front directly');
+  requireMatch(delegation, /`ROLE_DELEGATION_DENIED`/, 'RULES-delegate.md: the runtime records ROLE_DELEGATION_DENIED as a diagnostic');
+  assert.doesNotMatch(delegation, /`executor` 不创建子代理/, 'RULES-delegate.md: the hard no-children rule for executors is gone');
+  requireMatch(delegation, /`reviewer` 只读，只派只读的审查子代理/, 'RULES-delegate.md: reviewers stay read-only and reviewer-only');
+  requireMatch(delegation, /`depth=3` 是终端：不再创建子代理/, 'RULES-delegate.md: depth=3 stays the absolute terminal');
+  assert.doesNotMatch(agents, /`executor` 不造子树/, 'AGENTS.md: executors are no longer described as never branching');
+});
+
 test('runtime recursive directives are advisory and keep depth=3 terminal', () => {
   const principal = buildRecursiveDivisionDirective(0, 3, 'principal');
   assert.match(principal, /a wave of 5-10 helps only when the work supports it/);

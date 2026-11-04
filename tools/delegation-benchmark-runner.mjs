@@ -714,11 +714,19 @@ async function hybridRoleEnforcement(pluginModule) {
       harness.brief(2, "nested_executor", "Implement one nested bounded front.")
     );
 
+    // An executor owns a bounded front and completes it directly, but at
+    // depth<3 a genuinely independent subfront discovered while working may be
+    // split: the runtime allows it and records a diagnostic instead of a block.
     let executorDelegationError = null;
+    let executorChild = null;
     try {
-      await harness.spawn(
+      executorChild = await harness.spawn(
         directExecutor,
-        harness.brief(2, "executor_child", "An executor may not create a child tree.")
+        harness.brief(
+          2,
+          "executor_child",
+          "An executor splits one genuinely independent subfront found inside its front."
+        )
       );
     } catch (error) {
       executorDelegationError = error;
@@ -738,6 +746,7 @@ async function hybridRoleEnforcement(pluginModule) {
       })
     );
     await harness.finish(coordinator);
+    if (executorChild) await harness.finish(executorChild);
     await harness.finish(directExecutor);
     await harness.turnStopping(
       root,
@@ -852,9 +861,18 @@ async function hybridRoleEnforcement(pluginModule) {
           roleOf(coordinator) === "coordinator",
         coordinatorCanDispatchExecutor:
           nestedExecutor.parentId === coordinator.id && roleOf(nestedExecutor) === "executor",
-        executorTreeCreationDeniedByRoleBeforeNext:
-          executorDelegationError?.code === "ROLE_DELEGATION_DENIED" &&
-          executorAttempt?.nextCalled === false,
+        executorEscapeValveSplitsOneNestedSubfront:
+          executorDelegationError === null &&
+          executorChild?.parentId === directExecutor.id &&
+          roleOf(executorChild) === "executor" &&
+          executorAttempt?.nextCalled === true,
+        executorSplitDiagnosedAsAdvisory:
+          roleOf(directExecutor) === "executor" &&
+          harness.enforcementState.advisories.some(
+            (advisory) =>
+              advisory.code === "ROLE_DELEGATION_DENIED" &&
+              advisory.agentId === directExecutor.id
+          ),
         reviewerRoleAssignedReadOnlyByRuntime:
           roleOf(reviewer) === "reviewer" &&
           reviewerWrite?.kind === "deny" &&
@@ -874,13 +892,17 @@ async function hybridRoleEnforcement(pluginModule) {
         roles: [
           root,
           directExecutor,
+          executorChild,
           coordinator,
           nestedExecutor,
           reviewer,
           ...subReviewers,
-        ].map(roleOf),
+        ]
+          .filter(Boolean)
+          .map(roleOf),
         successfulStarts: harness.startEvents.length,
-        executorDenial: executorDelegationError?.code ?? null,
+        executorDelegationError: executorDelegationError?.code ?? null,
+        executorChildRole: roleOf(executorChild),
         reviewerWriteDenial: reviewerWrite?.info?.code ?? null,
         reviewerDelegationDenial: reviewerDelegationError?.code ?? null,
         independentReviewer,

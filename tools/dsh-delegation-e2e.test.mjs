@@ -2344,7 +2344,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     );
   });
 
-  it("Scenario G (Assigned roles): principal may dispatch executors or coordinators, and an executor cannot create children", async () => {
+  it("Scenario G (Assigned roles): principal may dispatch executors or coordinators, and an executor may split a discovered subfront at depth<maxDepth", async () => {
     const harness = createDshRuntimeHarness();
     const root = await harness.createSessionAgent({
       id: "role-principal",
@@ -2372,9 +2372,9 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
           turn: 2,
         });
         assert.equal(executor.runtimeDelegationContext.role, "executor");
-        declareWorkfronts(executor, 1, ["executor_must_not_delegate"]);
+        declareWorkfronts(executor, 1, ["executor_escape_front"]);
         let nextCalls = 0;
-        const denied = await harness.ctx.emit(
+        const escaped = await harness.ctx.emit(
           "tools/pre-execute",
           {
             agent: executor,
@@ -2383,8 +2383,8 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
               prompt: delegatedBrief(
                 "DELIVER",
                 2,
-                "executor_must_not_delegate",
-                "coordinator"
+                "executor_escape_front",
+                "Role: Executor"
               ),
             },
           },
@@ -2393,9 +2393,21 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
             return { kind: "allow" };
           }
         );
-        assert.equal(denied.kind, "deny");
-        assert.equal(denied.info.code, "ROLE_DELEGATION_DENIED");
-        assert.equal(nextCalls, 0, "executor delegation is denied before next()");
+        assert.equal(
+          escaped.kind,
+          "allow",
+          "an executor at depth=1 may split a genuinely independent subfront"
+        );
+        assert.equal(nextCalls, 1, "the escape valve reaches next()");
+        assert.equal(executor.runtimeDelegationContext.role, "executor");
+        assert.ok(
+          advisoryCodes(harness.enforcementState, executor.id).includes(
+            "ROLE_DELEGATION_DENIED"
+          ),
+          `the executor split is diagnosed: ${JSON.stringify(
+            advisoryCodes(harness.enforcementState, executor.id)
+          )}`
+        );
         return { role: executor.runtimeDelegationContext.role };
       },
     });

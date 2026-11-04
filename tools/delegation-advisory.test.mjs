@@ -474,7 +474,7 @@ test("advisory: a divisible scope closed locally with a single-front receipt is 
 // ---------------------------------------------------------------------------
 // 8. Hard protections still bite.
 // ---------------------------------------------------------------------------
-test("hard: capacity denies at the limit even with no plan, and reviewer/executor/role/depth protections still deny", async () => {
+test("hard: capacity denies at the limit even with no plan, reviewer/depth protections still deny, and an executor split is diagnosed", async () => {
   // 8a. Capacity is enforced without any declared plan.
   const capacityCtx = createMockCtx();
   apply(capacityCtx, { maxActiveSubagents: 2 });
@@ -561,7 +561,9 @@ test("hard: capacity denies at the limit even with no plan, and reviewer/executo
   assert.equal(reviewerShell.info.code, "REVIEWER_READ_ONLY_TOOL_DENIED");
   assert.equal(shellNextCalls, 0);
 
-  // 8d. An executor cannot create children.
+  // 8d. An executor at depth<maxDepth may delegate a front it discovered while
+  // working: the escape valve reaches next(), and the role deviation is only
+  // diagnosed. Depth=3 keeps its hard block (8b above).
   const executor = createAgent(
     "adv-executor-1",
     1,
@@ -582,9 +584,17 @@ test("hard: capacity denies at the limit even with no plan, and reviewer/executo
       return { kind: "allow" };
     }
   );
-  assert.equal(executorSpawn.kind, "deny", "executors never create a child tree");
-  assert.equal(executorSpawn.info.code, "ROLE_DELEGATION_DENIED");
-  assert.equal(executorNextCalls, 0);
+  assert.equal(
+    executorSpawn.kind,
+    "allow",
+    "an executor at depth<maxDepth may split a genuinely independent subfront"
+  );
+  assert.equal(executorNextCalls, 1, "the escape valve reaches next()");
+  assert.ok(
+    advisoryCodesFor(hardState, executor.id).includes("ROLE_DELEGATION_DENIED"),
+    "the executor delegation is diagnosed instead of blocked"
+  );
+  assert.equal(hardState.agents.get(executor.id).role, "executor");
 
   // 8e. A reviewer cannot spawn a non-reviewer child.
   declarePlan(reviewer, hardState, 1, ["audit_child"]);
@@ -607,11 +617,11 @@ test("hard: capacity denies at the limit even with no plan, and reviewer/executo
   assert.equal(reviewerChild.info.code, "REVIEWER_CHILD_ROLE_REQUIRED");
   assert.equal(reviewerChildNextCalls, 0);
 
-  // None of the hard denials may be softened into an advisory.
+  // The remaining hard denials may still never be softened into an advisory;
+  // only the executor role deviation at depth<maxDepth became a diagnostic.
   for (const code of [
     "DEPTH_LIMIT_REACHED",
     "REVIEWER_READ_ONLY_TOOL_DENIED",
-    "ROLE_DELEGATION_DENIED",
     "REVIEWER_CHILD_ROLE_REQUIRED",
     "ACTIVATION_LIMIT_REACHED",
   ]) {
@@ -1079,7 +1089,9 @@ test("hard: an executor admitted by its parent cannot be promoted to coordinator
   assert.equal(executorState.role, "executor", "later text cannot promote an executor");
   assert.equal(executorState.isCoordinator, false);
 
-  // The behavioural consequence: an executor still cannot create children.
+  // The behavioural consequence: the role stays executor, and delegation is the
+  // documented depth<maxDepth escape valve, so the call proceeds with one
+  // diagnostic instead of a block.
   const spawnDecision = await ctx.emit(
     "tools/pre-execute",
     {
@@ -1089,8 +1101,13 @@ test("hard: an executor admitted by its parent cannot be promoted to coordinator
     },
     async () => ({ kind: "allow" })
   );
-  assert.equal(spawnDecision.kind, "deny");
-  assert.equal(spawnDecision.info.code, "ROLE_DELEGATION_DENIED");
+  assert.equal(spawnDecision.kind, "allow");
+  assert.equal(executorState.role, "executor", "the escape valve never promotes the role");
+  assert.equal(executorState.isCoordinator, false);
+  assert.ok(
+    advisoryCodesFor(state, executor.id).includes("ROLE_DELEGATION_DENIED"),
+    "the executor's split is recorded as a diagnostic"
+  );
 });
 
 test("hard: a cold-resumed child keeps the persisted admission role", async () => {

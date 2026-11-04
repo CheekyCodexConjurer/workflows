@@ -8397,3 +8397,416 @@ test("79. Family needs a temporary context, per-interval limits are not plan quo
   assert.equal(record.reason.includes(pastIso), false);
 });
 
+test("80. depth=2 fronts choose coordinator or executor, and depth=3 stays terminal for every role", async () => {
+  const buildFooter = enforcement.buildChildPromptDelegationFooter;
+  const buildDirective = enforcement.buildRecursiveDivisionDirective;
+  assert.equal(typeof buildFooter, "function");
+  assert.equal(typeof buildDirective, "function");
+  const footerCount = (text) =>
+    (String(text).match(/\[WORKFLOWS DELEGATION GUIDANCE/g) ?? []).length;
+
+  // 1. depth=1 -> depth=2 coordinator: an explicit coordinator|executor choice.
+  // The old footer pre-filled role=executor, so children copied it verbatim,
+  // spawned a depth=2 executor and hit the executor-cannot-delegate wall before
+  // depth=3. Diagnosis, implementation and fix fronts must reach depth=3.
+  const coordinatorChooses = buildFooter("DELIVER", 1, 3, "coordinator");
+  assert.match(
+    coordinatorChooses,
+    /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/3 ROLE=coordinator\]/
+  );
+  assert.match(coordinatorChooses, /mode=DELIVER depth=2/);
+  assert.match(coordinatorChooses, /^\s+role=coordinator\|executor$/m);
+  assert.doesNotMatch(
+    coordinatorChooses,
+    /^\s+role=executor$/m,
+    "a depth=2 brief must never arrive with role=executor pre-filled"
+  );
+  assert.doesNotMatch(coordinatorChooses, /role=executor suits bounded fronts/);
+  assert.match(coordinatorChooses, /role=coordinator at depth=2/);
+  assert.match(coordinatorChooses, /2-3 independent parts/);
+  assert.match(coordinatorChooses, /delegate atomic tasks to depth=3 executors/);
+  assert.match(coordinatorChooses, /single bounded module or file/);
+
+  // 2. depth=2 -> depth=3 coordinator: terminal executors, 2-3 per parent.
+  const coordinatorTerminates = buildFooter("DELIVER", 2, 3, "coordinator");
+  assert.match(
+    coordinatorTerminates,
+    /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=2\/3 ROLE=coordinator\]/
+  );
+  assert.match(coordinatorTerminates, /mode=DELIVER depth=3/);
+  assert.match(coordinatorTerminates, /^\s+role=executor$/m);
+  assert.match(coordinatorTerminates, /terminal depth=3/);
+  assert.match(coordinatorTerminates, /2-3 children per depth=2 coordinator/);
+  assert.doesNotMatch(coordinatorTerminates, /role=coordinator\|executor/);
+
+  // 3. reviewers stay reviewers at both hops; the depth=2 split stays bounded
+  // to 2-3 genuinely distinct audit fronts and a bounded subdomain is audited
+  // locally at depth=2.
+  const reviewerChooses = buildFooter("DELIVER", 1, 3, "reviewer");
+  assert.match(
+    reviewerChooses,
+    /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/3 ROLE=reviewer\]/
+  );
+  assert.match(reviewerChooses, /^\s+role=reviewer$/m);
+  assert.match(reviewerChooses, /2-3 terminal depth=3 reviewers/);
+  assert.match(reviewerChooses, /genuinely distinct audit fronts/);
+  assert.match(reviewerChooses, /audits a bounded subdomain locally at depth=2/);
+  assert.doesNotMatch(reviewerChooses, /role=executor/);
+
+  const reviewerTerminates = buildFooter("DELIVER", 2, 3, "reviewer");
+  assert.match(
+    reviewerTerminates,
+    /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=2\/3 ROLE=reviewer\]/
+  );
+  assert.match(reviewerTerminates, /mode=DELIVER depth=3/);
+  assert.match(reviewerTerminates, /^\s+role=reviewer$/m);
+  assert.match(reviewerTerminates, /depth=3 is terminal/);
+  assert.match(reviewerTerminates, /bounded contract or slice/);
+  assert.match(reviewerTerminates, /2-3 children per depth=2 reviewer/);
+
+  // 5. the directive states the same ladder so every stage reads one rule.
+  const coordinatorAtOne = buildDirective(1, 3, "coordinator");
+  assert.match(coordinatorAtOne, /VALUE-BASED DELEGATION GUIDANCE:/);
+  assert.match(coordinatorAtOne, /role=coordinator to a depth=2 front/);
+  assert.match(coordinatorAtOne, /2-3 independent parts/);
+  assert.match(coordinatorAtOne, /delegates atomic tasks to depth=3 role=executor/);
+  assert.match(coordinatorAtOne, /role=executor to a depth=2 front/);
+  assert.match(coordinatorAtOne, /single bounded module/);
+  assert.match(
+    coordinatorAtOne,
+    /depth=2 coordinator dispatches 2-3 terminal depth=3 role=executor/
+  );
+  assert.match(coordinatorAtOne, /completes an atomic front locally/);
+  assert.match(coordinatorAtOne, /diagnosis, implementation, and fixes/);
+  assert.doesNotMatch(coordinatorAtOne, /5-10/);
+  assert.doesNotMatch(coordinatorAtOne, /MANDATORY|you must dispatch|must emit/i);
+
+  const coordinatorAtTwo = buildDirective(2, 3, "coordinator");
+  assert.match(coordinatorAtTwo, /depth=2 coordinator dispatches 2-3 terminal depth=3 role=executor/);
+  assert.match(coordinatorAtTwo, /depth=3 is terminal/);
+
+  const reviewerAtTwo = buildDirective(2, 3, "reviewer");
+  assert.match(reviewerAtTwo, /VALUE-BASED DELEGATION GUIDANCE:/);
+  assert.match(reviewerAtTwo, /depth=2 reviewer splits to 2-3 terminal depth=3 reviewers/);
+  assert.match(reviewerAtTwo, /genuinely distinct audit fronts/);
+  assert.match(reviewerAtTwo, /audits a bounded subdomain locally at depth=2/);
+  assert.doesNotMatch(reviewerAtTwo, /MANDATORY|you must dispatch|must emit/i);
+
+  // 4. the appended footer is still recognized and stripped, so a forwarded
+  // brief never accumulates a second guidance block at depth=1 or depth=2.
+  // PLANNING cannot dispatch (the runtime denies it before any footer append),
+  // so its strip recognizability is pinned structurally: every mode yields one
+  // recognized header block whose only mode-dependent byte is the mode= line
+  // the strip rebuild compares against.
+  for (const role of ["coordinator", "reviewer"]) {
+    for (const childDepth of [1, 2]) {
+      const variants = WORKFLOWS_MODES.map((mode) => buildFooter(mode, childDepth, 3, role));
+      for (const variant of variants) {
+        assert.match(
+          variant,
+          new RegExp(
+            `^\\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=${childDepth}/3 ROLE=${role}\\]`
+          ),
+          "the strip recognizer must accept every mode footer"
+        );
+        assert.equal(footerCount(variant), 1, "one recognized header block per footer");
+      }
+      assert.equal(
+        new Set(
+          variants.map((variant) => variant.replace(/^ {3}mode=\w+ depth=\d+$/m, ""))
+        ).size,
+        1,
+        "only the recommended mode= line varies across WORKFLOWS_MODES"
+      );
+      assert.equal(
+        new Set(variants).size,
+        WORKFLOWS_MODES.length,
+        "each mode rebuilds its own exact footer"
+      );
+    }
+  }
+
+  const rootFor = (mode) => ({
+    id: `depth-choice-root-${mode}`,
+    depth: 0,
+    session: {
+      header: { id: `depth-choice-root-${mode}`, delegationDepth: 0, origin: "user" },
+      messages: [{ role: "user", content: `$workflows mode=${mode}\nAssign bounded work.` }],
+    },
+    steer() {},
+  });
+
+  for (const mode of WORKFLOWS_MODES) {
+    const ctx = createMockCtx();
+    apply(ctx);
+    const root = rootFor(mode);
+    await ctx.emit("agent/created", { agent: root });
+    await ctx.emit("agent/pre-step", { agent: root, step: 0 });
+
+    for (const role of ["coordinator", "reviewer"]) {
+      const body =
+        role === "reviewer"
+          ? "Audit the assigned bounded contract."
+          : "Handle the assigned bounded front.";
+      const appended = buildFooter(mode, 1, 3, role);
+      assert.notEqual(appended, "", `${mode}/${role}: a depth=2 dispatch carries guidance`);
+      assert.match(
+        appended,
+        new RegExp(`^\\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1/3 ROLE=${role}\\]`)
+      );
+      const brief = `mode=${mode} depth=1\nfront=depth_two_${role}\nrole=${role}\n${body}`;
+      const exec = {
+        agent: root,
+        name: "subagent",
+        arguments: { prompt: `${brief}\n\n${appended}` },
+      };
+      const decision = await ctx.emit("tools/pre-execute", exec, async () => ({
+        kind: "allow",
+      }));
+      if (mode === "PLANNING") {
+        assert.equal(
+          decision.kind,
+          "deny",
+          "PLANNING never dispatches, so only the builder contract can be checked"
+        );
+        continue;
+      }
+      assert.equal(decision.kind, "allow", `${mode}/${role}: the brief is admissible`);
+      assert.equal(
+        footerCount(exec.arguments.prompt),
+        1,
+        `${mode}/${role}: an appended depth=1 footer is stripped, never doubled`
+      );
+      assert.ok(
+        exec.arguments.prompt.endsWith(appended),
+        `${mode}/${role}: the recognized depth=1 footer is preserved verbatim`
+      );
+    }
+
+    if (mode === "PLANNING") continue;
+
+    // Positive control: a bare brief really does receive the appended footer, so
+    // the single-footer assertions above are not vacuous.
+    const bareExec = {
+      agent: root,
+      name: "subagent",
+      arguments: {
+        prompt: `mode=${mode} depth=1\nfront=depth_two_bare\nrole=coordinator\nHandle the assigned bounded front.`,
+      },
+    };
+    const bareDecision = await ctx.emit("tools/pre-execute", bareExec, async () => ({
+      kind: "allow",
+    }));
+    assert.equal(bareDecision.kind, "allow", `${mode}: the bare depth=1 brief is admissible`);
+    assert.equal(
+      footerCount(bareExec.arguments.prompt),
+      1,
+      `${mode}: a bare brief receives exactly one depth=1 footer`
+    );
+    assert.ok(
+      bareExec.arguments.prompt.endsWith(buildFooter(mode, 1, 3, "coordinator")),
+      `${mode}: the depth=1 append path really runs`
+    );
+
+    const parentId = `depth_two_parent_${mode}`;
+    const parent = {
+      id: parentId,
+      depth: 1,
+      session: {
+        header: { id: parentId, delegationDepth: 1 },
+        messages: [{
+          role: "user",
+          content: `mode=${mode} depth=1\nfront=depth_two_parent\nrole=coordinator\nContinue with the assigned front.`,
+        }],
+      },
+      steer() {},
+    };
+    await admitWorkerThroughNativeStart(ctx, parent);
+
+    const bareChildExec = {
+      agent: parent,
+      name: "subagent",
+      arguments: {
+        prompt: `mode=${mode} depth=2\nfront=terminal_bare\nrole=coordinator\nDecompose the assigned front.`,
+      },
+    };
+    const bareChildDecision = await ctx.emit("tools/pre-execute", bareChildExec, async () => ({
+      kind: "allow",
+    }));
+    assert.equal(
+      bareChildDecision.kind,
+      "allow",
+      `${mode}: the bare depth=2 coordinator brief is admissible from depth=1`
+    );
+    assert.equal(
+      footerCount(bareChildExec.arguments.prompt),
+      1,
+      `${mode}: a bare brief receives exactly one depth=2 footer`
+    );
+    assert.ok(
+      bareChildExec.arguments.prompt.endsWith(buildFooter(mode, 2, 3, "coordinator")),
+      `${mode}: the depth=2 append path really runs`
+    );
+
+    for (const role of ["coordinator", "reviewer"]) {
+      const body =
+        role === "reviewer"
+          ? "Audit one bounded contract."
+          : "Decompose the assigned front.";
+      const appended = buildFooter(mode, 2, 3, role);
+      assert.match(
+        appended,
+        new RegExp(`^\\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=2/3 ROLE=${role}\\]`)
+      );
+      const brief = `mode=${mode} depth=2\nfront=terminal_${role}\nrole=${role}\n${body}`;
+      const exec = {
+        agent: parent,
+        name: "subagent",
+        arguments: { prompt: `${brief}\n\n${appended}` },
+      };
+      const decision = await ctx.emit("tools/pre-execute", exec, async () => ({
+        kind: "allow",
+      }));
+      assert.equal(
+        decision.kind,
+        "allow",
+        `${mode}/${role}: a depth=2 coordinator brief is admissible from depth=1`
+      );
+      assert.equal(
+        footerCount(exec.arguments.prompt),
+        1,
+        `${mode}/${role}: an appended depth=2 footer is stripped, never doubled`
+      );
+      assert.ok(
+        exec.arguments.prompt.endsWith(appended),
+        `${mode}/${role}: the recognized depth=2 footer is preserved verbatim`
+      );
+    }
+  }
+});
+
+test("81. An executor at depth<maxDepth may split a genuinely independent subfront, recorded only as a diagnostic", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const spawnChild = async (parent, childDepth, front) => {
+    const exec = {
+      agent: parent,
+      name: "subagent",
+      arguments: {
+        prompt: delegatedBrief("DELIVER", childDepth, front, "Role: Executor"),
+      },
+    };
+    let nextCalls = 0;
+    const decision = await ctx.emit("tools/pre-execute", exec, async () => {
+      nextCalls += 1;
+      return { kind: "allow" };
+    });
+    return { exec, decision, nextCalls };
+  };
+
+  // depth=1 and depth=2 executors reach both the worker route and a capacity
+  // reservation: opening the code and finding 2-3 independent subfronts is a
+  // legitimate escape valve, so only a diagnostic is recorded.
+  for (const parentDepth of [1, 2]) {
+    const id = `escape-executor-${parentDepth}`;
+    const parent = createWorkerAgent(id, parentDepth, {}, "executor");
+    await admitWorkerThroughNativeStart(ctx, parent);
+    const parentState = state.agents.get(id);
+    assert.equal(parentState.role, "executor", `depth=${parentDepth} stays an executor`);
+
+    const deferred = [];
+    await ctx.emit("agent/pre-step", {
+      agent: parent,
+      step: 0,
+      turn: 2,
+      deferContext: (text) => deferred.push(text),
+    });
+    assert.match(
+      deferred.join("\n"),
+      /Executor \(assigned bounded scope; completes directly unless 2-3 independent subfronts emerge\)/,
+      "the executor guidance announces the escape valve instead of forbidding children"
+    );
+    assert.match(
+      deferred.join("\n"),
+      /depth=1\/3|depth=2\/3/,
+      "the executor guidance still reports its depth"
+    );
+
+    const front = `escape_front_${parentDepth}`;
+    const before = {
+      advisories: state.advisories.length,
+      steers: state.steers.length,
+      blocks: state.toolBlocks.length,
+      delegations: state.delegations.length,
+    };
+    const { exec, decision, nextCalls } = await spawnChild(
+      parent,
+      parentDepth + 1,
+      front
+    );
+
+    assert.equal(
+      decision.kind,
+      "allow",
+      `an executor at depth=${parentDepth} may delegate a discovered subfront`
+    );
+    assert.equal(nextCalls, 1, "the call reaches next() instead of being blocked");
+    assert.equal(exec.arguments.provider, "openai-codex");
+    assert.equal(exec.arguments.model, "gpt-6-luna");
+    assert.equal(exec.arguments.reasoning_effort, "max");
+
+    const roleAdvisories = state.advisories
+      .slice(before.advisories)
+      .filter(
+        (advisory) =>
+          advisory.code === "ROLE_DELEGATION_DENIED" && advisory.agentId === id
+      );
+    assert.equal(
+      roleAdvisories.length,
+      1,
+      `depth=${parentDepth} records exactly one ROLE_DELEGATION_DENIED diagnostic`
+    );
+    assert.match(
+      roleAdvisories[0].reason,
+      new RegExp(`Role=executor at depth=${parentDepth} delegated a child agent`)
+    );
+    assert.match(roleAdvisories[0].reason, /only when genuinely independent subfronts emerge/);
+    assert.equal(roleAdvisories[0].toolName, "subagent");
+
+    assert.equal(state.steers.length, before.steers, "the escape valve never steers");
+    assert.equal(
+      state.toolBlocks.slice(before.blocks).some(
+        (block) => block.code === "ROLE_DELEGATION_DENIED"
+      ),
+      false,
+      "no hard block is recorded for the escape valve"
+    );
+    assert.equal(state.violations.length, 0, "no violation is recorded");
+
+    const reservation = state.delegations
+      .slice(before.delegations)
+      .find(
+        (entry) =>
+          entry.parentId === id && entry.status === "reserved" && entry.childId === null
+      );
+    assert.ok(reservation, `depth=${parentDepth} counts one capacity reservation`);
+    assert.equal(reservation.frontId, front);
+    assert.equal(reservation.admission, "workfront");
+    assert.equal(reservation.role, "executor");
+    assert.equal(reservation.taskId, parentState.workflowTaskId);
+  }
+
+  // The escape valve stops at the terminal depth: depth=3 stays hard-blocked.
+  const terminal = createWorkerAgent("escape-executor-3", 3, {}, "executor");
+  await admitWorkerThroughNativeStart(ctx, terminal);
+  assert.equal(state.agents.get(terminal.id).role, "executor");
+  const steersBeforeTerminal = state.steers.length;
+  const terminalAttempt = await spawnChild(terminal, 4, "escape_front_3");
+  assert.equal(terminalAttempt.decision.kind, "deny");
+  assert.equal(terminalAttempt.decision.info.code, "DEPTH_LIMIT_REACHED");
+  assert.equal(terminalAttempt.nextCalls, 0, "terminal executors never start a child");
+  assert.equal(state.steers.length, steersBeforeTerminal);
+});
+
