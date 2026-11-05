@@ -6513,6 +6513,20 @@ test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistenc
       model: "claude-sonnet-4-6",
       reasoningEffort: "high",
     });
+    // An old POST has no depth, so it still applies to both depths. The legacy
+    // single-route fields stay populated only because the two sides match.
+    assert.deepEqual(selectRes.body.routes, {
+      depth1: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        reasoningEffort: "high",
+      },
+      depth2: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        reasoningEffort: "high",
+      },
+    });
     assert.deepEqual(selectWorkerRoute(state), {
       provider: "anthropic",
       model: "claude-sonnet-4-6",
@@ -6599,6 +6613,19 @@ test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistenc
       model: "deepseek/deepseek-v4.1-flash-fast",
       reasoningEffort: "max",
     });
+    // A file written before the pair existed is one route, read as both depths.
+    assert.deepEqual(stateAfterExternalRes.body.routes, {
+      depth1: {
+        provider: "command-code",
+        model: "deepseek/deepseek-v4.1-flash-fast",
+        reasoningEffort: "max",
+      },
+      depth2: {
+        provider: "command-code",
+        model: "deepseek/deepseek-v4.1-flash-fast",
+        reasoningEffort: "max",
+      },
+    });
 
     // Corrupt/truncated disk file does NOT reset in-memory selectedWorkerRoute to null
     writeFileSync(statePath, "{corrupted-json", "utf8");
@@ -6632,10 +6659,19 @@ test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistenc
     );
     assert.equal(failedPersistRes.statusCode, 500);
     assert.equal(failedPersistRes.body.ok, false);
+    // A selection is now stored as a depth pair. The failed write must not
+    // mutate it; the old single-route deep-equal is false only for that reason.
     assert.deepEqual(state.selectedWorkerRoute, {
-      provider: "anthropic",
-      model: "claude-sonnet-4-6",
-      reasoningEffort: "high",
+      depth1: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        reasoningEffort: "high",
+      },
+      depth2: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        reasoningEffort: "high",
+      },
     });
     state.workerRouteStatePath = statePath;
 
@@ -6807,6 +6843,136 @@ test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistenc
       selectWorkerRoute(reloadedState, { sessionId: "chat-c-root" }),
       DEFAULT_WORKER_PROVIDERS[0]
     );
+
+    // Depth pair: each depth keeps its own route, a one-sided reset leaves the
+    // other, and a chat that was not selected stays on the default.
+    const depth1Route = {
+      provider: "command-code",
+      model: "deepseek/deepseek-v4.1-flash-fast",
+      reasoningEffort: "max",
+    };
+    const depth2Route = {
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      reasoningEffort: "high",
+    };
+    const selectDepthRes = {};
+    await registeredRoutes.get("/dsh-subagent-model/select")(
+      {
+        method: "POST",
+        body: JSON.stringify({
+          sessionId: "chat-a-root",
+          depth: 1,
+          ...depth1Route,
+        }),
+      },
+      selectDepthRes
+    );
+    assert.equal(selectDepthRes.statusCode, 200);
+    await registeredRoutes.get("/dsh-subagent-model/select")(
+      {
+        method: "POST",
+        body: JSON.stringify({
+          sessionId: "chat-a-root",
+          depth: 2,
+          ...depth2Route,
+        }),
+      },
+      {}
+    );
+    const splitStateRes = {};
+    await registeredRoutes.get("/dsh-subagent-model/state")(
+      { method: "GET", url: "/dsh-subagent-model/state?sessionId=chat-a-root" },
+      splitStateRes
+    );
+    assert.deepEqual(splitStateRes.body.routes, {
+      depth1: depth1Route,
+      depth2: depth2Route,
+    });
+    // The two explicit routes differ, so the legacy single-route field is null
+    // and the legacy effective field falls back to depth 1.
+    assert.equal(splitStateRes.body.current, null);
+    assert.deepEqual(splitStateRes.body.effective, depth1Route);
+    assert.deepEqual(
+      selectWorkerRoute(state, { sessionId: "chat-a-root", depth: 1 }),
+      depth1Route
+    );
+    assert.deepEqual(
+      selectWorkerRoute(state, { sessionId: "chat-b-root", depth: 2 }),
+      depth2Route
+    );
+    assert.deepEqual(
+      selectWorkerRoute(state, { sessionId: "chat-b-root", depth: 1 }),
+      depth2Route,
+      "chat B was selected without depth, so both of its depths stay equal"
+    );
+
+    const workerDepth1 = createWorkerAgent(
+      "worker-a-depth-1",
+      1,
+      {},
+      "coordinator"
+    );
+    await admitWorkerThroughNativeStart(ctx, workerDepth1, {
+      principal: chatARoot,
+    });
+    assert.deepEqual(await requestRoute(ctx, workerDepth1), depth1Route);
+    const workerDepth2 = createWorkerAgent(
+      "worker-a-depth-2",
+      2,
+      {},
+      "executor"
+    );
+    await admitWorkerThroughNativeStart(ctx, workerDepth2, {
+      principal: chatARoot,
+    });
+    assert.deepEqual(await requestRoute(ctx, workerDepth2), depth2Route);
+
+    const depth0AfterSplit = await requestRoute(ctx, chatARoot);
+    assert.equal(depth0AfterSplit.provider, "deepseek");
+    assert.equal(depth0AfterSplit.model, "deepseek-v4.1");
+
+    const resetDepth2Res = {};
+    await registeredRoutes.get("/dsh-subagent-model/select")(
+      {
+        method: "POST",
+        body: JSON.stringify({
+          sessionId: "chat-a-root",
+          depth: 2,
+          reset: true,
+        }),
+      },
+      resetDepth2Res
+    );
+    assert.equal(resetDepth2Res.statusCode, 200);
+    assert.deepEqual(resetDepth2Res.body.routes, {
+      depth1: depth1Route,
+      depth2: null,
+    });
+    assert.equal(resetDepth2Res.body.current, null);
+    assert.deepEqual(
+      selectWorkerRoute(state, { sessionId: "chat-a-root", depth: 1 }),
+      depth1Route
+    );
+    assert.deepEqual(
+      selectWorkerRoute(state, { sessionId: "chat-a-root", depth: 2 }),
+      DEFAULT_WORKER_PROVIDERS[0]
+    );
+    assert.deepEqual(
+      selectWorkerRoute(state, { sessionId: "chat-b-root", depth: 1 }),
+      depth2Route,
+      "resetting chat A depth 2 must not change chat B"
+    );
+
+    const persisted = JSON.parse(readFileSync(statePath, "utf8"));
+    assert.deepEqual(persisted.bySession["chat-a-root"], {
+      depth1: depth1Route,
+      depth2: null,
+    });
+    assert.deepEqual(persisted.bySession["chat-b-root"], {
+      depth1: depth2Route,
+      depth2: depth2Route,
+    });
 
     // Verify Cordis proxy behavior: accessing ctx.webServer / ctx.llm directly throws
     // without inject, and webServer is provided later via ctx.inject(["webServer"], cb).
@@ -7628,6 +7794,85 @@ test("64. Two chats: the exhausted chat denies new delegation while the sibling 
   assert.equal(execB.arguments.model, "gpt-6-luna");
   assert.equal(chatB.steers.length, 0);
   assert.equal(state.conversationExhaustion.size, 1);
+});
+
+test("64b. A depth=1 parent can still spawn a depth=2 child when only depth 1's provider is unavailable", async () => {
+  const ctx = createMockCtx();
+  apply(ctx, { persistWorkerRoute: false });
+  const state = getEnforcementState(ctx);
+  const depth1Route = {
+    provider: "depth-one-provider",
+    model: "depth-one-model",
+    reasoningEffort: "high",
+  };
+  const depth2Route = {
+    provider: "depth-two-provider",
+    model: "depth-two-model",
+    reasoningEffort: "max",
+  };
+  enforcement.setSelectedWorkerRoute(state, depth1Route, {
+    sessionId: "split-root",
+    depth: 1,
+    persist: false,
+  });
+  enforcement.setSelectedWorkerRoute(state, depth2Route, {
+    sessionId: "split-root",
+    depth: 2,
+    persist: false,
+  });
+  state.providerHealth.get(depth1Route.provider).status = "cooldown";
+  state.providerHealth.get(depth1Route.provider).cooldownUntil = Date.now() + 60_000;
+  state.conversationExhaustion.set("split-root", {
+    conversationId: "split-root",
+    cause: "quota",
+    code: "QUOTA_EXHAUSTED",
+    provider: depth1Route.provider,
+    message: "depth 1 provider unavailable",
+    reason: "depth 1 provider unavailable",
+    attempts: 1,
+    holdUntil: 0,
+    timestamp: Date.now(),
+  });
+
+  const root = createWorkerAgent("split-root", 0);
+  const parent = createWorkerAgent("split-parent-1", 1, {
+    parentId: "split-root",
+    session: {
+      header: {
+        id: "split-parent-1",
+        delegationDepth: 1,
+        parentSession: "split-root",
+      },
+      messages: [{
+        role: "user",
+        content: "mode=DELIVER depth=1\nfront=split_parent\nrole=coordinator\nRole: Coordinator",
+      }],
+    },
+  }, "coordinator");
+  await ctx.emit("agent/created", { agent: root });
+  await ctx.emit("agent/created", { agent: parent });
+  await ctx.emit("agent/pre-step", { agent: parent, step: 0 });
+  declareWorkfronts(parent, 1, ["split_child"]);
+
+  let nextCalls = 0;
+  const exec = {
+    agent: parent,
+    name: "subagent",
+    arguments: {
+      description: "depth 2 child",
+      prompt: delegatedBrief("DELIVER", 2, "split_child"),
+    },
+  };
+  const decision = await ctx.emit("tools/pre-execute", exec, async () => {
+    nextCalls += 1;
+    return { kind: "allow" };
+  });
+  assert.equal(decision.kind, "allow");
+  assert.notEqual(decision.info?.code, "ALL_WORKER_PROVIDERS_EXHAUSTED");
+  assert.equal(nextCalls, 1);
+  assert.equal(exec.arguments.provider, depth2Route.provider);
+  assert.equal(exec.arguments.model, depth2Route.model);
+  assert.equal(exec.arguments.reasoning_effort, depth2Route.reasoningEffort);
 });
 
 test("65. A membership concurrency refusal is backpressure: handed back, provider available, and an optional ceiling waits instead of failing", async () => {

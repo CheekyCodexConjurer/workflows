@@ -40,56 +40,78 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const EMPTY_ROUTE_PAIR = { depth1: null, depth2: null };
+
+    function normalizeStoredRoute(candidate) {
+      if (candidate === null) return null;
+      if (
+        candidate &&
+        typeof candidate.provider === "string" &&
+        candidate.provider.trim() &&
+        typeof candidate.model === "string" &&
+        candidate.model.trim()
+      ) {
+        return {
+          provider: candidate.provider.trim(),
+          model: candidate.model.trim(),
+          reasoningEffort:
+            typeof candidate.reasoningEffort === "string" &&
+            candidate.reasoningEffort.trim()
+              ? candidate.reasoningEffort.trim()
+              : "max",
+        };
+      }
+      return undefined;
+    }
+
+    // A legacy single-route entry applies to both tabs. A stored pair keeps
+    // each tab independent; null on a tab means the default route.
     function readLocalFallbackState(sessionId) {
       const cleanId =
         typeof sessionId === "string" && sessionId.trim()
           ? sessionId.trim()
           : null;
-      if (!cleanId) return { hasExplicitChoice: false, route: null };
+      if (!cleanId) return { hasExplicitChoice: false, routes: EMPTY_ROUTE_PAIR };
       try {
         const map = readLocalSessionMap();
         if (!(cleanId in map)) {
-          return { hasExplicitChoice: false, route: null };
+          return { hasExplicitChoice: false, routes: EMPTY_ROUTE_PAIR };
         }
         const entry = map[cleanId];
-        const candidate =
-          entry && typeof entry === "object" && "route" in entry
+        const stored =
+          entry && typeof entry === "object" && "routes" in entry
+            ? entry.routes
+            : entry && typeof entry === "object" && "route" in entry
             ? entry.route
             : entry;
-        if (candidate === null) {
-          return { hasExplicitChoice: true, route: null };
+        if (stored && typeof stored === "object" && "depth1" in stored) {
+          const depth1 = normalizeStoredRoute(stored.depth1);
+          const depth2 = normalizeStoredRoute(stored.depth2);
+          if (depth1 !== undefined && depth2 !== undefined) {
+            return {
+              hasExplicitChoice: true,
+              routes: { depth1, depth2 },
+            };
+          }
         }
-        if (
-          candidate &&
-          typeof candidate.provider === "string" &&
-          candidate.provider.trim() &&
-          typeof candidate.model === "string" &&
-          candidate.model.trim()
-        ) {
+        const single = normalizeStoredRoute(stored);
+        if (single !== undefined) {
           return {
             hasExplicitChoice: true,
-            route: {
-              provider: candidate.provider.trim(),
-              model: candidate.model.trim(),
-              reasoningEffort:
-                typeof candidate.reasoningEffort === "string" &&
-                candidate.reasoningEffort.trim()
-                  ? candidate.reasoningEffort.trim()
-                  : "max",
-            },
+            routes: { depth1: single, depth2: single },
           };
         }
       } catch {
         // Ignore storage read errors
       }
-      return { hasExplicitChoice: false, route: null };
+      return { hasExplicitChoice: false, routes: EMPTY_ROUTE_PAIR };
     }
 
-    function readLocalFallbackRoute(sessionId) {
-      return readLocalFallbackState(sessionId).route;
+    function readLocalFallbackRoutes(sessionId) {
+      return readLocalFallbackState(sessionId).routes;
     }
 
-    function writeLocalFallbackRoute(sessionId, routeOrNull) {
+    function writeLocalFallbackRoutes(sessionId, routes) {
       const cleanId =
         typeof sessionId === "string" && sessionId.trim()
           ? sessionId.trim()
@@ -98,7 +120,10 @@ window.__ModuleLoader__.load({
       try {
         const map = readLocalSessionMap();
         map[cleanId] = {
-          route: routeOrNull ?? null,
+          routes: {
+            depth1: routes?.depth1 ?? null,
+            depth2: routes?.depth2 ?? null,
+          },
           updatedAt: Date.now(),
         };
         window.localStorage?.setItem(
@@ -233,6 +258,105 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function routesEqual(left, right) {
+      if (!left || !right) return left === right;
+      return (
+        left.provider === right.provider &&
+        left.model === right.model &&
+        (left.reasoningEffort || "max") === (right.reasoningEffort || "max")
+      );
+    }
+
+    function normalizeServerRoute(candidate) {
+      return normalizeStoredRoute(candidate) ?? null;
+    }
+
+    // A response without the pair is the pre-restart engine: one route stands
+    // for both tabs, unless this session already holds a local pair. null on
+    // either side means the default route.
+    function routesFromServerPayload(data, resolvedDefault, localRoutes) {
+      if (!data || typeof data !== "object") return null;
+      const fallback = resolvedDefault ?? DEFAULT_ROUTE;
+      if (
+        data.routes &&
+        typeof data.routes === "object" &&
+        "depth1" in data.routes &&
+        "depth2" in data.routes
+      ) {
+        const current = {
+          depth1: normalizeServerRoute(data.routes.depth1),
+          depth2: normalizeServerRoute(data.routes.depth2),
+        };
+        return {
+          paired: true,
+          current,
+          // data.effective is the legacy single route and follows depth 1 when
+          // the two differ. A null side means the default, never the other depth.
+          effective: effectivePairFromCurrent(current, fallback),
+        };
+      }
+      if ("current" in data || "effective" in data) {
+        const single = normalizeServerRoute(data.current);
+        const hasLocalPair = Boolean(
+          localRoutes &&
+            typeof localRoutes === "object" &&
+            ("depth1" in localRoutes || "depth2" in localRoutes)
+        );
+        const current = hasLocalPair
+          ? {
+              depth1: localRoutes.depth1 ?? null,
+              depth2: localRoutes.depth2 ?? null,
+            }
+          : { depth1: single, depth2: single };
+        return {
+          paired: false,
+          current,
+          effective: data.effective ?? fallback,
+        };
+      }
+      return null;
+    }
+
+    function effectivePairFromCurrent(current, fallback) {
+      const base = fallback ?? DEFAULT_ROUTE;
+      return {
+        depth1: current?.depth1 ?? base,
+        depth2: current?.depth2 ?? base,
+      };
+    }
+
+    function modelShortNameForRoute(route, groups) {
+      if (!route) return formatModelShortName(DEFAULT_ROUTE.model, null);
+      for (const group of groups) {
+        if (group.id !== route.provider) continue;
+        const found = (group.models || []).find((m) => m.id === route.model);
+        if (found) return formatModelShortName(route.model, found.name);
+      }
+      return formatModelShortName(
+        route.model,
+        route.model === "gpt-6-luna" ? "GPT-6 Luna" : null
+      );
+    }
+
+    function closedButtonLabel(currentRoutes, effectiveRoutes, defaultRoute, groups) {
+      const fallback = defaultRoute ?? DEFAULT_ROUTE;
+      const depth1 =
+        currentRoutes?.depth1 ?? effectiveRoutes?.depth1 ?? fallback;
+      const depth2 =
+        currentRoutes?.depth2 ?? effectiveRoutes?.depth2 ?? fallback;
+      if (!routesEqual(depth1, depth2)) {
+        return {
+          label: "Hybrid",
+          title: `Modelo dos subagentes: Hybrid (Depth 1 ${depth1.provider}/${depth1.model}, Depth 2 ${depth2.provider}/${depth2.model})`,
+        };
+      }
+      const effort = depth1.reasoningEffort || "max";
+      return {
+        label: `${modelShortNameForRoute(depth1, groups)} (${effort})`,
+        title: `Modelo dos subagentes (depth=1..2): ${depth1.provider}/${depth1.model} (${effort})`,
+      };
+    }
+
     function formatModelShortName(modelId, modelName) {
       if (typeof modelName === "string" && modelName.trim()) {
         return modelName.trim();
@@ -254,16 +378,26 @@ window.__ModuleLoader__.load({
       const [groups, setGroups] = useState(() =>
         ensureDefaultModelInGroups([], DEFAULT_ROUTE)
       );
-      const [currentRoute, setCurrentRoute] = useState(() =>
-        readLocalFallbackRoute(activeSessionId)
+      const [activeDepth, setActiveDepth] = useState(1);
+      const [currentRoutes, setCurrentRoutes] = useState(() =>
+        readLocalFallbackRoutes(activeSessionId)
       );
-      const [effectiveRoute, setEffectiveRoute] = useState(
-        () => readLocalFallbackRoute(activeSessionId) ?? DEFAULT_ROUTE
-      );
+      const [effectiveRoutes, setEffectiveRoutes] = useState(() => {
+        const local = readLocalFallbackRoutes(activeSessionId);
+        return {
+          depth1: local.depth1 ?? DEFAULT_ROUTE,
+          depth2: local.depth2 ?? DEFAULT_ROUTE,
+        };
+      });
       const [defaultRoute, setDefaultRoute] = useState(DEFAULT_ROUTE);
       const containerRef = useRef(null);
       const searchInputRef = useRef(null);
       const mutationSeqRef = useRef(0);
+      const currentRoutesRef = useRef(currentRoutes);
+
+      useEffect(() => {
+        currentRoutesRef.current = currentRoutes;
+      }, [currentRoutes]);
 
       const loadStateAndCatalog = useCallback(
         async (withCatalog = false, targetSessionId = activeSessionId) => {
@@ -303,32 +437,63 @@ window.__ModuleLoader__.load({
                   if (mutationSeqRef.current === loadSeq) {
                     const freshLocalState =
                       readLocalFallbackState(targetSessionId);
-                    if (data.current) {
-                      setCurrentRoute(data.current);
-                      writeLocalFallbackRoute(targetSessionId, data.current);
-                      setEffectiveRoute(
-                        data.effective ?? data.current ?? resolvedDefault
+                    const serverPair = routesFromServerPayload(
+                      data,
+                      resolvedDefault,
+                      freshLocalState.hasExplicitChoice
+                        ? freshLocalState.routes
+                        : null
+                    );
+                    if (serverPair) {
+                      setCurrentRoutes(serverPair.current);
+                      if (serverPair.paired) {
+                        writeLocalFallbackRoutes(
+                          targetSessionId,
+                          serverPair.current
+                        );
+                      }
+                      setEffectiveRoutes(
+                        serverPair.paired
+                          ? serverPair.effective
+                          : effectivePairFromCurrent(
+                              serverPair.current,
+                              serverPair.effective
+                            )
                       );
-                    } else if (
-                      freshLocalState.hasExplicitChoice &&
-                      freshLocalState.route
-                    ) {
-                      // Sync local selection made for this session before Host route was mounted
-                      setCurrentRoute(freshLocalState.route);
-                      setEffectiveRoute(freshLocalState.route);
-                      fetch("/dsh-subagent-model/select", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                          ...(targetSessionId
-                            ? { sessionId: targetSessionId }
-                            : {}),
-                          ...freshLocalState.route,
-                        }),
-                      }).catch(() => {});
+                    } else if (freshLocalState.hasExplicitChoice) {
+                      // Sync a local pair made before the Host route was mounted.
+                      // A legacy single route was already expanded to both tabs.
+                      setCurrentRoutes(freshLocalState.routes);
+                      setEffectiveRoutes(
+                        effectivePairFromCurrent(
+                          freshLocalState.routes,
+                          resolvedDefault
+                        )
+                      );
+                      for (const depth of [1, 2]) {
+                        const key = depth === 1 ? "depth1" : "depth2";
+                        const route = freshLocalState.routes[key];
+                        if (!route) continue;
+                        fetch("/dsh-subagent-model/select", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            ...(targetSessionId
+                              ? { sessionId: targetSessionId }
+                              : {}),
+                            depth,
+                            ...route,
+                          }),
+                        }).catch(() => {});
+                      }
                     } else {
-                      setCurrentRoute(null);
-                      setEffectiveRoute(data.effective ?? resolvedDefault);
+                      setCurrentRoutes(EMPTY_ROUTE_PAIR);
+                      setEffectiveRoutes(
+                        effectivePairFromCurrent(
+                          EMPTY_ROUTE_PAIR,
+                          data.effective ?? resolvedDefault
+                        )
+                      );
                     }
                   }
                 }
@@ -340,11 +505,18 @@ window.__ModuleLoader__.load({
             if (!httpOk && mutationSeqRef.current === loadSeq) {
               const freshLocalState = readLocalFallbackState(targetSessionId);
               if (freshLocalState.hasExplicitChoice) {
-                setCurrentRoute(freshLocalState.route);
-                setEffectiveRoute(freshLocalState.route ?? resolvedDefault);
+                setCurrentRoutes(freshLocalState.routes);
+                setEffectiveRoutes(
+                  effectivePairFromCurrent(
+                    freshLocalState.routes,
+                    resolvedDefault
+                  )
+                );
               } else {
-                setCurrentRoute(null);
-                setEffectiveRoute(resolvedDefault);
+                setCurrentRoutes(EMPTY_ROUTE_PAIR);
+                setEffectiveRoutes(
+                  effectivePairFromCurrent(EMPTY_ROUTE_PAIR, resolvedDefault)
+                );
               }
             }
 
@@ -366,9 +538,12 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         mutationSeqRef.current += 1;
-        const localRoute = readLocalFallbackRoute(activeSessionId);
-        setCurrentRoute(localRoute);
-        setEffectiveRoute(localRoute ?? defaultRoute ?? DEFAULT_ROUTE);
+        const localRoutes = readLocalFallbackRoutes(activeSessionId);
+        setCurrentRoutes(localRoutes);
+        setEffectiveRoutes(
+          effectivePairFromCurrent(localRoutes, defaultRoute ?? DEFAULT_ROUTE)
+        );
+        setActiveDepth(1);
         loadStateAndCatalog(true, activeSessionId);
       }, [activeSessionId, loadStateAndCatalog]);
 
@@ -400,14 +575,25 @@ window.__ModuleLoader__.load({
         };
       }, [open, loadStateAndCatalog]);
 
+      const depthKey = activeDepth === 2 ? "depth2" : "depth1";
+      const activeCurrent = currentRoutes[depthKey] ?? null;
       const activeRoute =
-        currentRoute ?? effectiveRoute ?? defaultRoute ?? DEFAULT_ROUTE;
+        activeCurrent ??
+        effectiveRoutes[depthKey] ??
+        defaultRoute ??
+        DEFAULT_ROUTE;
       const isCustom = Boolean(
-        currentRoute &&
-          (currentRoute.provider !== defaultRoute.provider ||
-            currentRoute.model !== defaultRoute.model ||
-            (currentRoute.reasoningEffort || "max") !==
-              (defaultRoute.reasoningEffort || "max"))
+        activeCurrent && !routesEqual(activeCurrent, defaultRoute)
+      );
+      const closedLabel = useMemo(
+        () =>
+          closedButtonLabel(
+            currentRoutes,
+            effectiveRoutes,
+            defaultRoute,
+            groups
+          ),
+        [currentRoutes, effectiveRoutes, defaultRoute, groups]
       );
 
       const activeModelMeta = useMemo(() => {
@@ -441,6 +627,8 @@ window.__ModuleLoader__.load({
 
       const applySelection = useCallback(
         async (payload) => {
+          const depth = payload?.depth === 2 ? 2 : 1;
+          const key = depth === 2 ? "depth2" : "depth1";
           mutationSeqRef.current += 1;
           const selectSeq = mutationSeqRef.current;
           const optimisticRoute = payload?.reset
@@ -450,10 +638,18 @@ window.__ModuleLoader__.load({
                 model: payload.model,
                 reasoningEffort: payload.reasoningEffort || "max",
               };
-          // Apply selection optimistically so UI and localStorage respond immediately
-          setCurrentRoute(optimisticRoute);
-          writeLocalFallbackRoute(activeSessionId, optimisticRoute);
-          setEffectiveRoute(optimisticRoute ?? defaultRoute ?? DEFAULT_ROUTE);
+          // Apply only the active tab so the other depth stays untouched.
+          const nextRoutes = {
+            ...currentRoutesRef.current,
+            [key]: optimisticRoute,
+          };
+          currentRoutesRef.current = nextRoutes;
+          setCurrentRoutes(nextRoutes);
+          writeLocalFallbackRoutes(activeSessionId, nextRoutes);
+          setEffectiveRoutes((prev) => ({
+            ...prev,
+            [key]: optimisticRoute ?? defaultRoute ?? DEFAULT_ROUTE,
+          }));
 
           try {
             const res = await fetch("/dsh-subagent-model/select", {
@@ -461,25 +657,41 @@ window.__ModuleLoader__.load({
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 ...(activeSessionId ? { sessionId: activeSessionId } : {}),
-                ...payload,
+                depth,
+                ...(payload?.reset
+                  ? { reset: true }
+                  : {
+                      provider: optimisticRoute.provider,
+                      model: optimisticRoute.model,
+                      reasoningEffort: optimisticRoute.reasoningEffort,
+                    }),
               }),
             });
             if (res.ok) {
               const data = await res.json();
-              if (
-                data &&
-                data.ok &&
-                mutationSeqRef.current === selectSeq
-              ) {
-                const nextCurrent = data.current ?? null;
-                setCurrentRoute(nextCurrent);
-                writeLocalFallbackRoute(activeSessionId, nextCurrent);
-                setEffectiveRoute(
-                  data.effective ??
-                    nextCurrent ??
-                    data.defaultRoute ??
-                    DEFAULT_ROUTE
+              if (data && data.ok && mutationSeqRef.current === selectSeq) {
+                const resolvedDefault = data.defaultRoute ?? defaultRoute;
+                const serverPair = routesFromServerPayload(
+                  data,
+                  resolvedDefault,
+                  currentRoutesRef.current
                 );
+                if (serverPair) {
+                  const confirmed = serverPair.paired
+                    ? serverPair.current
+                    : {
+                        ...currentRoutesRef.current,
+                        [key]: optimisticRoute,
+                      };
+                  currentRoutesRef.current = confirmed;
+                  setCurrentRoutes(confirmed);
+                  writeLocalFallbackRoutes(activeSessionId, confirmed);
+                  setEffectiveRoutes(
+                    serverPair.paired
+                      ? serverPair.effective
+                      : effectivePairFromCurrent(confirmed, resolvedDefault)
+                  );
+                }
                 if (data.defaultRoute) setDefaultRoute(data.defaultRoute);
               }
             }
@@ -501,28 +713,30 @@ window.__ModuleLoader__.load({
             ? currentEffort
             : modelObj.defaultEffort || supportedEfforts.at(-1) || "max";
           applySelection({
+            depth: activeDepth,
             provider: providerId,
             model: modelObj.id,
             reasoningEffort: nextEffort,
           });
         },
-        [activeRoute, applySelection]
+        [activeDepth, activeRoute, applySelection]
       );
 
       const handleSelectEffort = useCallback(
         (effort) => {
           applySelection({
+            depth: activeDepth,
             provider: activeRoute.provider,
             model: activeRoute.model,
             reasoningEffort: effort,
           });
         },
-        [activeRoute, applySelection]
+        [activeDepth, activeRoute, applySelection]
       );
 
       const handleReset = useCallback(() => {
-        applySelection({ reset: true });
-      }, [applySelection]);
+        applySelection({ depth: activeDepth, reset: true });
+      }, [activeDepth, applySelection]);
 
       const filteredGroups = useMemo(() => {
         const q = search.trim().toLowerCase();
@@ -543,10 +757,7 @@ window.__ModuleLoader__.load({
           .filter(Boolean);
       }, [groups, search]);
 
-      const buttonLabel = `${formatModelShortName(
-        activeRoute.model,
-        activeModelMeta.modelName
-      )} (${activeRoute.reasoningEffort || "max"})`;
+      const buttonLabel = closedLabel.label;
 
       return h(
         "div",
@@ -570,7 +781,7 @@ window.__ModuleLoader__.load({
               e.stopPropagation();
               setOpen((prev) => !prev);
             },
-            title: `Modelo dos subagentes (depth=1..2): ${activeRoute.provider}/${activeRoute.model} (${activeRoute.reasoningEffort || "max"})`,
+            title: closedLabel.title,
             "aria-label": "Selecionar modelo e reasoning effort dos subagentes",
             "data-testid": "subagent-model-selector-button",
             style: {
@@ -684,15 +895,52 @@ window.__ModuleLoader__.load({
                     },
                   },
                   h(
-                    "span",
+                    "div",
                     {
+                      role: "tablist",
+                      "aria-label": "Depth",
                       style: {
-                        fontSize: "12px",
-                        fontWeight: 600,
-                        color: "rgba(255, 255, 255, 0.9)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "2px",
+                        padding: "2px",
+                        borderRadius: "6px",
+                        background: "rgba(255, 255, 255, 0.06)",
                       },
                     },
-                    "Subagentes (depth 1–2)"
+                    [1, 2].map((depth) => {
+                      const selected = activeDepth === depth;
+                      return h(
+                        "button",
+                        {
+                          key: depth,
+                          type: "button",
+                          role: "tab",
+                          "aria-selected": selected,
+                          "data-testid": `subagent-model-depth-tab-${depth}`,
+                          onClick: (e) => {
+                            e.stopPropagation();
+                            setActiveDepth(depth);
+                          },
+                          style: {
+                            padding: "3px 7px",
+                            borderRadius: "4px",
+                            border: "none",
+                            background: selected
+                              ? "rgba(56, 189, 248, 0.22)"
+                              : "transparent",
+                            color: selected
+                              ? "#e0f2fe"
+                              : "rgba(255, 255, 255, 0.62)",
+                            fontSize: "11px",
+                            fontWeight: selected ? 600 : 500,
+                            cursor: "pointer",
+                            whiteSpace: "nowrap",
+                          },
+                        },
+                        depth === 1 ? "Depth 1" : "Depth 2"
+                      );
+                    })
                   ),
                   h(
                     "button",

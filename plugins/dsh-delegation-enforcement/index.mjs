@@ -978,8 +978,8 @@ function resolveMaxConcurrentPerProvider(config = {}) {
  * exhausted pool: the request still gets the configured route while the health
  * layer recovers on its own.
  */
-function resolveTemporaryFallbackWorkerRoute(state, sessionId = null) {
-  const roster = getActiveWorkerRoster(state, sessionId);
+function resolveTemporaryFallbackWorkerRoute(state, sessionId = null, depth = null) {
+  const roster = getActiveWorkerRoster(state, sessionId, depth);
   for (const route of roster) {
     if (!route || typeof route.provider !== "string" || !route.model) continue;
     return {
@@ -1069,8 +1069,52 @@ export function normalizeWorkerRoute(candidate) {
   };
 }
 
-export function getSelectedWorkerRouteForSession(state, sessionId = null) {
-  if (!state || typeof state !== "object") return null;
+const WORKER_ROUTE_DEPTHS = Object.freeze([1, 2]);
+
+function cloneWorkerRoute(route) {
+  const normalized = normalizeWorkerRoute(route);
+  return normalized ? { ...normalized } : null;
+}
+
+function workerRoutesEqual(left, right) {
+  const a = normalizeWorkerRoute(left);
+  const b = normalizeWorkerRoute(right);
+  if (!a || !b) return a === b;
+  return (
+    a.provider === b.provider &&
+    a.model === b.model &&
+    a.reasoningEffort === b.reasoningEffort
+  );
+}
+
+/**
+ * A stored choice is either the new pair or a legacy single route. A single
+ * route applies to both depths; a missing side stays null ("use the default").
+ */
+export function normalizeDepthWorkerRoutes(candidate) {
+  const empty = { depth1: null, depth2: null };
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+    return empty;
+  }
+  if ("depth1" in candidate || "depth2" in candidate) {
+    return {
+      depth1: cloneWorkerRoute(candidate.depth1),
+      depth2: cloneWorkerRoute(candidate.depth2),
+    };
+  }
+  const legacy = cloneWorkerRoute(candidate);
+  return legacy ? { depth1: legacy, depth2: cloneWorkerRoute(legacy) } : empty;
+}
+
+export function normalizeWorkerRouteDepth(depth) {
+  const numeric = Number(depth);
+  return numeric === 1 || numeric === 2 ? numeric : null;
+}
+
+export function getSelectedWorkerRoutesForSession(state, sessionId = null) {
+  if (!state || typeof state !== "object") {
+    return { depth1: null, depth2: null };
+  }
   // A route chosen without a session id is the legacy global bucket: it applies
   // to every chat that has no per-session choice of its own. Per-session entries
   // always win over it, and it is kept for backward compatibility.
@@ -1080,22 +1124,57 @@ export function getSelectedWorkerRouteForSession(state, sessionId = null) {
       state.selectedWorkerRouteBySession instanceof Map &&
       state.selectedWorkerRouteBySession.has(key)
     ) {
-      return normalizeWorkerRoute(state.selectedWorkerRouteBySession.get(key));
+      return normalizeDepthWorkerRoutes(
+        state.selectedWorkerRouteBySession.get(key)
+      );
     }
-    return normalizeWorkerRoute(state.selectedWorkerRoute);
   }
-  return normalizeWorkerRoute(state.selectedWorkerRoute);
+  return normalizeDepthWorkerRoutes(state.selectedWorkerRoute);
 }
 
-export function getActiveWorkerRoster(state, sessionId = null) {
-  const custom = getSelectedWorkerRouteForSession(state, sessionId);
+/**
+ * Explicit choice for one depth, or null when that depth should use the
+ * default. Depth 0 is never a worker route. Callers that omit depth keep the
+ * legacy single-route read: the shared route when both depths match, else the
+ * depth-1 choice (the historical reader only ever saw one route).
+ */
+export function getSelectedWorkerRouteForSession(
+  state,
+  sessionId = null,
+  depth = null
+) {
+  const routes = getSelectedWorkerRoutesForSession(state, sessionId);
+  const numericDepth = normalizeWorkerRouteDepth(depth);
+  if (numericDepth === 1) return routes.depth1;
+  if (numericDepth === 2) return routes.depth2;
+  if (workerRoutesEqual(routes.depth1, routes.depth2)) return routes.depth1;
+  return routes.depth1;
+}
+
+export function getActiveWorkerRoster(state, sessionId = null, depth = null) {
+  const custom = getSelectedWorkerRouteForSession(state, sessionId, depth);
   if (custom) {
     return [custom];
+  }
+  // A depth-specific read with no explicit choice uses the default, never the
+  // other depth's route. An omitted depth keeps the historical fallback: when
+  // the two explicit choices differ, depth 1 is the one the old reader sees.
+  if (normalizeWorkerRouteDepth(depth) === null) {
+    const routes = getSelectedWorkerRoutesForSession(state, sessionId);
+    if (!workerRoutesEqual(routes.depth1, routes.depth2) && routes.depth1) {
+      return [routes.depth1];
+    }
   }
   const configured = state?.config?.workerProviders ?? DEFAULT_WORKER_PROVIDERS;
   return Array.isArray(configured) && configured.length > 0
     ? configured
     : DEFAULT_WORKER_PROVIDERS;
+}
+
+function pushDepthRoutes(routes, candidate) {
+  const pair = normalizeDepthWorkerRoutes(candidate);
+  if (pair.depth1) routes.push(pair.depth1);
+  if (pair.depth2) routes.push(pair.depth2);
 }
 
 function getAllConfiguredAndSelectedWorkerRoutes(state) {
@@ -1104,17 +1183,11 @@ function getAllConfiguredAndSelectedWorkerRoutes(state) {
     Array.isArray(configured) && configured.length > 0
       ? configured
       : DEFAULT_WORKER_PROVIDERS;
-  const routes = [];
-  const customGlobal = normalizeWorkerRoute(state?.selectedWorkerRoute);
-  if (customGlobal) {
-    routes.push(customGlobal);
-  } else {
-    routes.push(...baseRoster);
-  }
+  const routes = [...baseRoster];
+  pushDepthRoutes(routes, state?.selectedWorkerRoute);
   if (state?.selectedWorkerRouteBySession instanceof Map) {
     for (const sessionRoute of state.selectedWorkerRouteBySession.values()) {
-      const normalized = normalizeWorkerRoute(sessionRoute);
-      if (normalized) routes.push(normalized);
+      pushDepthRoutes(routes, sessionRoute);
     }
   }
   return routes;
@@ -1148,6 +1221,28 @@ function resolveWorkerRouteStatePath(config = {}) {
   return join(baseDir, "state", "subagent-worker-route.json");
 }
 
+function persistedRouteHasChoice(candidate) {
+  const pair = normalizeDepthWorkerRoutes(candidate);
+  return Boolean(pair.depth1 || pair.depth2);
+}
+
+/**
+ * Keep a legacy single route as a single route. Readers expand it to both
+ * depths, and an existing deep-equal on the stored object must keep matching.
+ * A pair is stored only when the file already carries depth1/depth2.
+ */
+function coerceStoredWorkerRoute(candidate) {
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+    return null;
+  }
+  if ("depth1" in candidate || "depth2" in candidate) {
+    return persistedRouteHasChoice(candidate)
+      ? normalizeDepthWorkerRoutes(candidate)
+      : null;
+  }
+  return cloneWorkerRoute(candidate);
+}
+
 function parseBySessionWorkerRoutes(rawBySession) {
   const map = new Map();
   if (!rawBySession || typeof rawBySession !== "object" || Array.isArray(rawBySession)) {
@@ -1155,11 +1250,9 @@ function parseBySessionWorkerRoutes(rawBySession) {
   }
   for (const [rawId, rawRoute] of Object.entries(rawBySession)) {
     const id = typeof rawId === "string" ? rawId.trim() : "";
-    if (!id) continue;
-    const normalized = normalizeWorkerRoute(rawRoute);
-    if (normalized) {
-      map.set(id, normalized);
-    }
+    const stored = coerceStoredWorkerRoute(rawRoute);
+    if (!id || !stored) continue;
+    map.set(id, stored);
   }
   return map;
 }
@@ -1187,12 +1280,12 @@ function readPersistedWorkerRouteResult(filePath) {
       ) {
         return { ok: true, route: null, bySession, mtimeMs: st.mtimeMs };
       }
-      const route = normalizeWorkerRoute(parsed.selectedWorkerRoute);
+      const route = coerceStoredWorkerRoute(parsed.selectedWorkerRoute);
       return route
         ? { ok: true, route, bySession, mtimeMs: st.mtimeMs }
         : { ok: false, route: null, bySession: new Map() };
     }
-    const route = normalizeWorkerRoute(parsed);
+    const route = coerceStoredWorkerRoute(parsed);
     return route
       ? { ok: true, route, bySession, mtimeMs: st.mtimeMs }
       : { ok: false, route: null, bySession: new Map() };
@@ -1214,14 +1307,15 @@ function savePersistedWorkerRoute(filePath, routeOrNull, bySessionMap = null) {
       return false;
     }
     mkdirSync(dirname(filePath), { recursive: true });
-    const normalized = normalizeWorkerRoute(routeOrNull);
+    const normalized = routeOrNull
+      ? normalizeDepthWorkerRoutes(routeOrNull)
+      : null;
     const bySession = {};
     if (bySessionMap instanceof Map) {
       for (const [id, route] of bySessionMap.entries()) {
         const cleanId = typeof id === "string" ? id.trim() : "";
-        const cleanRoute = normalizeWorkerRoute(route);
-        if (cleanId && cleanRoute) {
-          bySession[cleanId] = cleanRoute;
+        if (cleanId && persistedRouteHasChoice(route)) {
+          bySession[cleanId] = normalizeDepthWorkerRoutes(route);
         }
       }
     }
@@ -1250,13 +1344,31 @@ function savePersistedWorkerRoute(filePath, routeOrNull, bySessionMap = null) {
   }
 }
 
+function applyDepthRouteUpdate(current, routeOrNull, depth) {
+  const numericDepth = normalizeWorkerRouteDepth(depth);
+  if (numericDepth === null && routeOrNull && typeof routeOrNull === "object") {
+    if ("depth1" in routeOrNull || "depth2" in routeOrNull) {
+      return normalizeDepthWorkerRoutes(routeOrNull);
+    }
+  }
+  const base = normalizeDepthWorkerRoutes(current);
+  if (numericDepth === null) {
+    if (!routeOrNull) return { depth1: null, depth2: null };
+    const both = cloneWorkerRoute(routeOrNull);
+    return { depth1: both, depth2: cloneWorkerRoute(both) };
+  }
+  const side = routeOrNull ? cloneWorkerRoute(routeOrNull) : null;
+  return numericDepth === 1
+    ? { depth1: side, depth2: base.depth2 }
+    : { depth1: base.depth1, depth2: side };
+}
+
 export function setSelectedWorkerRoute(
   state,
   routeOrNull,
-  { sessionId = null, persist = true } = {}
+  { sessionId = null, persist = true, depth = null } = {}
 ) {
   if (!state || typeof state !== "object") return null;
-  const normalized = routeOrNull ? normalizeWorkerRoute(routeOrNull) : null;
   const cleanSessionId =
     typeof sessionId === "string" && sessionId.trim()
       ? sessionId.trim()
@@ -1267,13 +1379,19 @@ export function setSelectedWorkerRoute(
   const nextBySession = new Map(state.selectedWorkerRouteBySession);
   let nextGlobalRoute = state.selectedWorkerRoute ?? null;
   if (cleanSessionId) {
-    if (normalized) {
-      nextBySession.set(cleanSessionId, normalized);
+    const nextPair = applyDepthRouteUpdate(
+      nextBySession.get(cleanSessionId),
+      routeOrNull,
+      depth
+    );
+    if (persistedRouteHasChoice(nextPair)) {
+      nextBySession.set(cleanSessionId, nextPair);
     } else {
       nextBySession.delete(cleanSessionId);
     }
   } else {
-    nextGlobalRoute = normalized;
+    nextGlobalRoute = applyDepthRouteUpdate(nextGlobalRoute, routeOrNull, depth);
+    if (!persistedRouteHasChoice(nextGlobalRoute)) nextGlobalRoute = null;
   }
 
   let persisted = true;
@@ -1285,7 +1403,7 @@ export function setSelectedWorkerRoute(
     );
     state.lastPersistOk = persisted;
     if (!persisted) {
-      return getSelectedWorkerRouteForSession(state, cleanSessionId);
+      return getSelectedWorkerRouteForSession(state, cleanSessionId, depth);
     }
     try {
       state._lastLoadedRouteMtimeMs = statSync(
@@ -1319,26 +1437,35 @@ export function setSelectedWorkerRoute(
   }
   const activeRoster = getAllConfiguredAndSelectedWorkerRoutes(state);
   initProviderHealth(state, activeRoster);
-  for (const route of getActiveWorkerRoster(state, cleanSessionId)) {
-    if (!route?.provider) continue;
-    const health = state.providerHealth.get(route.provider);
-    if (health) {
-      health.model = route.model;
-      health.reasoningEffort =
-        route.reasoningEffort ?? DEFAULT_WORKER_REASONING_EFFORT;
-      health.status = "available";
-      health.cooldownUntil = 0;
-      health.failures = 0;
-      health.lastError = null;
+  for (const workerDepth of WORKER_ROUTE_DEPTHS) {
+    for (const route of getActiveWorkerRoster(state, cleanSessionId, workerDepth)) {
+      if (!route?.provider) continue;
+      const health = state.providerHealth.get(route.provider);
+      if (health) {
+        health.model = route.model;
+        health.reasoningEffort =
+          route.reasoningEffort ?? DEFAULT_WORKER_REASONING_EFFORT;
+        health.status = "available";
+        health.cooldownUntil = 0;
+        health.failures = 0;
+        health.lastError = null;
+      }
     }
   }
-  return getSelectedWorkerRouteForSession(state, cleanSessionId);
+  return getSelectedWorkerRouteForSession(state, cleanSessionId, depth);
+}
+
+function serializeWorkerRoutePair(candidate) {
+  const pair = normalizeDepthWorkerRoutes(candidate);
+  return JSON.stringify(pair);
 }
 
 function serializeBySessionMap(map) {
   if (!(map instanceof Map) || map.size === 0) return "";
   return JSON.stringify(
-    [...map.entries()].sort(([a], [b]) => a.localeCompare(b))
+    [...map.entries()]
+      .map(([id, route]) => [id, normalizeDepthWorkerRoutes(route)])
+      .sort(([a], [b]) => a.localeCompare(b))
   );
 }
 
@@ -1354,17 +1481,17 @@ function syncPersistedWorkerRouteFromDisk(state) {
     if (!parsed.ok) return;
     state._lastLoadedRouteMtimeMs = parsed.mtimeMs ?? st.mtimeMs;
     const loaded = parsed.route;
-    const prev = state.selectedWorkerRoute;
     const globalChanged =
-      (prev?.provider ?? null) !== (loaded?.provider ?? null) ||
-      (prev?.model ?? null) !== (loaded?.model ?? null) ||
-      (prev?.reasoningEffort ?? null) !== (loaded?.reasoningEffort ?? null);
+      serializeWorkerRoutePair(state.selectedWorkerRoute) !==
+      serializeWorkerRoutePair(loaded);
     const sessionsChanged =
       serializeBySessionMap(state.selectedWorkerRouteBySession) !==
       serializeBySessionMap(parsed.bySession);
     if (globalChanged || sessionsChanged) {
       state.selectedWorkerRouteBySession = parsed.bySession;
-      setSelectedWorkerRoute(state, loaded, { persist: false });
+      setSelectedWorkerRoute(state, loaded ?? { depth1: null, depth2: null }, {
+        persist: false,
+      });
     }
   } catch {
     // Ignore transient file read errors
@@ -1377,11 +1504,11 @@ function syncPersistedWorkerRouteFromDisk(state) {
  */
 export function selectWorkerRoute(
   state,
-  { now = Date.now(), excludeProviders = null, sessionId = null } = {}
+  { now = Date.now(), excludeProviders = null, sessionId = null, depth = null } = {}
 ) {
   if (!state || typeof state !== "object") return null;
   syncPersistedWorkerRouteFromDisk(state);
-  const roster = getActiveWorkerRoster(state, sessionId);
+  const roster = getActiveWorkerRoster(state, sessionId, depth);
   const healthMap =
     state.providerHealth instanceof Map ? state.providerHealth : null;
   const excluded = excludeProviders instanceof Set ? excludeProviders : null;
@@ -4551,12 +4678,20 @@ function resolveWorkerRouteForChild(
   state,
   agentState,
   toolName,
-  { excludeProviders = null, sessionId = null } = {}
+  { excludeProviders = null, sessionId = null, depth = null } = {}
 ) {
   syncPersistedWorkerRouteFromDisk(state);
   const excluded = excludeProviders instanceof Set ? excludeProviders : null;
+  const childDepth = normalizeWorkerRouteDepth(depth);
 
-  if (toolName === "subagent_fork" && agentState?.depth >= 1) {
+  // Fork affinity stays inside the child's own depth: the preferred provider
+  // only wins while it is still the route selected for that depth.
+  if (
+    toolName === "subagent_fork" &&
+    agentState?.depth >= 1 &&
+    childDepth !== null &&
+    normalizeWorkerRouteDepth(agentState.depth) === childDepth
+  ) {
     const preferredProvider = agentState.currentProvider;
     const isExcluded = Boolean(
       preferredProvider && excluded?.has(preferredProvider)
@@ -4578,7 +4713,7 @@ function resolveWorkerRouteForChild(
     // Prefix-cache affinity only applies while the preferred provider is still
     // in the configured roster: after a later apply() drops a provider, its
     // stale health entry must not keep routing forked children to it.
-    const roster = getActiveWorkerRoster(state, sessionId);
+    const roster = getActiveWorkerRoster(state, sessionId, childDepth);
     const preferredRoute =
       preferredProvider && Array.isArray(roster)
         ? roster.find((route) => route?.provider === preferredProvider) ?? null
@@ -4597,7 +4732,7 @@ function resolveWorkerRouteForChild(
       }
     }
   }
-  return selectWorkerRoute(state, { excludeProviders, sessionId });
+  return selectWorkerRoute(state, { excludeProviders, sessionId, depth: childDepth });
 }
 
 /**
@@ -5443,6 +5578,42 @@ function extractRequestSessionId(req, body = null) {
   return null;
 }
 
+function readRequestedWorkerDepth(body) {
+  if (!body || typeof body !== "object" || !("depth" in body)) {
+    return { ok: true, depth: null };
+  }
+  if (body.depth === undefined || body.depth === null || body.depth === "") {
+    return { ok: true, depth: null };
+  }
+  const depth = normalizeWorkerRouteDepth(body.depth);
+  return depth === null ? { ok: false, depth: null } : { ok: true, depth };
+}
+
+/**
+ * Compatibility view for the old single-route reader. `current` is set only
+ * when both depths carry the same explicit route. `effective` is that shared
+ * effective route, or depth 1's effective route when the two differ.
+ */
+function buildWorkerRouteView(state, sessionId = null) {
+  const defaultRoute = DEFAULT_WORKER_PROVIDERS[0];
+  const effectiveFor = (depth) =>
+    selectWorkerRoute(state, { sessionId, depth }) ??
+    getSelectedWorkerRouteForSession(state, sessionId, depth) ??
+    defaultRoute;
+  // selectWorkerRoute syncs the persisted file before the snapshot is read.
+  // When the two effective routes match, depth 1's route is that shared route;
+  // when they differ, the legacy reader still receives depth 1's.
+  const effectiveDepth1 = effectiveFor(1);
+  effectiveFor(2);
+  const routes = getSelectedWorkerRoutesForSession(state, sessionId);
+  return {
+    routes,
+    current: workerRoutesEqual(routes.depth1, routes.depth2) ? routes.depth1 : null,
+    effective: effectiveDepth1,
+    defaultRoute,
+  };
+}
+
 async function buildWorkerModelCatalog(ctx, state, sessionId = null) {
   const defaultRoute = DEFAULT_WORKER_PROVIDERS[0];
   const llm = safeGetService(ctx, "llm");
@@ -5554,18 +5725,15 @@ async function buildWorkerModelCatalog(ctx, state, sessionId = null) {
     });
   }
 
-  const effective =
-    selectWorkerRoute(state, { sessionId }) ??
-    getSelectedWorkerRouteForSession(state, sessionId) ??
-    defaultRoute;
-  const current = getSelectedWorkerRouteForSession(state, sessionId);
+  const view = buildWorkerRouteView(state, sessionId);
   return {
     ok: true,
     sessionId,
     groups,
-    current,
-    effective,
-    defaultRoute,
+    routes: view.routes,
+    current: view.current,
+    effective: view.effective,
+    defaultRoute: view.defaultRoute,
   };
 }
 
@@ -5639,7 +5807,7 @@ export function apply(ctx, config = {}) {
         state._lastLoadedRouteMtimeMs = parsed.mtimeMs;
       }
     }
-    state.selectedWorkerRoute = normalizeWorkerRoute(config.selectedWorkerRoute);
+    state.selectedWorkerRoute = coerceStoredWorkerRoute(config.selectedWorkerRoute);
     recordCurrentDiskMtime();
   } else if (
     Array.isArray(config.workerProviders) &&
@@ -6607,6 +6775,7 @@ export function apply(ctx, config = {}) {
           ? null
           : selectWorkerRoute(state, {
               sessionId: sessionRootId,
+              depth: agentState.depth + 1,
             });
         if (!recoveredRoute) {
           const blockedReason =
@@ -6648,7 +6817,13 @@ export function apply(ctx, config = {}) {
           const route =
             resolveWorkerRouteForChild(state, agentState, toolName, {
               sessionId: sessionRootId,
-            }) ?? resolveTemporaryFallbackWorkerRoute(state, sessionRootId);
+              depth: childDepth,
+            }) ??
+            resolveTemporaryFallbackWorkerRoute(
+              state,
+              sessionRootId,
+              childDepth
+            );
           if (!route) {
             state.toolBlocks.push({
               agentId,
@@ -6993,8 +7168,9 @@ export function apply(ctx, config = {}) {
               parentState.currentProvider
               ? resolveWorkerRouteForChild(state, parentState, "subagent_fork", {
                   sessionId: rootId,
+                  depth,
                 })
-              : selectWorkerRoute(state, { sessionId: rootId })
+              : selectWorkerRoute(state, { sessionId: rootId, depth })
             : // Depth 0 has no worker route: keep the inherited Brain fallback.
               resolveBrainRouteForAgent(ctx, state, childObj, childState);
       }
@@ -7919,6 +8095,7 @@ export function apply(ctx, config = {}) {
     );
     const isSeededFork = Boolean(agent?.session?.header?.isSeeded);
     const conversationId = sessionRootId ?? agentId;
+    const workerDepth = effectiveAgentDepth(agent, agentState);
     pruneStaleConversationExhaustion(state, {});
     const activeRecord = getConversationExhaustion(state, conversationId);
     const holdActive = isConversationHoldActive(activeRecord);
@@ -7931,10 +8108,12 @@ export function apply(ctx, config = {}) {
         ? resolveWorkerRouteForChild(state, parentState, "subagent_fork", {
             excludeProviders: agentState.failedProvidersInStep,
             sessionId: conversationId,
+            depth: workerDepth,
           })
         : selectWorkerRoute(state, {
             excludeProviders: agentState.failedProvidersInStep,
             sessionId: conversationId,
+            depth: workerDepth,
           });
     if (activeRecord && !holdActive && route) {
       // Recovery: a route is selectable again, so only this conversation's
@@ -7956,7 +8135,8 @@ export function apply(ctx, config = {}) {
       // exhaustion: keep serving the configured route and never set the flag.
       const fallbackRoute = resolveTemporaryFallbackWorkerRoute(
         state,
-        conversationId
+        conversationId,
+        workerDepth
       );
       if (!fallbackRoute) {
         const error = new Error(WORKER_EXHAUSTED_RETURN_REASON);
@@ -8000,9 +8180,8 @@ export function apply(ctx, config = {}) {
     const agentState = ensureAgentState(state, agentId, agent);
     syncAgentMetadata(agentState, agent, null, state);
 
-    const isWorker = shouldUseWorkerPool(
-      effectiveAgentDepth(agent, agentState)
-    );
+    const workerDepth = effectiveAgentDepth(agent, agentState);
+    const isWorker = shouldUseWorkerPool(workerDepth);
     if (!isWorker) {
       return await delegate();
     }
@@ -8016,7 +8195,7 @@ export function apply(ctx, config = {}) {
     const failedProvider =
       payload?.provider ??
       agentState.currentProvider ??
-      getActiveWorkerRoster(state, sessionRootId)?.[0]?.provider ??
+      getActiveWorkerRoster(state, sessionRootId, workerDepth)?.[0]?.provider ??
       null;
     if (!(agentState.failedProvidersInStep instanceof Set)) {
       agentState.failedProvidersInStep = new Set();
@@ -8186,6 +8365,7 @@ export function apply(ctx, config = {}) {
       const nextRoute = selectWorkerRoute(state, {
         excludeProviders: agentState.failedProvidersInStep,
         sessionId: conversationId,
+        depth: workerDepth,
       });
       if (nextRoute) {
         return rotateToRoute(nextRoute, classification.cause);
@@ -8258,6 +8438,7 @@ export function apply(ctx, config = {}) {
         const waitedRoute = selectWorkerRoute(state, {
           excludeProviders: agentState.failedProvidersInStep,
           sessionId: conversationId,
+          depth: workerDepth,
         });
         if (waitedRoute) {
           // In-place retry of the same route after waiting: this is not a
@@ -8316,6 +8497,7 @@ export function apply(ctx, config = {}) {
       const familyNextRoute = selectWorkerRoute(state, {
         excludeProviders: familyExclusions,
         sessionId: conversationId,
+        depth: workerDepth,
       });
       if (familyNextRoute) {
         return rotateToRoute(familyNextRoute, "family_unavailable");
@@ -8363,6 +8545,7 @@ export function apply(ctx, config = {}) {
     const nextRoute = selectWorkerRoute(state, {
       excludeProviders: rotationExclusions,
       sessionId: conversationId,
+      depth: workerDepth,
     });
     if (nextRoute) {
       return rotateToRoute(nextRoute, classification.cause);
@@ -8393,18 +8576,14 @@ export function apply(ctx, config = {}) {
 
   const handleStateRequest = async (req, res) => {
     const sessionId = extractRequestSessionId(req);
-    const defaultRoute = DEFAULT_WORKER_PROVIDERS[0];
-    const effective =
-      selectWorkerRoute(state, { sessionId }) ??
-      getSelectedWorkerRouteForSession(state, sessionId) ??
-      defaultRoute;
-    const current = getSelectedWorkerRouteForSession(state, sessionId);
+    const view = buildWorkerRouteView(state, sessionId);
     return sendHttpJson(res, 200, {
       ok: true,
       sessionId,
-      current,
-      effective,
-      defaultRoute,
+      routes: view.routes,
+      current: view.current,
+      effective: view.effective,
+      defaultRoute: view.defaultRoute,
     });
   };
 
@@ -8428,28 +8607,32 @@ export function apply(ctx, config = {}) {
         error: "Invalid JSON body.",
       });
     }
-    const defaultRoute = DEFAULT_WORKER_PROVIDERS[0];
     const sessionId = extractRequestSessionId(req, body);
+    const requestedDepth = readRequestedWorkerDepth(body);
+    if (!requestedDepth.ok) {
+      return sendHttpJson(res, 400, {
+        ok: false,
+        error: "depth must be 1 or 2.",
+      });
+    }
+    const depth = requestedDepth.depth;
     if (body?.reset === true || body?.route === null) {
-      setSelectedWorkerRoute(state, null, { sessionId, persist: true });
+      setSelectedWorkerRoute(state, null, { sessionId, persist: true, depth });
       if (state.workerRouteStatePath && state.lastPersistOk === false) {
         return sendHttpJson(res, 500, {
           ok: false,
           error: "Failed to persist worker route state.",
         });
       }
-      const effective =
-        selectWorkerRoute(state, { sessionId }) ??
-        getSelectedWorkerRouteForSession(state, sessionId) ??
-        defaultRoute;
-      const current = getSelectedWorkerRouteForSession(state, sessionId);
+      const view = buildWorkerRouteView(state, sessionId);
       return sendHttpJson(res, 200, {
         ok: true,
         sessionId,
         persisted: Boolean(!state.workerRouteStatePath || state.lastPersistOk),
-        current,
-        effective,
-        defaultRoute,
+        routes: view.routes,
+        current: view.current,
+        effective: view.effective,
+        defaultRoute: view.defaultRoute,
       });
     }
     const candidate = normalizeWorkerRoute(body?.route ?? body);
@@ -8459,25 +8642,22 @@ export function apply(ctx, config = {}) {
         error: "Both provider and model are required.",
       });
     }
-    setSelectedWorkerRoute(state, candidate, { sessionId, persist: true });
+    setSelectedWorkerRoute(state, candidate, { sessionId, persist: true, depth });
     if (state.workerRouteStatePath && state.lastPersistOk === false) {
       return sendHttpJson(res, 500, {
         ok: false,
         error: "Failed to persist worker route state.",
       });
     }
-    const effective =
-      selectWorkerRoute(state, { sessionId }) ??
-      getSelectedWorkerRouteForSession(state, sessionId) ??
-      defaultRoute;
-    const current = getSelectedWorkerRouteForSession(state, sessionId);
+    const view = buildWorkerRouteView(state, sessionId);
     return sendHttpJson(res, 200, {
       ok: true,
       sessionId,
       persisted: Boolean(!state.workerRouteStatePath || state.lastPersistOk),
-      current,
-      effective,
-      defaultRoute,
+      routes: view.routes,
+      current: view.current,
+      effective: view.effective,
+      defaultRoute: view.defaultRoute,
     });
   };
 
