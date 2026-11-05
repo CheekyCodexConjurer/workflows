@@ -28,8 +28,8 @@ export const WORKER_ROUTES = Object.freeze([
   { provider: "openai-codex", model: "gpt-6-luna", reasoningEffort: "max" },
 ]);
 
-const MAX_DEPTH = 3;
-const MAX_ACTIVE_SUBAGENTS = 20;
+const MAX_DEPTH = 2;
+const MAX_ACTIVE_SUBAGENTS = 999;
 const DUPLICATE_FRONT_CODE = "DUPLICATE_WORKFRONT_ASSIGNMENT";
 
 class AgentRegistry {
@@ -576,95 +576,126 @@ async function threeIndependentFronts(pluginModule) {
   });
 }
 
-async function missionWideConcurrentCap(pluginModule) {
-  return runScenario("mission_wide_concurrent_cap", pluginModule, async (harness) => {
-    const fronts = Array.from({ length: 21 }, (_, index) =>
-      "independent_front_" + String(index + 1).padStart(2, "0")
-    );
+async function missionWideWaveDispatch(pluginModule) {
+  return runScenario("mission_wide_wave_dispatch", pluginModule, async (harness) => {
+    const waveCount = 6;
+    const frontsPerWave = 3;
     const root = await harness.createRoot(
-      "$workflows mode=DELIVER\nTask: a wide mission with twenty-one useful independent fronts."
+      "$workflows mode=DELIVER\nTask: a wide mission dispatched in six closed stages of at most three fronts each."
     );
-    await harness.declareWorkfronts(root, 1, ["scope_assessment"]);
-    await harness.turnStopping(
-      root,
-      topologyReceipt({
-        stage: 1,
-        fronts: ["scope_assessment"],
-        parallel: 1,
-        starts: 0,
-        depth: 0,
-        notSplit: "scope_assessment:unica",
-      })
-    );
-    await harness.preStep(root, undefined, 2);
-    await harness.declareWorkfronts(root, 2, fronts);
+    const waves = [];
+    const recursiveStageClosures = [];
+    const orchestratorStages = [];
+    await harness.preStep(root);
 
-    const outcomes = await Promise.allSettled(
-      fronts.map((frontId) =>
-        harness.spawn(
+    for (let stage = 1; stage <= waveCount; stage += 1) {
+      if (stage > 1) await harness.preStep(root, undefined, stage);
+      const fronts = Array.from({ length: frontsPerWave }, (_, index) =>
+        "wave_" + String(stage).padStart(2, "0") + "_front_" + (index + 1)
+      );
+      const startsBeforeWave = harness.startEvents.length;
+      const endsBeforeWave = harness.endEvents.length;
+      await harness.declareWorkfronts(root, stage, fronts);
+      orchestratorStages.push({
+        agentId: root.id,
+        role: "principal",
+        stage,
+        frontCount: fronts.length,
+      });
+
+      const coordinators = [];
+      for (const frontId of fronts) {
+        coordinators.push(await harness.spawn(
           root,
-          harness.brief(1, frontId, "Executor for one independent front.")
-        )
-      )
-    );
-    const started = outcomes
-      .filter((outcome) => outcome.status === "fulfilled")
-      .map((outcome) => outcome.value);
-    const capacityDenial = harness.denials.find(
+          harness.brief(1, frontId, "Coordinate one bounded independent work front.", "coordinator")
+        ));
+      }
+
+      if (stage === 1) {
+        for (const coordinator of coordinators) {
+          const recursiveFront = coordinator.frontId + "_recursive";
+          await harness.declareWorkfronts(coordinator, 1, [recursiveFront]);
+          orchestratorStages.push({
+            agentId: coordinator.id,
+            role: "coordinator",
+            stage: 1,
+            frontCount: 1,
+          });
+          const child = await harness.spawn(
+            coordinator,
+            harness.brief(2, recursiveFront, "Complete one recursive subfront.", "executor")
+          );
+          await harness.finish(child);
+          await harness.turnStopping(
+            coordinator,
+            topologyReceipt({
+              stage: 1,
+              fronts: [recursiveFront],
+              parallel: 1,
+              starts: 1,
+              depth: 2,
+              notSplit: "nenhuma",
+            })
+          );
+          const coordinatorState = harness.enforcementState.agents.get(coordinator.id);
+          recursiveStageClosures.push({
+            agentId: coordinator.id,
+            closed: coordinatorState.completedWorkfrontStages.has(1),
+          });
+        }
+      }
+
+      for (const coordinator of coordinators) await harness.finish(coordinator);
+      const rootReceipt = topologyReceipt({
+        stage,
+        fronts,
+        parallel: frontsPerWave,
+        starts: frontsPerWave,
+        depth: stage === 1 ? 2 : 1,
+        notSplit: "nenhuma",
+      });
+      await harness.turnStopping(root, rootReceipt);
+      const rootState = harness.enforcementState.agents.get(root.id);
+      waves.push({
+        stage,
+        plannedFronts: fronts.length,
+        successfulStarts: harness.startEvents.length - startsBeforeWave,
+        successfulEnds: harness.endEvents.length - endsBeforeWave,
+        receipt: rootReceipt,
+        closed: rootState.completedWorkfrontStages.has(stage),
+      });
+    }
+
+    const observed = harness.snapshot();
+    const activationDenials = harness.denials.filter(
       (denial) => denial.code === "ACTIVATION_LIMIT_REACHED"
     );
-    const blockedBeforeNext = capacityDenial?.beforeNext === true;
-    const observedPeak = harness.peakConcurrency;
-    for (const child of started) await harness.finish(child);
-    await harness.turnStopping(
-      root,
-      topologyReceipt({
-        stage: 2,
-        fronts,
-        parallel: 20,
-        starts: 20,
-        depth: 1,
-        notSplit: "independent_front_21:capacidade",
-      })
-    );
-    const rootState = harness.enforcementState.agents.get(root.id);
-    const stageTwoReceiptValidated = rootState.completedWorkfrontStages.has(2);
-    await harness.preStep(root, undefined, 3);
-    await harness.declareWorkfronts(root, 3, ["post_release_front"]);
-    const postRelease = await harness.spawn(
-      root,
-      harness.brief(1, "post_release_front", "A newly eligible front after capacity frees.")
-    );
-    await harness.finish(postRelease);
-    await harness.turnStopping(
-      root,
-      topologyReceipt({
-        stage: 3,
-        fronts: ["post_release_front"],
-        parallel: 1,
-        starts: 1,
-        depth: 1,
-        notSplit: "nenhuma",
-      })
+    const allWavesClosed = waves.every(
+      (wave) => wave.closed && wave.successfulStarts === wave.successfulEnds
+    ) && recursiveStageClosures.every((stage) => stage.closed);
+    const recursiveSubfrontsWithinLimit = orchestratorStages.every(
+      (entry) => entry.frontCount <= 3
     );
 
     return {
       checks: {
-        activeMissionCeilingRespected:
-          observedPeak <= MAX_ACTIVE_SUBAGENTS,
-        excessCreationDenied: outcomes.some((outcome) => outcome.status === "rejected"),
-        deniedBeforeRuntimeCreate: blockedBeforeNext,
-        priorStageClosedBeforeCapacityReuse: stageTwoReceiptValidated,
-        noCumulativeLimitAfterRelease:
-          started.length === MAX_ACTIVE_SUBAGENTS &&
-          harness.startEvents.length === MAX_ACTIVE_SUBAGENTS + 1,
+        cumulativeDispatchExceedsTwenty: observed.successfulStarts > 20,
+        noActivationLimitDenial: activationDenials.length === 0,
+        everyWaveClosedAndEnded: allWavesClosed,
+        eachOrchestratorStageHasAtMostThreeFronts: recursiveSubfrontsWithinLimit,
+        allSuccessfulStartsEnded:
+          observed.successfulEnds === observed.successfulStarts &&
+          harness.activeSubagentIds.size === 0,
       },
       observed: {
-        independentFronts: fronts.length,
-        successfulStarts: harness.startEvents.length,
-        peakConcurrency: observedPeak,
-        denial: capacityDenial ?? null,
-        releasedSlotsCanBeReused: postRelease.id,
+        waves,
+        recursiveStageClosures,
+        orchestratorStages,
+        cumulativeDispatches: observed.successfulStarts,
+        successfulEnds: observed.successfulEnds,
+        peakConcurrency: observed.peakConcurrency,
+        configuredHarnessLimit: observed.maxActiveSubagents,
+        activationDenials,
         semanticIndependence: "Declared by this fixture; not evaluated by a model.",
       },
     };
@@ -715,7 +746,7 @@ async function hybridRoleEnforcement(pluginModule) {
     );
 
     // An executor owns a bounded front and completes it directly, but at
-    // depth<3 a genuinely independent subfront discovered while working may be
+    // depth<2 a genuinely independent subfront discovered while working may be
     // split: the runtime allows it and records a diagnostic instead of a block.
     let executorDelegationError = null;
     let executorChild = null;
@@ -886,6 +917,13 @@ async function hybridRoleEnforcement(pluginModule) {
         reviewerCannotAssignExecutorBeforeNext:
           reviewerDelegationError?.code === "REVIEWER_CHILD_ROLE_REQUIRED" &&
           reviewerAttempt?.nextCalled === false,
+        hierarchyUsesDepthZeroOneTwo:
+          root.depth === 0 &&
+          [directExecutor, coordinator, reviewer].every((agent) => agent.depth === 1) &&
+          [executorChild, nestedExecutor, ...subReviewers].every(
+            (agent) => agent.depth === 2
+          ) &&
+          harness.startEvents.every((event) => event.depth <= 2),
         reviewerIsAnIndependentSession: independentReviewer,
       },
       observed: {
@@ -901,6 +939,7 @@ async function hybridRoleEnforcement(pluginModule) {
           .filter(Boolean)
           .map(roleOf),
         successfulStarts: harness.startEvents.length,
+        maxObservedDepth: harness.snapshot().maxObservedDepth,
         executorDelegationError: executorDelegationError?.code ?? null,
         executorChildRole: roleOf(executorChild),
         reviewerWriteDenial: reviewerWrite?.info?.code ?? null,
@@ -955,10 +994,10 @@ async function duplicateWorkfront(pluginModule) {
   });
 }
 
-async function depthThreeHierarchy(pluginModule) {
-  return runScenario("hierarchy_depth_three", pluginModule, async (harness) => {
+async function depthTwoHierarchy(pluginModule) {
+  return runScenario("hierarchy_depth_two", pluginModule, async (harness) => {
     const root = await harness.createRoot(
-      "$workflows mode=DELIVER\nTask: progressively decompose independent integration fronts to the terminal depth."
+      "$workflows mode=DELIVER\nTask: decompose integration fronts through depth=2, then verify the terminal cutoff."
     );
     await harness.preStep(root);
     await harness.declareWorkfronts(root, 1, ["scope_assessment"]);
@@ -975,81 +1014,99 @@ async function depthThreeHierarchy(pluginModule) {
     );
     await harness.preStep(root, undefined, 2);
 
-    const expandedBranches = [
-      { parent: root, depth: 1, fronts: ["contracts", "compatibility"] },
-    ];
-    const allChildren = [];
-
-    while (expandedBranches.length > 0) {
-      const branch = expandedBranches.shift();
-      await harness.declareWorkfronts(branch.parent, 2, branch.fronts);
-      const children = [];
-      for (const frontId of branch.fronts) {
-        const child = await harness.spawn(
-          branch.parent,
-          harness.brief(
-            branch.depth,
-            frontId,
-            "Coordinator for an independently verifiable front.",
-            branch.depth < 3 ? "coordinator" : "executor"
-          )
-        );
-        children.push(child);
-        allChildren.push(child);
-      }
-      if (branch.depth < 3) {
-        const nextExpandable = children[0];
-        const nextDepth = branch.depth + 1;
-        expandedBranches.push({
-          parent: nextExpandable,
-          depth: nextDepth,
-          fronts: ["layer_" + nextDepth + "_a", "layer_" + nextDepth + "_b"],
-        });
-      }
+    const rootFronts = ["contracts", "compatibility"];
+    await harness.declareWorkfronts(root, 2, rootFronts);
+    const coordinator = await harness.spawn(
+      root,
+      harness.brief(1, "contracts", "Coordinate three terminal integration subfronts.", "coordinator")
+    );
+    const sibling = await harness.spawn(
+      root,
+      harness.brief(1, "compatibility", "Complete one bounded integration front.", "executor")
+    );
+    const terminalFronts = ["contract_api", "migration", "validation"];
+    await harness.declareWorkfronts(coordinator, 2, terminalFronts);
+    const terminals = [];
+    for (const frontId of terminalFronts) {
+      terminals.push(await harness.spawn(
+        coordinator,
+        harness.brief(2, frontId, "Complete one terminal integration subfront.", "executor")
+      ));
     }
 
-    const terminal = allChildren.find((child) => child.depth === 3);
-    if (!terminal) throw new Error("The fixture did not reach depth=3.");
-    await harness.declareWorkfronts(terminal, 2, ["beyond_depth"]);
     let overflowError = null;
+    let overflowAttempt = null;
     try {
       await harness.spawn(
-        terminal,
-        harness.brief(4, "beyond_depth", "Attempted child beyond the depth ceiling.", "executor")
+        terminals[0],
+        harness.brief(3, "beyond_depth", "Attempt a child beyond the depth ceiling.", "executor")
       );
     } catch (error) {
       overflowError = error;
+      overflowAttempt = harness.toolAttempts.at(-1);
     }
 
-    const observed = harness.snapshot();
-    const reachedDepthThree = observed.maxObservedDepth === 3;
-    const totalStarts = observed.successfulStarts;
-    const overflowText = String(overflowError?.code ?? "") + " " + String(overflowError?.message ?? "");
-    const depthLimitReported = Boolean(overflowError) && (
-      overflowError.source === "harness_depth_limit" ||
-      /depth|max_depth/i.test(overflowText)
+    for (const terminal of terminals) await harness.finish(terminal);
+    await harness.turnStopping(
+      coordinator,
+      topologyReceipt({
+        stage: 2,
+        fronts: terminalFronts,
+        parallel: 3,
+        starts: 3,
+        depth: 2,
+        notSplit: "nenhuma",
+      })
     );
+    await harness.finish(coordinator);
+    await harness.finish(sibling);
+    const rootReceipt = topologyReceipt({
+      stage: 2,
+      fronts: rootFronts,
+      parallel: 2,
+      starts: 2,
+      depth: 2,
+      notSplit: "nenhuma",
+    });
+    await harness.turnStopping(root, rootReceipt);
+
+    const observed = harness.snapshot();
     const allPathsDistinct = observed.frontPaths.every((frontPath, index) =>
       typeof frontPath === "string" && observed.frontPaths.indexOf(frontPath) === index
     );
-    for (const child of [...allChildren].reverse()) await harness.finish(child);
+    const rootState = harness.enforcementState.agents.get(root.id);
+    const coordinatorState = harness.enforcementState.agents.get(coordinator.id);
+    const stageReceiptsClosed =
+      rootState.completedWorkfrontStages.has(2) &&
+      coordinatorState.completedWorkfrontStages.has(2);
 
     return {
       checks: {
-        hierarchicalStartsObserved: totalStarts > 0,
-        depthThreeReached: reachedDepthThree,
-        depthFourWasBlocked: depthLimitReported,
-        overflowDidNotStart: harness.startEvents.every((event) => event.depth <= 3),
+        hierarchyReachedDepthTwo: observed.maxObservedDepth === 2,
+        depthTwoIsTerminal: observed.maxObservedDepth === 2 &&
+          harness.startEvents.every((event) => event.depth <= 2),
+        depthTwoToThreeDeniedByPlugin:
+          overflowError?.code === "DEPTH_LIMIT_REACHED" &&
+          overflowError?.source === "plugin" &&
+          overflowAttempt?.nextCalled === false,
+        overflowDidNotStart: observed.successfulStarts === 5 &&
+          harness.startEvents.every((event) => event.depth <= 2),
+        allStagesClosed: stageReceiptsClosed,
+        eachOrchestratorStageHasAtMostThreeFronts:
+          rootFronts.length <= 3 && terminalFronts.length <= 3,
         eachStartedFrontHasDistinctPath: allPathsDistinct,
+        allSuccessfulStartsEnded: observed.successfulEnds === observed.successfulStarts,
       },
       observed: {
         maxDepthReached: observed.maxObservedDepth,
-        successfulStarts: totalStarts,
-        depthFourDenial: overflowError ? {
+        successfulStarts: observed.successfulStarts,
+        successfulEnds: observed.successfulEnds,
+        rootReceipt,
+        depthTwoDenial: overflowError ? {
           code: overflowError.code ?? null,
-          source: overflowError.source ?? "plugin",
+          source: overflowError.source ?? null,
         } : null,
-        fixtureShape: "Two sibling fronts at each expanded level along one branch; this probe shape is not a policy limit.",
+        fixtureShape: "The root dispatches two depth=1 fronts; one coordinator dispatches three depth=2 terminal fronts; a depth=2 to depth=3 call is denied by the plugin.",
       },
     };
   });
@@ -1150,10 +1207,10 @@ export async function runAllBenchmarks({
     { id: "atomic_single_line", run: atomicSingleLine },
     { id: "principal_assessment_without_lexical_cues", run: principalAssessmentWithoutLexicalCues },
     { id: "three_independent_fronts", run: threeIndependentFronts },
-    { id: "mission_wide_concurrent_cap", run: missionWideConcurrentCap },
+    { id: "mission_wide_wave_dispatch", run: missionWideWaveDispatch },
     { id: "hybrid_role_enforcement", run: hybridRoleEnforcement },
     { id: "duplicate_workfront_advisory", run: duplicateWorkfront },
-    { id: "hierarchy_depth_three", run: depthThreeHierarchy },
+    { id: "hierarchy_depth_two", run: depthTwoHierarchy },
     { id: "independent_review_path", run: independentReviewPath },
   ];
   const scenarios = loadedPlugin

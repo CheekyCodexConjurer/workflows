@@ -60,7 +60,7 @@ test('scenario 1: simple work stays flat', () => {
 
 test('scenario 2: broad independent fronts are delegated in parallel', () => {
   requireMatch(delegation, /宽使命/, 'broad missions may use a coordinator');
-  requireMatch(delegation, /有收益就一线一子代理并行|并行确有收益即并行派/, 'parallel fronts are assigned one per child when it pays off');
+  requireMatch(delegation, /只要存在2–3条真实独立子域就必须一线一子代理并行派工|只要任务可并行就必须并行委派/, 'parallelizable fronts are delegated one per child');
 });
 
 test('scenario 3: integrated missions can start with a general coordinator', () => {
@@ -68,10 +68,10 @@ test('scenario 3: integrated missions can start with a general coordinator', () 
   requireMatch(delegation, /即使子任务尚未发现/, 'unknown subwork need not block the brief');
 });
 
-test('scenario 4: discovery reassesses fronts without a hard split quota', () => {
+test('scenario 4: discovery reassesses fronts with at most three parallel fronts per stage', () => {
   requireMatch(delegation, /`coordinator` 在新线、依赖解除、范围\/阶段变化及深入前重评/, 'discovery triggers reassessment');
   requireMatch(delegation, /可独立验收、无未解依赖、可隔离且并行收益高于协调成本/, 'eligible fronts are independent and worth parallelizing');
-  requireMatch(delegation, /通常一阶段 2–4 条真实独立子域够用/, 'a useful wave is a starting point, not a quota');
+  requireMatch(delegation, /每协调者每阶段至多 3 条真实独立子域/, 'each orchestrator dispatches at most three real subdomains per stage');
   requireMatch(delegation, /`agent\/pre-step` 按持久角色注入规则/, 'delegation recurses through the persisted coordinator role');
   requireMatch(delegation, /文件数、测试或症状本身不算前线/, 'file and test counts alone do not define a front');
   requireMatch(delegation, /不固定分叉、不重叠派工、不拆清晰交付/, 'low-value or overlapping candidates are not artificially split');
@@ -81,25 +81,24 @@ test('scenario 5: indivisible work does not create artificial children', () => {
   requireMatch(delegation, /不可分.{0,24}不制造.{0,20}中间人/, 'indivisible work stays direct');
 });
 
-test('scenario 6: depth three is a ceiling, not a target', () => {
-  requireMatch(agents + delegation, /`depth=3`[^\n]{0,12}(?:终止|终端|不再创建子代理)/, 'depth is a terminal boundary');
+test('scenario 6: depth two is a ceiling, not a target', () => {
+  requireMatch(agents + delegation, /`depth=2`[^\n]{0,16}(?:终止|终端|不再创建子代理)/, 'depth two is a terminal boundary');
   requireMatch(delegation, /`coordinator` 在新线、依赖解除、范围\/阶段变化及深入前重评/, 'coordinator roles retain recursive reassessment');
-  requireMatch(delegation, /`depth=3` 是终端：不再创建子代理/, 'depth three does not dispatch children');
-  assert.doesNotMatch(agents + delegation + review + research, /depth4|depth\s*=\s*4|<0-4>/i, 'policy documents cannot advertise a fourth layer');
+  requireMatch(delegation, /`depth=2` 是终端：不再创建子代理/, 'depth two does not dispatch children');
+  assert.doesNotMatch(agents + delegation + review + research, /depth[34]|depth\s*=\s*[34]|<0-[34]>|<1\.\.3>/i, 'policy documents cannot advertise a third or fourth layer');
 });
 
-test('scenario 7: independent review and global resource limits remain', () => {
+test('scenario 7: independent review and per-stage parallel management remain without a 20-subagent cap', () => {
   requireMatch(review, /不能审自己或下级作品/, 'author cannot review own work');
   requireMatch(review, /最终集成结果必须由独立审查者审查/, 'final integration receives independent review');
-  requireMatch(review, /拆给不同审查子代理收益最高/, 'independent review fronts may be split to read-only reviewers');
+  requireMatch(review, /拆给不同审查子代理收益最高/, 'independent review fronts are split to read-only reviewers');
   requireMatch(review, /不得把审查工作交给 `executor` 或 `coordinator`/, 'review work never goes to executors or coordinators');
   requireMatch(review, /仍须覆盖跨线契约和完整集成结果/, 'split reviews retain integrated coverage');
-  requireMatch(agents, /全树并发由 `maxActiveSubagents` 硬限20/, 'the per-mission active pool is hard-capped at twenty');
-  requireMatch(agents, /活动代理与预留合计不得超限/, 'active agents and creation reservations share the limit');
-  assert.doesNotMatch(agents, /≤19/, 'AGENTS.md: no fabricated numeric capacity is baked into the policy');
-  requireMatch(agents, /满额拒绝不排队/, 'overflow is rejected immediately instead of queued');
+  requireMatch(agents, /插件不设20子代理上限（无 `ACTIVATION_LIMIT_REACHED` 阻断）/, 'the 20-subagent plugin block is removed');
+  requireMatch(agents, /无累计创建上限/, 'there is no cumulative creation limit across tasks or stages');
+  assert.doesNotMatch(agents, /≤19|硬限20/, 'AGENTS.md: no 19 or 20 active-subagent cap remains in policy');
   assert.doesNotMatch(agents, /单池|同池|主占1槽/, 'AGENTS.md: the false per-pool 10 ceiling is gone');
-  requireMatch(delegation, /须留独审.{0,5}修正余量/, 'review and correction capacity is reserved');
+  requireMatch(delegation, /须留独审.{0,5}修正余量/, 'review and correction capacity is considered across waves');
 });
 
 test('scenario 8: the principal receives evidence summaries, not operation logs', () => {
@@ -107,10 +106,9 @@ test('scenario 8: the principal receives evidence summaries, not operation logs'
   requireMatch(delegation, /不转发.{0,16}(全文|历史|日志)/, 'operational logs are not copied upward');
 });
 
-test('sequential dependencies and insufficient capacity stay bounded', () => {
+test('sequential dependencies and capacity postponement stay bounded', () => {
   requireMatch(delegation, /依赖按序/, 'sequential dependencies remain ordered');
-  requireMatch(delegation, /满额拒绝不排队/, 'insufficient capacity is rejected without queueing');
-  requireMatch(agents, /满额拒绝不排队/, 'the runtime rejects overflow without queueing');
+  requireMatch(delegation, /容量不足只推迟排序，不并线/, 'insufficient capacity postpones and orders without merging fronts');
 });
 
 test('inactive agents can be safely reused within the inherited scope', () => {
@@ -138,12 +136,12 @@ test('PLANNING and RESEARCH permissions remain unchanged', () => {
 
 // --- Canonical delegation header and role/model contract ---
 
-test('canonical delegation header is only mode=<MODE> depth=<1..3>', () => {
-  requireMatch(agents, /`mode=<MODE> depth=<1\.\.3>`/, 'AGENTS.md: canonical delegation first line');
+test('canonical delegation header is only mode=<MODE> depth=<1..2>', () => {
+  requireMatch(agents, /`mode=<MODE> depth=<1\.\.2>`/, 'AGENTS.md: canonical delegation first line');
   requireMatch(agents, /`front=<slug>`/, 'AGENTS.md: canonical delegation second line');
   requireMatch(agents, /`role=coordinator\|executor\|reviewer`/, 'AGENTS.md: canonical delegation third line');
   requireMatch(agents, /缺省executor，非法角色拒绝/, 'AGENTS.md: omitted role defaults to executor and invalid roles are denied');
-  requireMatch(delegation, /子简报前三行依次为 `mode=<MODE> depth=<1\.\.3>`、`front=<slug>`、`role=coordinator\|executor\|reviewer`/, 'RULES-delegate.md: canonical child-brief lines carry role assignment');
+  requireMatch(delegation, /子简报前三行依次为 `mode=<MODE> depth=<1\.\.2>`、`front=<slug>`、`role=coordinator\|executor\|reviewer`/, 'RULES-delegate.md: canonical child-brief lines carry role assignment');
   assert.doesNotMatch(delegation, /\b(?:extra_)?budget\s*=\s*\d+/i, 'RULES-delegate.md: no numeric quota field is carried in a brief');
 });
 
@@ -153,8 +151,8 @@ test('persistent role assignments control recursive authority and review permiss
   requireMatch(delegation, /`executor` 不自动造子树/, 'RULES-delegate.md: executors do not create child trees');
   requireMatch(review, /持久赋予 `reviewer` 并强制只读/, 'RULES-review.md: reviewer role is persisted and read-only');
   requireMatch(review, /非作者独立审查者/, 'RULES-review.md: independent review remains non-author');
-  requireMatch(delegation, /`depth=3` 是终端：不再创建子代理/, 'RULES-delegate.md: the terminal depth stays non-delegating');
-  requireMatch(delegation, /`depth=1\.\.3` 子代理均不继承主模型/, 'RULES-delegate.md: role changes do not change model inheritance');
+  requireMatch(delegation, /`depth=2` 是终端：不再创建子代理/, 'RULES-delegate.md: the terminal depth stays non-delegating');
+  requireMatch(delegation, /`depth=1\.\.2` 子代理均不继承主模型/, 'RULES-delegate.md: role changes do not change model inheritance');
   requireMatch(delegation, /角色不改既有模型、提供方、模式或权限/, 'RULES-delegate.md: role assignment preserves routes, modes, and permissions');
 });
 
@@ -165,7 +163,7 @@ test('front accounting is task-scoped, not a numeric cap or a concurrency settin
     assert.doesNotMatch(text, /双池|账单|实派/, `${name}: no dual-pool billing remains`);
   }
   requireMatch(delegation, /front=<slug>/, 'RULES-delegate.md: each child is tied to a declared work-front ID');
-  requireMatch(delegation, /maxActiveSubagents/, 'RULES-delegate.md: peak concurrency remains a separate runtime limit');
+  requireMatch(delegation, /无累计创建上限/, 'RULES-delegate.md: no cumulative subagent creation limit');
   assert.doesNotMatch(delegation, /budget=0/, 'RULES-delegate.md: budget=0 is not a bookkeeping reason');
 });
 
@@ -174,7 +172,7 @@ test('role and model are separate: the principal keeps the user model and every 
     requireMatch(text, /`openai-codex` \/ `gpt-6-luna`/, `${name}: the fixed route runs the single OpenAI Codex route`);
     requireMatch(text, /reasoning_effort="max"/, `${name}: the fixed route uses reasoning_effort=max`);
     requireMatch(text, /`depth=0` (?:为 Brain 并保留用户模型|保留用户模型)/, `${name}: the principal retains the user model`);
-    requireMatch(text, /`depth=1\.\.3` 子代理(?:均)?不继承主模型/, `${name}: child agents do not inherit the principal model`);
+    requireMatch(text, /`depth=1\.\.2` 子代理(?:均)?不继承主模型/, `${name}: child agents do not inherit the principal model`);
     requireMatch(text, /角色不改.{0,24}(模型|路线)/, `${name}: an assigned role does not change the model route`);
     requireMatch(text, /不选模/, `${name}: no manual model selection`);
   }
@@ -240,7 +238,7 @@ test('an unusable single worker route stops every worker and returns control to 
 
 // --- Workfront/topologia bookkeeping is optional, never a gate ---
 
-const canonicalReceipt = /topologia etapa=<1-6> frentes=<a,b,c> paralelas=<n> despachados=<n> profundidade=<0-3> nao_divididas=<frente:motivo,\.\.\.\|nenhuma>/;
+const canonicalReceipt = /topologia etapa=<1-6> frentes=<a,b,c> paralelas=<n> despachados=<n> profundidade=<0-2> nao_divididas=<frente:motivo,\.\.\.\|nenhuma>/;
 
 test('bookkeeping lines are declared once as optional aids with a stable shape', () => {
   assert.equal(countOccurrences(delegation, /topologia etapa=/g), 1, 'bookkeeping: the canonical line is declared exactly once');
@@ -293,7 +291,7 @@ test('the old receipt gate contract is gone from every policy document', () => {
     [/登记已核回执|提交门登记/, 'no review-gate receipt registration step'],
     [/复制进最终报告|六行回执|六个回执/, 'no six-line transcription into the final report'],
     [/阶段边界必发|每层六阶段各发一行/, 'no per-layer mandatory receipt emission'],
-    [/必须派|必须分派|必须开2–4条|必须分成/, 'no mandatory dispatch or split quota'],
+    [/必须开2–4条|必须凑满3条|必须派满3条/, 'no forced 2-4 or mandatory 3-front quota when fewer fronts exist'],
     [/必须分属回复/, 'no separate-response requirement for plans'],
     [/SEQUENTIAL_IN_PARALLEL_PLAN/, 'no sequential-in-parallel rejection rule'],
   ];
@@ -318,7 +316,7 @@ test('runtime diagnostics never retry, steer or stop a subagent over advisory bo
   requireMatch(delegation, /运行时诊断与记账偏差只做记录与提示/, 'runtime: advisory deviations are recorded only');
   requireMatch(delegation, /不重试、不转向、不停止子代理/, 'runtime: no retry, redirect or stop behaviour');
   requireMatch(delegation, /也不阻断提交/, 'runtime: advisory deviations never block a commit');
-  requireMatch(agents, /这些是取舍建议，运行时不因偏差重试、转向或停子代理/, 'AGENTS.md: the same advisory-only guarantee');
+  requireMatch(agents, /运行时不因计划或前线数偏差重试、转向或停子代理/, 'AGENTS.md: the same advisory-only guarantee');
 });
 
 test('a plan is never a precondition for child creation', () => {
@@ -338,102 +336,104 @@ test('role choice guidance is advisory and never rejected by the runtime', () =>
   requireMatch(delegation, /角色取舍（建议）/, 'role labels: the section is explicitly advisory');
 });
 
-test('recursive splits stay within independent subdomains and capacity without a hard quota', () => {
+test('parallel splits are mandatory when divisible and capped at three subdomains per stage without a plugin hard lock', () => {
   for (const [name, text, splitPattern, filePattern] of [
-    ['AGENTS.md', agents, /通常一阶段2–4条真实独立子域/, /不按单文件、函数、测试或症状拆/],
-    ['RULES-delegate.md', delegation, /通常一阶段 2–4 条真实独立子域够用/, /文件数、测试或症状本身不算前线/],
-    ['RULES-review.md', review, /通常每阶段 2–4 条真实独立审计子域够用/, /不按单文件、函数、测试或症状拆/],
+    ['AGENTS.md', agents, /只要任务含2–3条真实独立子域就必须并行委派（每协调者每阶段至多3条并行前线，仅2条时不强凑3条/, /不按单文件、函数、测试或症状拆/],
+    ['RULES-delegate.md', delegation, /只要存在2–3条真实独立子域就必须一线一子代理并行派工（每协调者每阶段至多 3 条真实独立子域/, /文件数、测试或症状本身不算前线/],
+    ['RULES-review.md', review, /每阶段可拆 2–3 条真实独立审计子域（最多 3 条；仅有 2 条时不强凑 3 条/, /不按单文件、函数、测试或症状拆/],
   ]) {
-    requireMatch(text, splitPattern, name + ': recursive work usually needs two to four real subdomains per stage');
+    requireMatch(text, splitPattern, name + ': parallelizable work is split into two to three real subdomains per stage (max 3)');
     requireMatch(text, filePattern, name + ': files, functions, tests, and symptoms are not split fronts');
-    requireMatch(text, /maxActiveSubagents/, name + ': recursive splits respect the global active-agent cap');
+    requireMatch(text, /不设20子代理(?:上限|硬限)/, name + ': the 20-subagent plugin cap is gone');
   }
+  requireMatch(agents, /父代理须在简报中交待应并行的部分，并指令子代理在执行中若发现新独立部分（`depth<2`）必须加开并行前线（每阶段至多3条）/, 'AGENTS.md: shared parent-child responsibility for parallel splitting');
+  requireMatch(delegation, /父代理委派时须在简报中先行列明应并行的部分，并明确要求子代理在执行途中若发现可继续拆分的新独立部分（且 `depth<2`），必须开启新并行前线/, 'RULES-delegate.md: shared parent-child responsibility for parallel splitting');
   for (const [name, text] of ruleDocs) {
-    assert.doesNotMatch(text, /必须开2–4条|必须派≥2条|禁以0\/unica关闭/, name + ': the split mandate is gone');
+    assert.doesNotMatch(text, /2–4\s*条|必须凑满3条|禁以0\/unica关闭/, name + ': the old 2-4 range and forced 3-front quota are gone');
   }
 });
 
-// --- depth=2 standardization: role choice and terminal bounds across stages ---
+// --- depth=2 terminal standardization across stages ---
 
-test('depth=2 fronts explicitly choose coordinator or executor across every stage', () => {
+test('depth=1 coordinators dispatch 2-3 terminal depth=2 executors across every stage and only stay local when indivisible', () => {
   for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
-    const line = lineContaining(text, /`depth=2`/, /`role=coordinator`/, /`role=executor`/);
-    requireMatch(line, /2–3/, name + ': a still-splittable depth=2 front has two to three independent parts');
-    requireMatch(line, /`depth=3`\s*`executor`/, name + ': atomic work terminates in depth=3 executors');
-    requireMatch(line, /原子/, name + ': the depth=3 children take atomic work');
+    const line = lineContaining(text, /`depth=1`\s*`coordinator`/, /`depth=2`\s*`role=executor`/);
+    requireMatch(line, /2–3/, name + ': a splittable depth=1 front has two to three independent parts');
+    requireMatch(line, /每阶段至多3条/, name + ': at most three parallel fronts per stage');
+    requireMatch(line, /原子/, name + ': the depth=2 children take atomic work');
     requireMatch(line, /摸底\/诊断/, name + ': the rule covers discovery and diagnosis');
     requireMatch(line, /实现/, name + ': the rule covers implementation');
+    requireMatch(line, /审查/, name + ': the rule covers review');
     requireMatch(line, /修复/, name + ': the rule covers correction');
-    requireMatch(line, /有界/, name + ': a bounded depth=2 front finishes locally');
+    requireMatch(line, /完全不可分/, name + ': only an indivisible front finishes locally at depth=1');
   }
-  requireMatch(
-    lineContaining(agents, /`depth=2`/, /`role=coordinator`/),
-    /审查/,
-    'AGENTS.md: the same depth=2 rule covers review',
-  );
 });
 
-test('depth=1 -> depth=2 role assignment is an explicit coordinator-or-executor choice', () => {
+test('depth=1 -> depth=2 role assignment is strictly terminal executor or reviewer', () => {
   const handoff = lineContaining(delegation, /`depth=1`\s*->\s*`depth=2`/);
-  requireMatch(handoff, /`role=coordinator\|executor`/, 'RULES-delegate.md: the template spells out both allowed roles');
-  requireMatch(handoff, /不盲填|不默认按/, 'RULES-delegate.md: role is not a blind executor default');
+  requireMatch(handoff, /`role=executor\|reviewer`/, 'RULES-delegate.md: depth=2 allows only terminal executor or reviewer');
+  requireMatch(handoff, /`depth=2` 禁 `coordinator`/, 'RULES-delegate.md: coordinator is forbidden at depth=2');
   requireMatch(delegation, /缺省 `executor`，非法角色拒绝/, 'RULES-delegate.md: the runtime default for an omitted role is unchanged');
 });
 
-test('depth=2 reviewers split into terminal depth=3 reviewers only for distinct audit fronts', () => {
+test('depth=1 reviewers split into 2-3 terminal depth=2 reviewers when distinct audit fronts exist', () => {
   for (const [name, text] of [['AGENTS.md', agents], ['RULES-review.md', review]]) {
-    requireMatch(text, /`depth=2`\s*`reviewer`/, name + ': names the depth=2 reviewer');
-    const bound = lineContaining(text, /`depth=2`\s*`reviewer`/, /2–3/);
-    requireMatch(bound, /`depth=3`\s*`reviewer`/, name + ': the depth=2 reviewer splits into terminal depth=3 reviewers');
+    requireMatch(text, /`depth=1`\s*`reviewer`/, name + ': names the depth=1 reviewer');
+    const bound = lineContaining(text, /`depth=1`\s*`reviewer`/, /2–3/);
+    requireMatch(bound, /`depth=2`\s*`reviewer`/, name + ': the depth=1 reviewer splits into terminal depth=2 reviewers');
     requireMatch(bound, /审计前线/, name + ': splitting requires genuinely distinct audit fronts');
-    requireMatch(bound, /才/, name + ': splitting stays conditional on distinct audit fronts');
-    requireMatch(bound, /本地/, name + ': a bounded subdomain is audited locally at depth=2');
+    requireMatch(bound, /每阶段至多3条/, name + ': capped at three per stage');
+    requireMatch(bound, /完全不可分.*`depth=1` 本地审完/, name + ': an indivisible subdomain is audited locally at depth=1');
   }
 });
 
-test('executors default to the bounded front but keep an escape valve below depth=3', () => {
+test('executors default to the indivisible front but must split below depth=2 when independent subdomains emerge', () => {
   for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
-    const line = lineContaining(text, /`executor`/, /`depth<3`/);
-    requireMatch(line, /2–3/, name + ': the escape valve names two to three independent subdomains');
+    const line = lineContaining(text, /`executor`/, /`depth<2`/);
+    requireMatch(line, /2–3/, name + ': the split covers two to three independent subdomains');
     requireMatch(line, /诊断/, name + ': a split is recorded as a diagnostic');
     requireMatch(line, /不阻断/, name + ': the diagnostic never blocks the split');
   }
   const intent = lineContaining(delegation, /`executor` 不自动造子树/);
-  requireMatch(intent, /默认直做/, 'RULES-delegate.md: executors still default to doing the assigned front directly');
+  requireMatch(intent, /默认直做/, 'RULES-delegate.md: executors still default to doing an indivisible front directly');
   requireMatch(delegation, /`ROLE_DELEGATION_DENIED`/, 'RULES-delegate.md: the runtime records ROLE_DELEGATION_DENIED as a diagnostic');
   assert.doesNotMatch(delegation, /`executor` 不创建子代理/, 'RULES-delegate.md: the hard no-children rule for executors is gone');
   requireMatch(delegation, /`reviewer` 只读，只派只读的审查子代理/, 'RULES-delegate.md: reviewers stay read-only and reviewer-only');
-  requireMatch(delegation, /`depth=3` 是终端：不再创建子代理/, 'RULES-delegate.md: depth=3 stays the absolute terminal');
+  requireMatch(delegation, /`depth=2` 是终端：不再创建子代理/, 'RULES-delegate.md: depth=2 is the absolute terminal');
   assert.doesNotMatch(agents, /`executor` 不造子树/, 'AGENTS.md: executors are no longer described as never branching');
 });
 
-test('runtime recursive directives are advisory and keep depth=3 terminal', () => {
-  const principal = buildRecursiveDivisionDirective(0, 3, 'principal');
-  assert.match(principal, /a wave of 5-10 helps only when the work supports it/);
+test('runtime recursive directives enforce mandatory parallel delegation up to 3 fronts per stage and keep depth=2 terminal', () => {
+  const principal = buildRecursiveDivisionDirective(0, 2, 'principal');
+  assert.match(principal, /Parallel delegation is mandatory whenever the task is parallelizable/);
+  assert.match(principal, /2-3 genuinely independent fronts per stage/);
+  assert.match(principal, /at most 3 parallel fronts per stage/);
   assert.match(principal, /Assign bounded fronts directly to executors/);
   assert.match(principal, /broad missions to coordinators/);
   assert.match(principal, /is not a precondition for dispatch/);
-  assert.match(principal, /depth=3 is terminal/);
+  assert.match(principal, /depth=2 is terminal/);
 
   for (const role of ['coordinator', 'reviewer']) {
-    const directive = buildRecursiveDivisionDirective(1, 3, role);
-    assert.match(directive, /prefer 2-4 genuinely independent subdomains per stage/);
+    const directive = buildRecursiveDivisionDirective(1, 2, role);
+    assert.match(directive, /Parallel delegation is mandatory whenever the scope is parallelizable/);
+    assert.match(directive, /2-3 genuinely independent subdomains per stage/);
+    assert.match(directive, /at most 3 parallel fronts per stage/);
     assert.match(directive, /not single files, functions, tests, or symptoms/);
     assert.match(directive, /keep genuinely atomic single-front work local/);
     assert.match(directive, /Optional bookkeeping/);
     assert.match(directive, /is not a precondition for dispatch/);
-    assert.match(directive, /depth=3 is terminal/);
-    assert.doesNotMatch(directive, /MANDATORY|you must dispatch|must emit/i);
-    assert.doesNotMatch(directive, /5-10/);
+    assert.match(directive, /depth=2 is terminal/);
+    assert.doesNotMatch(directive, /2-4|5-10|ceiling 20/);
   }
-  assert.equal(MAX_RECURSIVE_SUBFRONTS_PER_STAGE, 4);
+  assert.equal(MAX_RECURSIVE_SUBFRONTS_PER_STAGE, 3);
 });
 
-test('recursive subfront configuration cannot raise the absolute four-front hard cap', () => {
-  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 10 }), 4);
-  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 4 }), 4);
+test('recursive subfront configuration clamps to the three-front per-stage limit', () => {
+  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 10 }), 3);
+  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 4 }), 3);
   assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 3 }), 3);
-  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 1 }), 4);
+  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 2 }), 2);
+  assert.equal(resolveMaxRecursiveSubfrontsPerStage({ maxRecursiveSubfrontsPerStage: 1 }), 3);
 });
 
 test('briefs keep their canonical header without suppressing delegation by rule', () => {
@@ -546,14 +546,14 @@ test('traceable evidence: the report to the parent cites a path, a test or anoth
 test('responsibility split: DSH runtime vs Workflows strategic policy is explicit in AGENTS and RULES-delegate', () => {
   for (const [name, text] of [['AGENTS.md', agents], ['RULES-delegate.md', delegation]]) {
     requireMatch(text, /dsh-delegation-enforcement/, name + ': names dsh-delegation-enforcement');
-    requireMatch(text, /maxDepth=3/, name + ': runtime owns maxDepth=3 enforcement');
-    assert.doesNotMatch(text, /maxActiveSubagents=19/, name + ': the capacity value belongs to the runtime configuration, not the policy text');
+    requireMatch(text, /maxDepth=2/, name + ': runtime owns maxDepth=2 enforcement');
+    assert.doesNotMatch(text, /maxActiveSubagents=19|maxActiveSubagents=20/, name + ': no 19 or 20 active-subagent cap remains in policy text');
     requireMatch(text, /coordinator.{0,100}executor.{0,100}reviewer/, name + ': roles are explicit and independent of depth');
-    requireMatch(text, /`depth=3`[^\n]{0,12}(?:终止|终端)/, name + ': depth three remains terminal');
+    requireMatch(text, /`depth=2`[^\n]{0,16}(?:终止|终端)/, name + ': depth two is terminal');
   }
   const runtimeBoundary = agents + delegation;
-  requireMatch(runtimeBoundary, /ActivationPool|原子准入/, 'runtime boundary: admission is atomic across the task tree');
-  requireMatch(runtimeBoundary, /maxActiveSubagents/, 'runtime boundary: active concurrency has a dedicated limit');
+  requireMatch(runtimeBoundary, /无累计创建上限/, 'runtime boundary: no cumulative subagent creation limit');
+  requireMatch(runtimeBoundary, /不设20子代理(?:上限|硬限)/, 'runtime boundary: no 20-subagent hard limit in plugin');
   requireMatch(runtimeBoundary, /遥测/, 'runtime boundary: child lifecycle telemetry remains runtime-owned');
   requireMatch(runtimeBoundary, /完成\/取消/, 'runtime boundary: child lifecycle remains runtime-owned');
   requireMatch(runtimeBoundary, /agent\.steer\(\)/, 'runtime boundary: turn-stopping is owned by the plugin');
@@ -561,35 +561,35 @@ test('responsibility split: DSH runtime vs Workflows strategic policy is explici
 
 test('mode delegation policy: PLANNING, RESEARCH, DELIVER, and DEBUG boundaries and non-escalation', () => {
   requireMatch(agents, /\|\s*PLANNING\s*\|[^|\n]*禁委派/, 'AGENTS.md: PLANNING forbids delegation');
-  requireMatch(agents, /\|\s*RESEARCH\s*\|[^|\n]*可派只读研究子代理至 depth=3[^|\n]*不计划\/实现\/交付审/, 'AGENTS.md: RESEARCH delegates read-only up to depth=3 without delivery gates');
-  requireMatch(agents, /\|\s*DELIVER\s*\|[^|\n]*可委派授权调查\/实现\/修复\/独审前线至 depth=3/, 'AGENTS.md: DELIVER delegates up to depth=3');
-  requireMatch(agents, /\|\s*DEBUG\s*\|[^|\n]*可委派授权调查\/修复\/独审前线至 depth=3/, 'AGENTS.md: DEBUG delegates up to depth=3');
+  requireMatch(agents, /\|\s*RESEARCH\s*\|[^|\n]*可派只读研究子代理至 depth=2[^|\n]*不计划\/实现\/交付审/, 'AGENTS.md: RESEARCH delegates read-only up to depth=2 without delivery gates');
+  requireMatch(agents, /\|\s*DELIVER\s*\|[^|\n]*可委派授权调查\/实现\/修复\/独审前线至 depth=2/, 'AGENTS.md: DELIVER delegates up to depth=2');
+  requireMatch(agents, /\|\s*DEBUG\s*\|[^|\n]*可委派授权调查\/修复\/独审前线至 depth=2/, 'AGENTS.md: DEBUG delegates up to depth=2');
   requireMatch(agents, /委派不扩权/, 'AGENTS.md: delegation never widens permissions');
 
   requireMatch(delegation, /PLANNING.{0,12}不派工（禁委派）/, 'RULES-delegate.md: PLANNING forbids delegation');
-  requireMatch(delegation, /RESEARCH 只读，可派只读研究子代理至 `depth=3`，不计划\/实现\/交付审/, 'RULES-delegate.md: RESEARCH allows read-only delegation to depth=3 without delivery review gates');
-  requireMatch(delegation, /DELIVER 与 DEBUG 可委派授权调查、实现、修复与独立审查前线至 `depth=3`/, 'RULES-delegate.md: DELIVER and DEBUG delegate to depth=3');
+  requireMatch(delegation, /RESEARCH 只读，可派只读研究子代理至 `depth=2`，不计划\/实现\/交付审/, 'RULES-delegate.md: RESEARCH allows read-only delegation to depth=2 without delivery review gates');
+  requireMatch(delegation, /DELIVER 与 DEBUG 可委派授权调查、实现、修复与独立审查前线至 `depth=2`/, 'RULES-delegate.md: DELIVER and DEBUG delegate to depth=2');
   requireMatch(delegation, /委派不扩权/, 'RULES-delegate.md: delegation never widens permissions');
 
-  requireMatch(research, /可按 `RULES-delegate\.md` 派只读研究子代理至 `depth=3`，委派不扩权/, 'RULES-research.md: RESEARCH read-only delegation to depth=3');
+  requireMatch(research, /可按 `RULES-delegate\.md` 派只读研究子代理至 `depth=2`，委派不扩权/, 'RULES-research.md: RESEARCH read-only delegation to depth=2');
 });
 
 test('hard protections stay promised while guidance stays advisory', () => {
   const protections = [
-    [agents, /`maxDepth=3`/, 'depth ceiling is enforced'],
+    [agents, /`maxDepth=2`/, 'depth ceiling is enforced'],
     [agents, /运行时持久化并强制角色；缺省executor，非法角色拒绝/, 'valid roles only, with the executor default'],
-    [delegation, /`executor` 不自动造子树/, 'executors cannot spawn children'],
+    [delegation, /`executor` 不自动造子树/, 'executors do not automatically build subtrees'],
     [delegation, /`reviewer` 只读，只派只读的审查子代理/, 'reviewers are read-only and spawn only reviewers'],
-    [agents, /活动代理与预留合计不得超限/, 'active plus reserved stays within capacity'],
-    [agents, /满额拒绝不排队/, 'no queueing above capacity'],
+    [agents, /不设20子代理上限/, 'no 20-subagent cap in plugin'],
+    [agents, /无累计创建上限/, 'no cumulative creation limit'],
     [delegation, /非瞬态错误冷却（含配额耗尽）/, 'provider cooldown and exhaustion are honoured'],
     [agents, /`depth=0` 保留用户模型/, 'the principal keeps the user-selected model'],
-    [agents, /`depth=1\.\.3` 子代理不继承主模型/, 'children use the fixed worker route'],
+    [agents, /`depth=1\.\.2` 子代理不继承主模型/, 'children use the fixed worker route'],
   ];
   for (const [text, pattern, why] of protections) {
     assert.ok(pattern.test(text), 'protection: ' + why);
   }
-  const advisory = /建议|可选|按收益|更稳|够用|判断|通常/;
+  const advisory = /建议|可选|按收益|更稳|判断/;
   assert.ok(advisory.test(agents), 'agents: advisory wording is present');
   assert.ok(advisory.test(delegation), 'delegate: advisory wording is present');
 });

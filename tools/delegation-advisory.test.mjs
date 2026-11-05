@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import {
   apply,
   getEnforcementState,
+  MAX_RECURSIVE_SUBFRONTS_PER_STAGE,
   parseTopologyReceipts,
 } from "../plugins/dsh-delegation-enforcement/index.mjs";
 
@@ -471,11 +472,69 @@ test("advisory: a divisible scope closed locally with a single-front receipt is 
   assert.equal(state.agents.get(coordinator.id).correctionCount, 0);
 });
 
+test("advisory: three recursive fronts fit; a fourth is advisory-only and still runs", async () => {
+  assert.equal(MAX_RECURSIVE_SUBFRONTS_PER_STAGE, 3);
+  const ctx = createMockCtx();
+  apply(ctx, { maxRecursiveSubfrontsPerStage: 10 });
+  const state = getEnforcementState(ctx);
+  const createCoordinator = async (id) => {
+    const agent = createAgent(
+      id,
+      1,
+      `mode=DELIVER depth=1\\nfront=${id}\\nrole=coordinator\\nCoordinate independent fronts.`
+    );
+    await ctx.emit("agent/created", { agent });
+    await ctx.emit("agent/pre-step", { agent, step: 0 });
+    return agent;
+  };
+
+  const three = await createCoordinator("three-front-coordinator");
+  const threeIds = ["front_a", "front_b", "front_c"];
+  const threeBefore = advisoryCodesFor(state, three.id).filter(
+    (code) => code === "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED"
+  ).length;
+  declarePlan(three, state, 1, threeIds);
+  await ctx.emit("agent/turn-stopping", {
+    agent: three,
+    turn: { text: `workfronts etapa=1 ids=${threeIds.join(",")}` },
+  });
+  assert.equal(
+    advisoryCodesFor(state, three.id).filter((code) => code === "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED").length,
+    threeBefore,
+    "three fronts do not exceed the clamped limit"
+  );
+
+  const four = await createCoordinator("four-front-coordinator");
+  const fourIds = [...threeIds, "front_d"];
+  const fourPlan = declarePlan(four, state, 1, fourIds);
+  four.session.messages.push({ role: "assistant", content: fourPlan });
+  await ctx.emit("agent/turn-stopping", {
+    agent: four,
+    turn: { text: fourPlan },
+  });
+  assert.ok(advisoryCodesFor(state, four.id).includes("RECURSIVE_SUBFRONT_LIMIT_EXCEEDED"));
+
+  let nextCalls = 0;
+  const decision = await runTool(
+    ctx,
+    four,
+    "subagent",
+    { prompt: delegationBrief(2, "front_a", "executor") },
+    async () => {
+      nextCalls += 1;
+      return { kind: "allow" };
+    }
+  );
+  assert.equal(decision.kind, "allow", "the four-front advisory never blocks the tool");
+  assert.equal(nextCalls, 1);
+  assert.equal(state.toolBlocks.some((block) => block.code === "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED"), false);
+});
+
 // ---------------------------------------------------------------------------
 // 8. Hard protections still bite.
 // ---------------------------------------------------------------------------
-test("hard: capacity denies at the limit even with no plan, reviewer/depth protections still deny, and an executor split is diagnosed", async () => {
-  // 8a. Capacity is enforced without any declared plan.
+test("hard: capacity never denies, while reviewer/depth protections still deny and an executor split is diagnosed", async () => {
+  // 8a. Configured capacity does not block calls, even without a declared plan.
   const capacityCtx = createMockCtx();
   apply(capacityCtx, { maxActiveSubagents: 2 });
   const capacityState = getEnforcementState(capacityCtx);
@@ -493,17 +552,25 @@ test("hard: capacity denies at the limit even with no plan, reviewer/depth prote
   }
   assert.deepEqual(
     decisions.map((decision) => decision.kind),
-    ["allow", "allow", "deny"],
-    "the third concurrent reservation exceeds the configured limit"
+    ["allow", "allow", "allow"],
+    "calls above the configured capacity are still allowed"
   );
-  assert.equal(decisions[2].info.code, "ACTIVATION_LIMIT_REACHED");
-  assert.equal(capacityState.advisories.length > 0, true, "plan-less calls still reserve capacity");
+  assert.equal(
+    capacityState.delegations.filter((entry) => entry.status === "reserved").length,
+    3,
+    "all plan-less calls retain reservation records"
+  );
+  assert.equal(
+    capacityState.toolBlocks.some((block) => block.code === "ACTIVATION_LIMIT_REACHED"),
+    false,
+    "capacity never creates a plugin block"
+  );
 
-  // 8b. Depth=maxDepth denies and the child is never created.
+  // 8b. Depth=2 is terminal; calls that would reach depth=3 are blocked.
   const hardCtx = createMockCtx();
   apply(hardCtx);
   const hardState = getEnforcementState(hardCtx);
-  const leaf = createAgent("adv-leaf-3", 3, "mode=DELIVER depth=3\nTerminal work.");
+  const leaf = createAgent("adv-leaf-2", 2, "mode=DELIVER depth=2\nTerminal work.");
   await hardCtx.emit("agent/created", { agent: leaf });
   await hardCtx.emit("agent/pre-step", { agent: leaf, step: 0 });
 
@@ -512,7 +579,7 @@ test("hard: capacity denies at the limit even with no plan, reviewer/depth prote
     hardCtx,
     leaf,
     "subagent",
-    { prompt: delegationBrief(4, "too_deep") },
+    { prompt: delegationBrief(3, "too_deep") },
     async () => {
       leafNextCalls += 1;
       return { kind: "allow" };
@@ -521,6 +588,14 @@ test("hard: capacity denies at the limit even with no plan, reviewer/depth prote
   assert.equal(depthDecision.kind, "deny");
   assert.equal(depthDecision.info.code, "DEPTH_LIMIT_REACHED");
   assert.equal(leafNextCalls, 0);
+  const forkDecision = await runTool(hardCtx, leaf, "subagent_fork", {
+    prompt: delegationBrief(3, "too_deep_fork"),
+  });
+  assert.equal(forkDecision.info.code, "DEPTH_LIMIT_REACHED");
+  const workflowDecision = await runTool(hardCtx, leaf, "workflow", {
+    script: `return await agent(${JSON.stringify(delegationBrief(3, "too_deep_workflow"))});`,
+  });
+  assert.equal(workflowDecision.info.code, "DEPTH_LIMIT_REACHED");
 
   // 8c. Reviewer write and shell are denied.
   const reviewer = createAgent(
@@ -561,9 +636,7 @@ test("hard: capacity denies at the limit even with no plan, reviewer/depth prote
   assert.equal(reviewerShell.info.code, "REVIEWER_READ_ONLY_TOOL_DENIED");
   assert.equal(shellNextCalls, 0);
 
-  // 8d. An executor at depth<maxDepth may delegate a front it discovered while
-  // working: the escape valve reaches next(), and the role deviation is only
-  // diagnosed. Depth=3 keeps its hard block (8b above).
+  // 8d. A depth=1 executor may delegate a discovered front; depth=2 is terminal.
   const executor = createAgent(
     "adv-executor-1",
     1,
@@ -617,13 +690,11 @@ test("hard: capacity denies at the limit even with no plan, reviewer/depth prote
   assert.equal(reviewerChild.info.code, "REVIEWER_CHILD_ROLE_REQUIRED");
   assert.equal(reviewerChildNextCalls, 0);
 
-  // The remaining hard denials may still never be softened into an advisory;
-  // only the executor role deviation at depth<maxDepth became a diagnostic.
+  // Hard role/depth denials are never softened into advisories.
   for (const code of [
     "DEPTH_LIMIT_REACHED",
     "REVIEWER_READ_ONLY_TOOL_DENIED",
     "REVIEWER_CHILD_ROLE_REQUIRED",
-    "ACTIVATION_LIMIT_REACHED",
   ]) {
     assert.equal(
       advisoryCodesFor(hardState).includes(code) ||
@@ -635,10 +706,9 @@ test("hard: capacity denies at the limit even with no plan, reviewer/depth prote
 });
 
 // ---------------------------------------------------------------------------
-// 9. Plan-less reservations: created, released, freed by a denied next(),
-//    and refused at the 21st concurrent reservation.
+// 9. Plan-less reservations are tracked and released without a capacity ceiling.
 // ---------------------------------------------------------------------------
-test("hard: plan-less reservations are created and released, a denied next() frees the slot, and the 21st reservation is refused", async () => {
+test("advisory: plan-less reservations are tracked and released without a 20-agent ceiling", async () => {
   // 9a. A reservation exists during next() and is released when next denies.
   const ctx = createMockCtx();
   apply(ctx, { maxActiveSubagents: 20 });
@@ -672,7 +742,7 @@ test("hard: plan-less reservations are created and released, a denied next() fre
     "aborted"
   );
 
-  // 9b. Twenty concurrent reservations are admitted, the 21st is refused.
+  // 9b. Twenty-one concurrent reservations all reach next() and remain tracked.
   const capCtx = createMockCtx();
   apply(capCtx, { maxActiveSubagents: 20 });
   const capState = getEnforcementState(capCtx);
@@ -715,31 +785,30 @@ test("hard: plan-less reservations are created and released, a denied next() fre
 
   try {
     await allObserved;
-    assert.equal(nextCalls, 20, "only twenty overlapping reservations reach next()");
+    assert.equal(nextCalls, 21, "all overlapping reservations reach next()");
     assert.equal(
       capState.delegations.filter((entry) => entry.status === "reserved").length,
-      20,
-      "plan-less admissions still reserve capacity"
+      21,
+      "all plan-less admissions retain reservation records"
     );
     assert.equal(capState.activeSubagentCount, 0, "no child has started yet");
-    assert.ok(
+    assert.equal(
       capState.toolBlocks.some((block) => block.code === "ACTIVATION_LIMIT_REACHED"),
-      "the 21st reservation is refused at the limit"
+      false,
+      "the plugin does not block the 21st reservation"
     );
   } finally {
     releaseReservations();
   }
 
   const decisions = await Promise.all(outcomes);
-  assert.equal(decisions.filter((decision) => decision?.kind !== "deny").length, 20);
-  assert.equal(decisions.filter((decision) => decision?.kind === "deny").length, 1);
-  assert.equal(nextCalls, 20, "the denied 21st call never reaches next()");
+  assert.equal(decisions.filter((decision) => decision?.kind !== "deny").length, 21);
+  assert.equal(decisions.filter((decision) => decision?.kind === "deny").length, 0);
+  assert.equal(nextCalls, 21, "no call is refused by a cumulative creation ceiling");
   assert.equal(
-    capState.advisories.every(
-      (advisory) => advisory.code !== "ACTIVATION_LIMIT_REACHED"
-    ),
-    true,
-    "capacity is never downgraded to an advisory"
+    capState.advisories.some((advisory) => advisory.code === "ACTIVATION_LIMIT_REACHED"),
+    false,
+    "capacity does not create a plugin advisory either"
   );
 });
 
@@ -805,22 +874,21 @@ test("advisory: a subagent start with no front line consumes its reservation and
 });
 
 // ---------------------------------------------------------------------------
-// 11. `subagent/start` stays a hard backstop: over-depth and over-capacity
-//     children are still cancelled, and no advisory softens that.
+// 11. `subagent/start` cancels only over-depth children; capacity never blocks.
 // ---------------------------------------------------------------------------
-test("hard: subagent/start still cancels a child that is over depth or over capacity", async () => {
+test("hard: subagent/start cancels over-depth children but allows starts above capacity", async () => {
   // Over-depth start is interrupted and cancelled with DEPTH_LIMIT_REACHED.
   const depthCtx = createMockCtx();
   apply(depthCtx);
   const depthState = getEnforcementState(depthCtx);
-  const leafParent = createAgent("adv-start-leaf", 3, "mode=DELIVER depth=3\nTerminal work.");
+  const leafParent = createAgent("adv-start-leaf", 2, "mode=DELIVER depth=2\nTerminal work.");
   await depthCtx.emit("agent/created", { agent: leafParent });
   await depthCtx.emit("agent/pre-step", { agent: leafParent, step: 0 });
 
   const deepChild = createAgent(
     "adv-start-too-deep",
-    4,
-    "mode=DELIVER depth=4\nfront=too_deep\nrole=executor"
+    3,
+    "mode=DELIVER depth=3\nfront=too_deep\nrole=executor"
   );
   await depthCtx.emit("agent/created", { agent: deepChild });
   await depthCtx.emit("subagent/start", {
@@ -829,7 +897,7 @@ test("hard: subagent/start still cancels a child that is over depth or over capa
     parentId: leafParent.id,
     parent: leafParent,
     child: deepChild,
-    depth: 4,
+    depth: 3,
   });
   assert.equal(deepChild.interrupts, 1, "the over-depth child is interrupted");
   assert.deepEqual(
@@ -843,7 +911,7 @@ test("hard: subagent/start still cancels a child that is over depth or over capa
     "the depth cutoff never becomes an advisory"
   );
 
-  // Over-capacity starts are cancelled with ACTIVATION_LIMIT_REACHED.
+  // Starts above a configured capacity are admitted and tracked.
   const capCtx = createMockCtx();
   apply(capCtx, { maxActiveSubagents: 1 });
   const capState = getEnforcementState(capCtx);
@@ -872,26 +940,19 @@ test("hard: subagent/start still cancels a child that is over depth or over capa
   const first = await startChild(1);
   const second = await startChild(2);
   const third = await startChild(3);
-  assert.equal(first.cancels.length, 0, "the first start fits the limit");
-  assert.deepEqual(
-    second.cancels.map((entry) => entry.cause.code),
-    ["ACTIVATION_LIMIT_REACHED"],
-    "the start that would push past the limit is cancelled, not admitted one slot over"
-  );
-  assert.deepEqual(
-    third.cancels.map((entry) => entry.cause.code),
-    ["ACTIVATION_LIMIT_REACHED"],
-    "every later over-capacity start is cancelled"
-  );
+  assert.equal(first.cancels.length, 0);
+  assert.equal(second.cancels.length, 0, "the second start is not capacity-cancelled");
+  assert.equal(third.cancels.length, 0, "the third start is not capacity-cancelled");
+  assert.equal(capState.activeSubagentCount, 3, "all three starts are tracked as active");
   assert.equal(
     advisoryCodesFor(capState).includes("ACTIVATION_LIMIT_REACHED"),
     false,
-    "capacity never becomes an advisory"
+    "capacity never blocks or becomes an advisory"
   );
 });
 
 // ---------------------------------------------------------------------------
-test("hard: a consumed reservation counts once and a reopened completed record adds its own slot", async () => {
+test("advisory: reservations and reopened records remain tracked without a capacity block", async () => {
   const ctx = createMockCtx();
   apply(ctx, { maxActiveSubagents: 2 });
   const state = getEnforcementState(ctx);
@@ -979,11 +1040,8 @@ test("hard: a consumed reservation counts once and a reopened completed record a
     child: overflowChild,
     depth: 1,
   });
-  assert.deepEqual(
-    overflowChild.cancels.map((entry) => entry.cause.code),
-    ["ACTIVATION_LIMIT_REACHED"],
-    "a reopened completed record occupies a slot, so the next start is refused"
-  );
+  assert.equal(overflowChild.cancels.length, 0, "the additional start is allowed");
+  assert.equal(state.activeSubagentCount, 3, "the reopened records and new start count once");
   assert.equal(
     advisoryCodesFor(state).includes("ACTIVATION_LIMIT_REACHED"),
     false
@@ -1414,9 +1472,9 @@ test("hard: a cold-resumed reviewer without a Workflows marker still cannot use 
 });
 
 // ---------------------------------------------------------------------------
-// Capacity is per chat tree, not per task: a new user turn keeps the budget.
+// Multiple user turns do not create a cumulative delegation ceiling.
 // ---------------------------------------------------------------------------
-test("hard: a new user turn does not reset the capacity budget of the same tree", async () => {
+test("advisory: a new user turn permits another wave beyond prior reservations", async () => {
   const ctx = createMockCtx();
   apply(ctx);
   const state = getEnforcementState(ctx);
@@ -1462,8 +1520,13 @@ test("hard: a new user turn does not reset the capacity budget of the same tree"
     },
     async () => ({ kind: "allow" })
   );
-  assert.equal(overflow.kind, "deny", "the same tree stays at its limit across turns");
-  assert.equal(overflow.info.code, "ACTIVATION_LIMIT_REACHED");
+  assert.equal(overflow.kind, "allow", "another wave is not blocked by prior reservations");
+  assert.equal(
+    state.delegations.filter((entry) => entry.status === "reserved").length,
+    21,
+    "the additional reservation is tracked across turns"
+  );
+  assert.equal(state.toolBlocks.some((block) => block.code === "ACTIVATION_LIMIT_REACHED"), false);
   assert.ok(typeof rotatedTaskId === "string");
 
   // After the tree drains, capacity is available again (no cumulative quota).
@@ -1483,78 +1546,61 @@ test("hard: a new user turn does not reset the capacity budget of the same tree"
 });
 
 // ---------------------------------------------------------------------------
-// Cancelled starts: the slot is reclaimed only on proof the child stopped.
+// Starts remain tracked and settle exactly once without a capacity cancel.
 // ---------------------------------------------------------------------------
-test("hard: a cancelled start keeps its slot until the child is provably stopped", async () => {
+test("advisory: starts above configured capacity are tracked and subagent/end settles them", async () => {
   const ctx = createMockCtx();
   apply(ctx, { maxActiveSubagents: 1 });
   const state = getEnforcementState(ctx);
-  const root = createAgent("cancel-root", 0, "$workflows mode=DELIVER\nCancel.");
+  const root = createAgent("cancel-root", 0, "$workflows mode=DELIVER\nStart multiple children.");
   await ctx.emit("agent/created", { agent: root });
   await ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 1 });
 
-  const first = createAgent("cancel-first", 1, delegationBrief(1, "cancel_a", "executor"));
-  await ctx.emit("agent/created", { agent: first });
-  await ctx.emit("subagent/start", {
-    runId: "cancel-first-run",
-    childId: first.id,
-    parentId: root.id,
-    parent: root,
-    child: first,
-    depth: 1,
-  });
+  const startChild = async (id, front) => {
+    const child = createAgent(id, 1, delegationBrief(1, front, "executor"));
+    await ctx.emit("agent/created", { agent: child });
+    const record = await ctx.emit("subagent/start", {
+      runId: `${id}-run`,
+      childId: child.id,
+      parentId: root.id,
+      parent: root,
+      child,
+      depth: 1,
+    });
+    return { child, record };
+  };
 
-  const overflow = createAgent("cancel-overflow", 1, delegationBrief(1, "cancel_b", "executor"), {
-    // A real cancel is asynchronous: neither interrupt nor cancel means the child
-    // has stopped, so this fake keeps reporting running until told otherwise.
-    interrupt() {
-      this.interrupts += 1;
-    },
-    cancel(cause, options) {
-      this.cancels.push({ cause, options });
-    },
-  });
-  await ctx.emit("agent/created", { agent: overflow });
-  const overflowRecord = await ctx.emit("subagent/start", {
-    runId: "cancel-overflow-run",
-    childId: overflow.id,
-    parentId: root.id,
-    parent: root,
-    child: overflow,
-    depth: 1,
-  });
-  assert.deepEqual(
-    overflow.cancels.map((entry) => entry.cause.code),
-    ["ACTIVATION_LIMIT_REACHED"]
-  );
-  assert.equal(overflowRecord.status, "running", "the cancel request does not free the slot");
-  assert.equal(
-    state.delegations.filter((entry) => entry.status === "running").length,
-    2,
-    "both records still hold their slot while the child may still be running"
-  );
-
-  // Next turn: no proof the cancelled child stopped (it still reports running),
-  // so the slot is not reclaimed and the tree stays full.
-  await ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 2 });
-  assert.equal(overflowRecord.status, "running", "running child keeps its slot");
+  const first = await startChild("cancel-first", "cancel_a");
+  const second = await startChild("cancel-overflow", "cancel_b");
+  assert.equal(first.child.cancels.length, 0);
+  assert.equal(second.child.cancels.length, 0, "the configured limit does not cancel starts");
+  assert.equal(first.record.status, "running");
+  assert.equal(second.record.status, "running");
   assert.equal(state.activeSubagentCount, 2);
+  assert.equal(state.delegations.filter((entry) => entry.status === "running").length, 2);
 
-  // Proof arrives: the cancelled child reports inactive. The slot is reclaimed once.
-  overflow.status = "inactive";
-  await ctx.emit("agent/pre-step", { agent: root, step: 0, turn: 3 });
-  assert.equal(overflowRecord.status, "cancelled", "the settled record is marked cancelled");
-  assert.equal(state.activeSubagentCount, 1, "the slot is reclaimed exactly once");
-
-  // A late subagent/end must not double-count.
   await ctx.emit("subagent/end", {
     runId: "cancel-overflow-run",
-    childId: overflow.id,
+    childId: second.child.id,
     parentId: root.id,
-    status: "cancelled",
+    status: "completed",
   });
-  assert.equal(state.activeSubagentCount, 1, "a late end does not decrement twice");
-  assert.equal(state.delegations.filter((entry) => entry.status === "cancelled").length, 1);
+  assert.equal(state.activeSubagentCount, 1, "the end releases exactly one active slot");
+  assert.equal(second.record.status, "completed");
+  await ctx.emit("subagent/end", {
+    runId: "cancel-overflow-run",
+    childId: second.child.id,
+    parentId: root.id,
+    status: "completed",
+  });
+  assert.equal(state.activeSubagentCount, 1, "duplicate end does not decrement twice");
+  await ctx.emit("subagent/end", {
+    runId: "cancel-first-run",
+    childId: first.child.id,
+    parentId: root.id,
+    status: "completed",
+  });
+  assert.equal(state.activeSubagentCount, 0);
 });
 
 test("hard: an explicit workerProviders entry with no model fails loudly", async () => {
@@ -1907,12 +1953,12 @@ test("hard: a hard provider code is not swallowed by context-length wording", as
 });
 test("advisory: terminal-depth guidance never commands a topologia receipt", async () => {
   const ctx = createMockCtx();
-  apply(ctx, { maxDepth: 3 });
+  apply(ctx, { maxDepth: 2 });
   const state = getEnforcementState(ctx);
   const terminal = createAgent(
     "terminal-guidance",
-    3,
-    "$workflows mode=DELIVER depth=3\nfront=leaf\nrole=executor\nTerminal work."
+    2,
+    "$workflows mode=DELIVER depth=2\nfront=leaf\nrole=executor\nTerminal work."
   );
   await ctx.emit("agent/created", { agent: terminal });
   const deferred = [];
@@ -2212,15 +2258,26 @@ test("hard: prose about another reviewer does not lock the addressee", async () 
   await lockedCtx.emit("agent/pre-step", { agent: locked, step: 0, turn: 1 });
   assert.equal(
     lockedState.agents.get(locked.id).readOnly,
-    true,
-    "an explicit directive still locks the addressee"
+    false,
+    "an explicit executor role remains writable despite read-only prose"
   );
+  let writeCalls = 0;
+  const executorWrite = await lockedCtx.emit(
+    "tools/pre-execute",
+    { agent: locked, name: "write", arguments: { file_path: "out.txt", content: "x" } },
+    async () => {
+      writeCalls += 1;
+      return { kind: "allow" };
+    }
+  );
+  assert.equal(executorWrite.kind, "allow");
+  assert.equal(writeCalls, 1);
 });
 
 // ---------------------------------------------------------------------------
 // Cold resume reconciles restored records against real liveness.
 // ---------------------------------------------------------------------------
-test("hard: a cold resume frees slots of children that no longer exist", async () => {
+test("hard: cold resume settles stale, idle, and orphan records and merges newer statuses", async () => {
   const liveRoot = {
     id: "resume-live-root",
     depth: 0,
@@ -2229,24 +2286,75 @@ test("hard: a cold resume frees slots of children that no longer exist", async (
   const ctx = createMockCtx({ agents: { list: () => [liveRoot] } });
   apply(ctx);
   const state = getEnforcementState(ctx);
+  const staleRunningChild = {
+    id: "phantom-child",
+    parentId: "resume-live-root",
+    depth: 1,
+    status: "running",
+    session: { header: { id: "phantom-child", parentSession: "resume-live-root", delegationDepth: 1 }, messages: [] },
+  };
+  const idleChild = {
+    id: "idle-child",
+    parentId: "resume-live-root",
+    depth: 1,
+    status: "idle",
+    session: { header: { id: "idle-child", parentSession: "resume-live-root", delegationDepth: 1 }, messages: [] },
+  };
+  await ctx.emit("agent/created", { agent: staleRunningChild });
+  await ctx.emit("agent/created", { agent: idleChild });
 
-  const restoredDelegations = Array.from({ length: 20 }, (_, index) => ({
-    runId: "phantom-run-" + index,
-    childId: "phantom-child-" + index,
+  const mergedRecord = {
+    runId: "merge-run",
+    childId: "merge-child",
     parentId: "resume-live-root",
     rootId: "resume-live-root",
     taskId: "task-1",
     role: "executor",
     depth: 1,
-    frontId: "phantom_" + index,
-    frontPath: "resume-live-root/phantom_" + index,
-    planStage: 1,
+    frontId: "merge_front",
     admission: "workfront",
     status: "running",
-    startedAt: Date.now(),
-    endedAt: null,
-    stopReason: null,
-  }));
+  };
+  state.delegations.push(mergedRecord);
+  const restoredDelegations = [
+    {
+      runId: "phantom-run",
+      childId: "phantom-child",
+      parentId: "resume-live-root",
+      rootId: "resume-live-root",
+      taskId: "task-1",
+      role: "executor",
+      depth: 1,
+      frontId: "phantom_front",
+      admission: "workfront",
+      status: "running",
+    },
+    {
+      runId: "idle-run",
+      childId: "idle-child",
+      parentId: "resume-live-root",
+      rootId: "resume-live-root",
+      taskId: "task-1",
+      role: "executor",
+      depth: 1,
+      frontId: "idle_front",
+      admission: "workfront",
+      status: "running",
+    },
+    {
+      runId: "orphan-run",
+      childId: null,
+      parentId: "resume-live-root",
+      rootId: "resume-live-root",
+      taskId: "task-1",
+      role: "executor",
+      depth: 1,
+      frontId: "orphan_front",
+      admission: "workfront",
+      status: "reserved",
+    },
+    { ...mergedRecord, status: "completed", endedAt: Date.now() },
+  ];
 
   const resumedRoot = {
     id: "resume-live-root",
@@ -2269,11 +2377,11 @@ test("hard: a cold resume frees slots of children that no longer exist", async (
     },
   };
   await ctx.emit("agent/created", { agent: resumedRoot, source: "resume" });
-  const settled = state.delegations.filter(
-    (entry) => entry.status === "completed" || entry.status === "aborted"
-  );
-  assert.equal(settled.length, 20, "all phantom children are settled on resume");
-  assert.equal(state.activeSubagentCount, 0, "counters are not touched by restored records");
+  assert.equal(state.delegations.find((entry) => entry.runId === "phantom-run").status, "completed");
+  assert.equal(state.delegations.find((entry) => entry.runId === "idle-run").status, "completed", "idle is a stopped state");
+  assert.equal(state.delegations.find((entry) => entry.runId === "orphan-run").status, "aborted", "orphaned reservations are settled");
+  assert.equal(mergedRecord.status, "completed", "resume merges the latest persisted delegation status");
+  assert.equal(state.activeSubagentCount, 0, "restored records do not create phantom active counts");
 
   const rootState = state.agents.get("resume-live-root");
   rootState.workflowTaskId = "task-1";
@@ -2287,33 +2395,25 @@ test("hard: a cold resume frees slots of children that no longer exist", async (
     },
     async () => ({ kind: "allow" })
   );
-  assert.equal(admission.kind, "allow", "capacity is available after the reconciliation");
+  assert.equal(admission.kind, "allow", "delegation proceeds after resume reconciliation");
 
   const beforeReplay = state.activeSubagentCount;
   const replayRecord = await ctx.emit("subagent/start", {
-    runId: "phantom-run-0",
-    childId: "phantom-child-0",
+    runId: "phantom-run",
+    childId: "phantom-child",
     parentId: "resume-live-root",
     parent: resumedRoot,
     depth: 1,
   });
   assert.equal(replayRecord.status, "running", "the replay reopens the record");
-  assert.equal(
-    state.activeSubagentCount,
-    beforeReplay + 1,
-    "a replay start occupies exactly one new slot"
-  );
+  assert.equal(state.activeSubagentCount, beforeReplay + 1, "a replay start occupies one new slot");
   await ctx.emit("subagent/end", {
-    runId: "phantom-run-0",
-    childId: "phantom-child-0",
+    runId: "phantom-run",
+    childId: "phantom-child",
     parentId: "resume-live-root",
     status: "completed",
   });
-  assert.equal(
-    state.activeSubagentCount,
-    beforeReplay,
-    "its end releases exactly one slot, never double counting"
-  );
+  assert.equal(state.activeSubagentCount, beforeReplay, "its end releases exactly one slot");
 });
 
 test("hard: a cold resume keeps records whose child still exists", async () => {

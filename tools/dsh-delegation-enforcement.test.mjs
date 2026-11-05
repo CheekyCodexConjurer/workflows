@@ -7,6 +7,7 @@ import {
   name,
   ABSOLUTE_MAX_DEPTH,
   ABSOLUTE_MAX_ACTIVE_SUBAGENTS,
+  MAX_RECURSIVE_SUBFRONTS_PER_STAGE,
   CLOSED_SET_REASONS,
   WORKFLOWS_AGENT_ROLES,
   WORKFLOWS_MODES,
@@ -147,16 +148,17 @@ function delegatedBrief(mode, depth, front, role = "Role: Executor") {
   return `mode=${mode} depth=${depth}\nfront=${front}\nrole=${assignedRole}\n${role}`;
 }
 
-test("1. Eligibility detection: parses $workflows headers, delegation headers, coordinator/multi-front cues, and depth=0..3 roles", () => {
+test("1. Eligibility detection: parses $workflows headers, delegation headers, coordinator/multi-front cues, and depth=0..2 roles", () => {
   assert.equal(name, "dsh-delegation-enforcement");
-  assert.equal(ABSOLUTE_MAX_DEPTH, 3, "the runtime has an absolute depth-three ceiling");
+  assert.equal(ABSOLUTE_MAX_DEPTH, 2, "the runtime has an absolute depth-two ceiling");
   assert.deepEqual(WORKFLOWS_AGENT_ROLES, [
     "principal",
     "coordinator",
     "executor",
     "reviewer",
   ]);
-  assert.equal(ABSOLUTE_MAX_ACTIVE_SUBAGENTS, 20);
+  assert.equal(ABSOLUTE_MAX_ACTIVE_SUBAGENTS, 999);
+  assert.equal(MAX_RECURSIVE_SUBFRONTS_PER_STAGE, 3);
   assert.deepEqual(CLOSED_SET_REASONS, [
     "unica",
     "dependente",
@@ -210,14 +212,14 @@ test("1. Eligibility detection: parses $workflows headers, delegation headers, c
   assert.equal(depth2ExecCtx.isCoordinator, false);
   assert.equal(depth2ExecCtx.role, "executor");
 
-  const depth3Ctx = detectWorkflowsContext(
-    "mode=DEBUG depth=3\nfront=terminal_work\nrole=executor\nRole: Coordinator"
+  const terminalCoordinatorCtx = detectWorkflowsContext(
+    "mode=DEBUG depth=2\nfront=terminal_work\nrole=coordinator\nRole: Coordinator"
   );
-  assert.equal(depth3Ctx.mode, "DEBUG");
-  assert.equal(depth3Ctx.depth, 3);
-  assert.equal(depth3Ctx.hasDelegationHeader, true);
-  assert.equal(depth3Ctx.isCoordinator, false);
-  assert.equal(depth3Ctx.role, "executor");
+  assert.equal(terminalCoordinatorCtx.mode, "DEBUG");
+  assert.equal(terminalCoordinatorCtx.depth, 2);
+  assert.equal(terminalCoordinatorCtx.hasDelegationHeader, true);
+  assert.equal(terminalCoordinatorCtx.isCoordinator, false, "depth=2 cannot be a coordinator");
+  assert.equal(terminalCoordinatorCtx.role, "executor");
 
   const roleMissingCtx = detectWorkflowsContext(
     "mode=DELIVER depth=2\nfront=missing_role\nRole: Coordinator for several fronts"
@@ -236,7 +238,7 @@ test("1. Eligibility detection: parses $workflows headers, delegation headers, c
   assert.equal("extraBudget" in legacyBudgetCtx, false);
 });
 
-test("2. Actual runtime delegation tracking: subagent/start, subagent/end, active children, peakConcurrency, and maxObservedSubtreeDepth up to depth=3", async () => {
+test("2. Actual runtime delegation tracking: subagent/start, subagent/end, active children, peakConcurrency, and maxObservedSubtreeDepth up to depth=2", async () => {
   const ctx = createMockCtx();
   apply(ctx);
   const state = getEnforcementState(ctx);
@@ -273,28 +275,22 @@ test("2. Actual runtime delegation tracking: subagent/start, subagent/end, activ
   assert.equal(state.peakConcurrency, 2);
   assert.equal(state.activeChildIdsByParent.get("root-0").size, 2);
 
-  // Depth 1 -> Depth 2 -> Depth 3 chain
+  // Depth 0 -> depth 1 -> terminal depth 2 chain.
   await ctx.emit("subagent/start", {
     runId: "run-2",
     parentId: "coord-1a",
     childId: "exec-2",
     depth: 2,
   });
-  await ctx.emit("subagent/start", {
-    runId: "run-3",
-    parentId: "exec-2",
-    childId: "exec-3",
-    depth: 3,
-  });
-  assert.equal(state.activeSubagentCount, 4);
-  assert.equal(state.peakConcurrency, 4);
+  assert.equal(state.activeSubagentCount, 3);
+  assert.equal(state.peakConcurrency, 3);
   assert.equal(state.agents.get("root-0").actualDispatchedInStage, 2);
-  assert.equal(state.agents.get("root-0").maxObservedSubtreeDepth, 3);
-  assert.equal(state.agents.get("coord-1a").maxObservedSubtreeDepth, 3);
-  assert.equal(state.agents.get("exec-3").maxObservedSubtreeDepth, 3);
+  assert.equal(state.agents.get("root-0").maxObservedSubtreeDepth, 2);
+  assert.equal(state.agents.get("coord-1a").maxObservedSubtreeDepth, 2);
+  assert.equal(state.agents.get("exec-2").maxObservedSubtreeDepth, 2);
 
   // End all children
-  for (const childId of ["exec-3", "exec-2", "coord-1b", "coord-1a"]) {
+  for (const childId of ["exec-2", "coord-1b", "coord-1a"]) {
     await ctx.emit("subagent/end", {
       childId,
       stopReason: "completed",
@@ -302,7 +298,7 @@ test("2. Actual runtime delegation tracking: subagent/start, subagent/end, activ
   }
 
   assert.equal(state.activeSubagentCount, 0);
-  assert.equal(state.peakConcurrency, 4);
+  assert.equal(state.peakConcurrency, 3);
   assert.equal(state.activeChildIdsByParent.get("root-0").size, 0);
   assert.equal(
     state.delegations.every((d) => d.status === "completed"),
@@ -310,23 +306,23 @@ test("2. Actual runtime delegation tracking: subagent/start, subagent/end, activ
   );
 });
 
-test("3. Coordinator vs terminal executor distinction: depth=0..2 multi-front coordinators enforced, depth=3 and atomic single-front tasks exempted", async () => {
+test("3. Coordinator vs terminal executor distinction: depth=0..1 coordinators and depth=2 terminal executors", async () => {
   const ctx = createMockCtx();
   apply(ctx);
   const state = getEnforcementState(ctx);
 
-  // Case A: depth=3 terminal executor completes without delegation -> NOT steered
+  // Case A: depth=2 terminal executor completes without delegation -> NOT steered
   const termSteers = [];
   const termAgent = {
-    id: "term-agent-3",
-    depth: 3,
+    id: "term-agent-2",
+    depth: 2,
     session: {
-      header: { delegationDepth: 3 },
+      header: { delegationDepth: 2 },
       messages: [
         {
           role: "user",
           content:
-            "mode=DELIVER depth=3\nfront=terminal_front\nrole=executor\nRole: Terminal Executor",
+            "mode=DELIVER depth=2\nfront=terminal_front\nrole=executor\nRole: Terminal Executor",
         },
       ],
     },
@@ -340,7 +336,7 @@ test("3. Coordinator vs terminal executor distinction: depth=0..2 multi-front co
   await ctx.emit("agent/turn-stopping", {
     agent: termAgent,
     turn: {
-      text: "topologia etapa=2 frentes=leaf paralelas=1 despachados=0 profundidade=3 nao_divididas=leaf:limite_profundidade",
+      text: "topologia etapa=2 frentes=leaf paralelas=1 despachados=0 profundidade=2 nao_divididas=leaf:limite_profundidade",
     },
   });
   assert.equal(termSteers.length, 0);
@@ -534,46 +530,64 @@ test("4a. An invalid earlier-stage receipt records an advisory and never authori
   assert.equal(state.steers.length, 0);
 });
 
-test("4b. Recursive workfront plans record an advisory past four subfronts and keep the limit out of the deny path", async () => {
-  const ctx = createMockCtx();
-  apply(ctx, { maxRecursiveSubfrontsPerStage: 10 });
-  const state = getEnforcementState(ctx);
-  const coordinator = createWorkerAgent(
-    "recursive-subfront-limit-coordinator",
-    1,
-    {},
-    "coordinator"
-  );
-  await admitWorkerThroughNativeStart(ctx, coordinator);
-  const coordinatorState = state.agents.get(coordinator.id);
-  const oversizedIds = ["front_a", "front_b", "front_c", "front_d", "front_e"];
+test("4b. Three recursive fronts are accepted; four produce advisory only", async () => {
+  const createCoordinator = async (id) => {
+    const ctx = createMockCtx();
+    apply(ctx, { maxRecursiveSubfrontsPerStage: 10 });
+    const state = getEnforcementState(ctx);
+    const coordinator = createWorkerAgent(id, 1, {}, "coordinator");
+    await admitWorkerThroughNativeStart(ctx, coordinator);
+    return { ctx, state, coordinator, coordinatorState: state.agents.get(id) };
+  };
 
-  const advisoriesBefore = state.advisories.length;
-  await ctx.emit("agent/turn-stopping", {
-    agent: coordinator,
-    turn: { text: `workfronts etapa=1 ids=${oversizedIds.join(",")}` },
+  const three = await createCoordinator("recursive-three-front-coordinator");
+  const threeIds = ["front_a", "front_b", "front_c"];
+  await three.ctx.emit("agent/turn-stopping", {
+    agent: three.coordinator,
+    turn: { text: `workfronts etapa=1 ids=${threeIds.join(",")}` },
   });
-  assert.equal(state.steers.length, 0, "an oversized plan never steers");
-  assert.equal(state.advisories.length, advisoriesBefore + 1);
   assert.equal(
-    state.advisories.at(-1).code,
-    "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED",
-    "the oversized recursive plan is reported as a diagnostic"
+    three.state.advisories.some((entry) => entry.code === "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED"),
+    false,
+    "three fronts fit the absolute per-stage limit despite a higher configured value"
+  );
+
+  const four = await createCoordinator("recursive-four-front-coordinator");
+  const fourIds = [...threeIds, "front_d"];
+  const advisoriesBefore = four.state.advisories.length;
+  await four.ctx.emit("agent/turn-stopping", {
+    agent: four.coordinator,
+    turn: { text: `workfronts etapa=1 ids=${fourIds.join(",")}` },
+  });
+  assert.equal(four.state.steers.length, 0, "an oversized plan never steers");
+  const overflowAdvisories = four.state.advisories
+    .slice(advisoriesBefore)
+    .filter((entry) => entry.code === "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED");
+  assert.equal(
+    overflowAdvisories.length,
+    1,
+    "four recursive fronts are reported exactly once as an advisory"
+  );
+  assert.match(overflowAdvisories[0].reason, /etapa=1/);
+  assert.deepEqual(
+    four.coordinatorState.workfrontPlans.get(1)?.ids,
+    fourIds,
+    "the oversized plan still registers so the stage can close with a valid receipt"
   );
 
   const oversizedPlan = {
-    raw: `workfronts etapa=1 ids=${oversizedIds.join(",")}`,
+    raw: `workfronts etapa=1 ids=${fourIds.join(",")}`,
     stage: 1,
-    ids: oversizedIds,
+    ids: fourIds,
     valid: true,
   };
-  coordinatorState.workfrontPlans.set(1, oversizedPlan);
-  coordinatorState.latestWorkfrontPlan = oversizedPlan;
+  four.coordinatorState.workfrontPlans.set(1, oversizedPlan);
+  four.coordinatorState.latestWorkfrontPlan = oversizedPlan;
   let nextCalls = 0;
-  const decision = await ctx.emit(
+  const decision = await four.ctx.emit(
     "tools/pre-execute",
     {
-      agent: coordinator,
+      agent: four.coordinator,
       name: "subagent",
       arguments: {
         prompt: delegatedBrief("DELIVER", 2, "front_a", "executor"),
@@ -586,10 +600,89 @@ test("4b. Recursive workfront plans record an advisory past four subfronts and k
   );
   assert.equal(decision.kind, "allow", "the recursive advisory never denies the child call");
   assert.equal(nextCalls, 1);
-  assertAdvisoryOnly(state, "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED", {
-    agentId: coordinator.id,
+  assertAdvisoryOnly(four.state, "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED", {
+    agentId: four.coordinator.id,
   });
+  assert.equal(four.state.violations.length, 0);
+});
+
+test("4c. An oversized workfront plan never blocks stage closure through a valid receipt", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+  const coordinator = createWorkerAgent(
+    "recursive-overflow-closure-coordinator",
+    1,
+    {},
+    "coordinator"
+  );
+  await admitWorkerThroughNativeStart(ctx, coordinator);
+  const coordinatorState = state.agents.get(coordinator.id);
+
+  const fronts = ["cl_front_a", "cl_front_b", "cl_front_c", "cl_front_d"];
+  const planText = `workfronts etapa=1 ids=${fronts.join(",")}`;
+  await ctx.emit("agent/turn-stopping", {
+    agent: coordinator,
+    turn: { text: planText },
+  });
+  assert.deepEqual(
+    coordinatorState.workfrontPlans.get(1)?.ids,
+    fronts,
+    "the four-front plan registers"
+  );
+
+  for (const front of fronts) {
+    const prompt = delegatedBrief("DELIVER", 2, front, "executor");
+    const decision = await ctx.emit(
+      "tools/pre-execute",
+      { agent: coordinator, name: "subagent", arguments: { prompt } },
+      async () => {
+        const child = createWorkerAgent(front, 2, {}, "executor");
+        await ctx.emit("subagent/start", {
+          runId: `run-${front}`,
+          childId: child.id,
+          parentId: coordinator.id,
+          parent: coordinator,
+          child,
+          prompt,
+          depth: 2,
+        });
+        await ctx.emit("subagent/end", {
+          runId: `run-${front}`,
+          childId: child.id,
+          parentId: coordinator.id,
+          stopReason: "completed",
+        });
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(decision.kind, "allow", `${front} is admitted despite the ceiling overage`);
+  }
+
+  // Plan and receipt in the SAME turn-stopping review: the overflow advisory must
+  // not stop the receipt from validating and closing the stage in that same pass.
+  const receipt = `topologia etapa=1 frentes=${fronts.join(",")} paralelas=4 despachados=4 profundidade=2 nao_divididas=nenhuma`;
+  await ctx.emit("agent/turn-stopping", {
+    agent: coordinator,
+    turn: { text: `${planText}\n${receipt}` },
+  });
+
+  assert.equal(
+    coordinatorState.completedWorkfrontStages.has(1),
+    true,
+    "a valid receipt still closes the stage above the recommended ceiling"
+  );
+  assert.equal(
+    state.advisories.filter(
+      (entry) =>
+        entry.agentId === coordinator.id &&
+        entry.code === "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED"
+    ).length > 0,
+    true,
+    "the overage is still reported as an advisory"
+  );
   assert.equal(state.violations.length, 0);
+  assert.equal(state.steers.length, 0);
 });
 
 test("5. Premature completion with invalid nao_divididas records one advisory and does not steer", async () => {
@@ -892,51 +985,60 @@ test("8. PLANNING and RESEARCH mode permission enforcement: blocks subagent in P
   assert.equal(state.toolBlocks.length, 5);
 });
 
-test("9. depth=3 cutoff: denies subagent and subagent_fork with DEPTH_LIMIT_REACHED while allowing terminal read/write/pwsh tools", async () => {
+test("9. depth=2 cutoff: denies subagent, subagent_fork, and workflow with DEPTH_LIMIT_REACHED while allowing terminal tools", async () => {
   const ctx = createMockCtx();
   apply(ctx);
   const state = getEnforcementState(ctx);
 
-  const depth3Agent = {
-    id: "leaf-3",
-    depth: 3,
+  const depth2Agent = {
+    id: "leaf-2",
+    depth: 2,
     session: {
-      header: { delegationDepth: 3 },
+      header: { delegationDepth: 2 },
       messages: [
         {
           role: "user",
-          content:
-            "mode=DELIVER depth=3\nTerminal task",
+          content: "mode=DELIVER depth=2\nTerminal task",
         },
       ],
     },
   };
-  await ctx.emit("agent/created", { agent: depth3Agent });
+  await ctx.emit("agent/created", { agent: depth2Agent });
 
   const denySub = await ctx.emit("tools/pre-execute", {
-    agent: depth3Agent,
+    agent: depth2Agent,
     name: "subagent",
-    arguments: { description: "depth 4", prompt: "illegal" },
+    arguments: { description: "depth 3", prompt: "illegal" },
   });
   assert.equal(denySub?.kind, "deny");
   assert.equal(denySub?.info?.name, "SubagentDepthError");
   assert.equal(denySub?.info?.code, "DEPTH_LIMIT_REACHED");
 
   const denyFork = await ctx.emit("tools/pre-execute", {
-    agent: depth3Agent,
+    agent: depth2Agent,
     name: "subagent_fork",
-    arguments: { description: "depth 4 fork", prompt: "illegal" },
+    arguments: { description: "depth 3 fork", prompt: "illegal" },
   });
   assert.equal(denyFork?.kind, "deny");
   assert.equal(denyFork?.info?.code, "DEPTH_LIMIT_REACHED");
 
-  // Terminal tools (read, write, pwsh) remain available at depth=3 in DELIVER mode
+  const denyWorkflow = await ctx.emit("tools/pre-execute", {
+    agent: depth2Agent,
+    name: "workflow",
+    arguments: {
+      script: `return await agent(${JSON.stringify("mode=DELIVER depth=3\nfront=too_deep\nrole=executor")});`,
+    },
+  });
+  assert.equal(denyWorkflow?.kind, "deny");
+  assert.equal(denyWorkflow?.info?.code, "DEPTH_LIMIT_REACHED");
+
+  // Terminal tools remain available at depth=2 in DELIVER mode.
   for (const toolName of ["read", "write", "pwsh"]) {
     let executed = false;
     await ctx.emit(
       "tools/pre-execute",
       {
-        agent: depth3Agent,
+        agent: depth2Agent,
         name: toolName,
         arguments: { file_path: "src/leaf.js", command: "node -v" },
       },
@@ -946,7 +1048,7 @@ test("9. depth=3 cutoff: denies subagent and subagent_fork with DEPTH_LIMIT_REAC
     );
     assert.equal(executed, true);
   }
-  assert.equal(state.toolBlocks.length, 2);
+  assert.equal(state.toolBlocks.length, 3);
 });
 
 test("10. Product-read and path counts alone do not create delegation obligations", async () => {
@@ -1066,7 +1168,7 @@ test("10. Product-read and path counts alone do not create delegation obligation
   assert.equal(state.toolBlocks.some((block) => block.code === "SEQUENTIAL_EXECUTION_VIOLATION"), false);
 });
 
-test("11. Workflow parallelism enforcement: blocks sequential await agent() in workflow tool, resists prompt-text bypasses, and enforces PLANNING/depth=3 on workflow", async () => {
+test("11. Workflow parallelism enforcement: blocks sequential await agent() in workflow tool, resists prompt-text bypasses, and enforces PLANNING/depth=2 on workflow", async () => {
   const ctx = createMockCtx();
   apply(ctx);
   const state = getEnforcementState(ctx);
@@ -1151,7 +1253,7 @@ test("11. Workflow parallelism enforcement: blocks sequential await agent() in w
   assert.equal(validParallelVerdict.violation, false);
 
   // F. Runtime tools/pre-execute records a sequential-plan advisory instead of
-  // blocking the workflow call, and still hard-blocks PLANNING and depth=3.
+  // blocking the workflow call, and still hard-blocks PLANNING and depth=2.
   const deliverAgent = {
     id: "wf-deliver-1",
     depth: 1,
@@ -1300,27 +1402,27 @@ test("11. Workflow parallelism enforcement: blocks sequential await agent() in w
   assert.equal(denyPlanWf?.kind, "deny");
   assert.equal(denyPlanWf?.info?.code, "PLANNING_NO_DELEGATION");
 
-  const depth3Agent = {
-    id: "wf-leaf-3",
-    depth: 3,
+  const depth2Agent = {
+    id: "wf-leaf-2",
+    depth: 2,
     session: {
-      header: { delegationDepth: 3 },
+      header: { delegationDepth: 2 },
       messages: [
-        { role: "user", content: "mode=DELIVER depth=3" },
+        { role: "user", content: "mode=DELIVER depth=2" },
       ],
     },
   };
-  await ctx.emit("agent/created", { agent: depth3Agent });
-  const denyDepth3Wf = await ctx.emit("tools/pre-execute", {
-    agent: depth3Agent,
+  await ctx.emit("agent/created", { agent: depth2Agent });
+  const denyDepth2Wf = await ctx.emit("tools/pre-execute", {
+    agent: depth2Agent,
     name: "workflow",
     arguments: {
-      meta: { name: "d3-wf", description: "test" },
+      meta: { name: "d2-wf", description: "test" },
       script: "return await parallel([() => agent('a'), () => agent('b')]);",
     },
   });
-  assert.equal(denyDepth3Wf?.kind, "deny");
-  assert.equal(denyDepth3Wf?.info?.code, "DEPTH_LIMIT_REACHED");
+  assert.equal(denyDepth2Wf?.kind, "deny");
+  assert.equal(denyDepth2Wf?.info?.code, "DEPTH_LIMIT_REACHED");
 });
 
 test("12. Subagent fork lifecycle: reads stay uncapped and bare subagent/start resolves parentSession from the child header", async () => {
@@ -1649,7 +1751,7 @@ async function admitWorkerThroughNativeStart(ctx, targetAgent, options = {}) {
   }
 
   const targetPrompt = targetAgent.session?.messages?.[0]?.content ?? "";
-  const header = /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-3])$/m.exec(targetPrompt);
+  const header = /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-2])$/m.exec(targetPrompt);
   assert.ok(header, "a seeded worker uses the canonical delegation header");
   const mode = header[1];
   const fixtureRootId = `native-fixture-root-${targetAgent.id}`;
@@ -1781,7 +1883,7 @@ test("15. Model-route decision (depth only) and the frozen single-route pool: on
     assert.equal(shouldUseWorkerPool(depth, false, false), false);
   }
 
-  // depth=1..3 all take the shared worker model, even while orchestrating
+  // depth=1..2 all take the shared worker model, even while orchestrating
   // sub-fronts: the route never decides the coordination role.
   for (const depth of [1, 2, 3, "1", "2"]) {
     assert.equal(shouldUseWorkerPool(depth), true);
@@ -1944,9 +2046,9 @@ test("16. agent/request routes the model by depth: only depth=0 keeps the user's
   assert.equal(catalogResolved.reasoningEffort, "max");
   assert.deepEqual(catalogTouched, []);
 
-  // depth=2 front coordinator with multi-front cues: Worker -> the single OpenAI Codex route
-  const frontCoordinator = {
-    id: "front-coord-2",
+  // depth=2 terminal executor: Worker -> the single OpenAI Codex route
+  const terminal = {
+    id: "terminal-executor-2",
     depth: 2,
     session: {
       header: { delegationDepth: 2 },
@@ -1954,27 +2056,21 @@ test("16. agent/request routes the model by depth: only depth=0 keeps the user's
         {
           role: "user",
           content:
-            "mode=DELIVER depth=2\nfront=front_fixture\nrole=coordinator\nRole: Front Coordinator for multiple independent fronts:\n- Front 1: parser\n- Front 2: validator",
+            "mode=DELIVER depth=2\nfront=terminal_fixture\nrole=executor\nRole: Executor for Front terminal_fixture",
         },
       ],
     },
   };
-  const frontResolved = await requestRoute(ctx, frontCoordinator);
-  assert.equal(frontResolved.provider, "openai-codex");
-  assert.equal(frontResolved.model, "gpt-6-luna");
-  assert.equal(frontResolved.reasoningEffort, "max");
-  assert.equal(
-    state.agents.get("front-coord-2").currentProvider,
-    "openai-codex"
-  );
-  assert.equal(state.agents.get("front-coord-2").isMultiFront, true);
-  assert.equal(state.agents.get("front-coord-2").isCoordinator, true);
-
-  // depth=3 terminal executor: Worker
-  const terminal = createWorkerAgent("term-3", 3);
   const terminalResolved = await requestRoute(ctx, terminal);
   assert.equal(terminalResolved.provider, "openai-codex");
   assert.equal(terminalResolved.model, "gpt-6-luna");
+  assert.equal(terminalResolved.reasoningEffort, "max");
+  assert.equal(
+    state.agents.get("terminal-executor-2").currentProvider,
+    "openai-codex"
+  );
+  assert.equal(state.agents.get("terminal-executor-2").isCoordinator, false);
+  assert.equal(shouldUseWorkerPool(2), true);
 });
 
 test("17. Single worker route: a hard failure on the only route exhausts all workers without rotation, stops them, and steers depth=0", async () => {
@@ -2357,17 +2453,17 @@ test("19. tools/pre-execute routing and total-exhaustion block: every depth>=1 c
 
   // subagent_fork keeps the parent's active provider (prefix-cache reuse);
   // plain subagent still uses sequential selection
-  const forkParent = createWorkerAgent("fork-parent-2", 2, {}, "coordinator");
+  const forkParent = createWorkerAgent("fork-parent-1", 1, {}, "coordinator");
   await admitWorkerThroughNativeStart(ctx, forkParent);
   await requestRoute(ctx, forkParent);
-  state.agents.get("fork-parent-2").currentProvider = "openai-codex";
+  state.agents.get("fork-parent-1").currentProvider = "openai-codex";
   declareWorkfronts(forkParent, 1, ["fork_affinity", "plain_child"]);
   const forkAffinityExec = {
     agent: forkParent,
     name: "subagent_fork",
     arguments: {
       description: "fork child",
-      prompt: delegatedBrief("DELIVER", 3, "fork_affinity"),
+      prompt: delegatedBrief("DELIVER", 2, "fork_affinity"),
     },
   };
   await ctx.emit("tools/pre-execute", forkAffinityExec, async () => ({
@@ -2380,7 +2476,7 @@ test("19. tools/pre-execute routing and total-exhaustion block: every depth>=1 c
     name: "subagent",
     arguments: {
       description: "plain child",
-      prompt: delegatedBrief("DELIVER", 3, "plain_child"),
+      prompt: delegatedBrief("DELIVER", 2, "plain_child"),
     },
   };
   await ctx.emit("tools/pre-execute", plainChildExec, async () => ({
@@ -2469,7 +2565,7 @@ test("19. tools/pre-execute routing and total-exhaustion block: every depth>=1 c
   assert.equal(blockedWorkflow.info.code, "ALL_WORKER_PROVIDERS_EXHAUSTED");
 });
 
-test("20. Runtime guidance stays conditional, caps recursion at depth=3, and leaves Brain/Worker routing unchanged", async () => {
+test("20. Runtime guidance stays conditional, caps recursion at depth=2, and leaves Brain/Worker routing unchanged", async () => {
   const selectionPolicy = [{ provider: "deepseek", model: "deepseek-v4.1" }];
   const projections = {
     stateOf(session, key) {
@@ -2496,12 +2592,15 @@ test("20. Runtime guidance stays conditional, caps recursion at depth=3, and lea
   const guidance1 = await guidanceFor(depth1);
   assert.match(guidance1, /VALUE-BASED DELEGATION GUIDANCE/);
   assert.match(guidance1, /material, independently verifiable work fronts/);
-  assert.match(guidance1, /expected value than its coordination cost/);
+  assert.match(guidance1, /delegate each materially independent front/);
+  assert.match(guidance1, /Parallel delegation is mandatory whenever the scope is parallelizable/);
+  assert.match(guidance1, /at most 3 parallel fronts per stage/);
   assert.match(guidance1, /workfronts etapa=<1-6> ids=<a,b>/);
-  assert.match(guidance1, /`mode=<MODE> depth=<1\.\.3>`, `front=<id>`, and `role=coordinator\|executor\|reviewer`/);
+  assert.match(guidance1, /`mode=<MODE> depth=<1\.\.2>`, `front=<id>`, and `role=coordinator\|executor\|reviewer`/);
   assert.match(guidance1, /not a precondition for dispatch/);
-  assert.match(guidance1, /not a cumulative creation limit/);
-  assert.match(guidance1, /depth=3 is terminal/);
+  assert.match(guidance1, /no cumulative creation limit/);
+  assert.match(guidance1, /depth=2 is terminal/);
+  assert.doesNotMatch(guidance1, /maxActiveSubagents/);
   assert.match(guidance1, /topologia/);
 
   const depth2 = {
@@ -2513,36 +2612,17 @@ test("20. Runtime guidance stays conditional, caps recursion at depth=3, and lea
         {
           role: "user",
           content:
-            "mode=DELIVER depth=2\nfront=front_fixture\nrole=coordinator\nRole: Front Coordinator for two independent fronts:\n- Front 1: parser\n- Front 2: validator",
+            "mode=DELIVER depth=2\nfront=front_fixture\nrole=executor\nRole: Terminal executor for the assigned front.",
         },
       ],
     },
   };
   await admitWorkerThroughNativeStart(ctx, depth2);
   const guidance2 = await guidanceFor(depth2);
-  assert.match(guidance2, /expected value than its coordination cost/);
-  assert.doesNotMatch(guidance2, /at least two children|delegate at least two/i);
-  assert.equal(state.agents.get("guid-2").isMultiFront, true);
-  assert.equal(state.agents.get("guid-2").isCoordinator, true);
-
-  const depth3 = {
-    id: "guid-3",
-    depth: 3,
-    session: {
-      header: { delegationDepth: 3 },
-      messages: [
-        {
-          role: "user",
-          content:
-            "mode=DELIVER depth=3\nfront=terminal_fixture\nrole=executor\nRole: Terminal executor",
-        },
-      ],
-    },
-  };
-  await admitWorkerThroughNativeStart(ctx, depth3);
-  const guidance3 = await guidanceFor(depth3);
-  assert.match(guidance3, /Terminal Executor \(depth=3 cutoff: subagent spawning forbidden\)/);
-  assert.doesNotMatch(guidance3, /VALUE-BASED DELEGATION GUIDANCE/);
+  assert.match(guidance2, /Terminal Executor \(depth=2 cutoff: subagent spawning forbidden\)/);
+  assert.doesNotMatch(guidance2, /VALUE-BASED DELEGATION GUIDANCE/);
+  assert.equal(state.agents.get("guid-2").isMultiFront, false);
+  assert.equal(state.agents.get("guid-2").isCoordinator, false);
 
   const planningAgent = {
     id: "guid-plan-1",
@@ -2646,7 +2726,7 @@ test("20. Runtime guidance stays conditional, caps recursion at depth=3, and lea
   assert.equal(allowedExec.arguments.model, "gpt-6-luna");
 });
 
-test("21. Only material parallel fronts require children, and recursive dispatch remains valid at depths 2 and 3", async () => {
+test("21. Only material parallel fronts require children, and recursive dispatch terminates at depth 2", async () => {
   const ctx = createMockCtx();
   apply(ctx);
   const state = getEnforcementState(ctx);
@@ -2655,15 +2735,15 @@ test("21. Only material parallel fronts require children, and recursive dispatch
   // not force children when the current plan and receipt show one indivisible front.
   const singleCoordinatorSteers = [];
   const singleCoordinator = {
-    id: "single-coordinator-2",
-    depth: 2,
+    id: "single-coordinator-1",
+    depth: 1,
     session: {
-      header: { delegationDepth: 2 },
+      header: { delegationDepth: 1 },
       messages: [
         {
           role: "user",
           content:
-            "mode=DELIVER depth=2\nfront=single_front\nrole=coordinator\nRole: Coordinator. Multiple independent fronts were considered.",
+            "mode=DELIVER depth=1\nfront=single_front\nrole=coordinator\nRole: Coordinator. One atomic front remains.",
         },
       ],
     },
@@ -2678,24 +2758,23 @@ test("21. Only material parallel fronts require children, and recursive dispatch
   await ctx.emit("agent/turn-stopping", {
     agent: singleCoordinator,
     turn: {
-      text: "workfronts etapa=1 ids=combined_migration\ntopologia etapa=1 frentes=combined_migration paralelas=1 despachados=0 profundidade=2 nao_divididas=combined_migration:unica",
+      text: "workfronts etapa=1 ids=combined_migration\ntopologia etapa=1 frentes=combined_migration paralelas=1 despachados=0 profundidade=1 nao_divididas=combined_migration:unica",
     },
   });
   assert.equal(singleCoordinatorSteers.length, 0);
 
-  // depth=2 front coordinator (Worker for model routing) closing two declared
-  // fronts with 0 dispatches gets a diagnostic record, not a steer.
+  // A depth=1 coordinator closing two declared fronts without dispatch gets a diagnostic, not a steer.
   const steers2 = [];
   const front2 = {
-    id: "front-2",
-    depth: 2,
+    id: "front-1",
+    depth: 1,
     session: {
-      header: { delegationDepth: 2 },
+      header: { delegationDepth: 1 },
       messages: [
         {
           role: "user",
           content:
-            "mode=DELIVER depth=2\nfront=front_fixture\nrole=coordinator\nRole: Front Coordinator for multiple independent fronts:\n- Front 1: parser\n- Front 2: validator",
+            "mode=DELIVER depth=1\nfront=front_fixture\nrole=coordinator\nRole: Front Coordinator for multiple independent fronts:\n- Front 1: parser\n- Front 2: validator",
         },
       ],
     },
@@ -2709,7 +2788,7 @@ test("21. Only material parallel fronts require children, and recursive dispatch
   await ctx.emit("agent/pre-step", { agent: front2, step: 0 });
   await ctx.emit("agent/turn-stopping", {
     agent: front2,
-    turn: { text: "workfronts etapa=2 ids=parser,validator\ntopologia etapa=2 frentes=parser,validator paralelas=2 despachados=0 profundidade=2 nao_divididas=nenhuma\nI did not dispatch the two planned independent fronts." },
+    turn: { text: "workfronts etapa=2 ids=parser,validator\ntopologia etapa=2 frentes=parser,validator paralelas=2 despachados=0 profundidade=1 nao_divididas=nenhuma\nI did not dispatch the two planned independent fronts." },
   });
   assert.equal(steers2.length, 0, "a local close never steers");
   assert.ok(
@@ -2718,16 +2797,15 @@ test("21. Only material parallel fronts require children, and recursive dispatch
       advisoryCodes(state, { agentId: front2.id })
     )}`
   );
-  assert.equal(state.agents.get("front-2").isMultiFront, true);
-  assert.equal(state.agents.get("front-2").isCoordinator, true);
+  assert.equal(state.agents.get(front2.id).isMultiFront, true);
+  assert.equal(state.agents.get(front2.id).isCoordinator, true);
 
-  // Dispatch both planned fronts in parallel to depth=3; each brief uses the
-  // canonical mode/depth header plus its front ID.
+  // Dispatch both planned fronts in parallel to terminal depth=2.
   await ctx.emit("agent/pre-step", { agent: front2, step: 0 });
   for (const frontName of ["parser", "validator"]) {
-    const childId = `front-3-${frontName}`;
-    const childPrompt = delegatedBrief("DELIVER", 3, frontName, `Role: Executor for Front ${frontName}`);
-    assert.equal(childPrompt.split("\n")[0], "mode=DELIVER depth=3");
+    const childId = `front-2-${frontName}`;
+    const childPrompt = delegatedBrief("DELIVER", 2, frontName, `Role: Executor for Front ${frontName}`);
+    assert.equal(childPrompt.split("\n")[0], "mode=DELIVER depth=2");
     assert.equal(childPrompt.split("\n")[1], `front=${frontName}`);
     const forkExec = {
       agent: front2,
@@ -2742,10 +2820,10 @@ test("21. Only material parallel fronts require children, and recursive dispatch
       forkExec,
       async () => {
         await ctx.emit("subagent/start", {
-          parentId: "front-2",
+          parentId: "front-1",
           childId,
           prompt: childPrompt,
-          depth: 3,
+          depth: 2,
         });
         return { kind: "allow" };
       }
@@ -2756,30 +2834,30 @@ test("21. Only material parallel fronts require children, and recursive dispatch
   }
   for (const frontName of ["parser", "validator"]) {
     await ctx.emit("subagent/end", {
-      childId: `front-3-${frontName}`,
+      childId: `front-2-${frontName}`,
       stopReason: "completed",
     });
   }
   await ctx.emit("agent/turn-stopping", {
     agent: front2,
     turn: {
-      text: "topologia etapa=2 frentes=parser,validator paralelas=2 despachados=2 profundidade=3 nao_divididas=nenhuma",
+      text: "topologia etapa=2 frentes=parser,validator paralelas=2 despachados=2 profundidade=2 nao_divididas=nenhuma",
     },
   });
   assert.equal(steers2.length, 0);
 
-  // A depth=3 assignment stays terminal, even if its prompt claims coordinator authority.
+  // A depth=2 assignment stays terminal, even if its prompt claims coordinator authority.
   const steers3 = [];
-  const sub3 = {
-    id: "sub-3",
-    depth: 3,
+  const terminalDepth2 = {
+    id: "terminal-depth-2",
+    depth: 2,
     session: {
-      header: { delegationDepth: 3 },
+      header: { delegationDepth: 2 },
       messages: [
         {
           role: "user",
           content:
-            "mode=DELIVER depth=3\nfront=subcoord_fixture\nrole=coordinator\nRole: Sub-coordinator for multiple independent fronts:\n- Front 1: alpha\n- Front 2: beta",
+            "mode=DELIVER depth=2\nfront=terminal_fixture\nrole=coordinator\nRole: Sub-coordinator for multiple independent fronts:\n- Front 1: alpha\n- Front 2: beta",
         },
       ],
     },
@@ -2787,20 +2865,21 @@ test("21. Only material parallel fronts require children, and recursive dispatch
       steers3.push(payload);
     },
   };
-  await ctx.emit("agent/created", { agent: sub3 });
-  await ctx.emit("agent/pre-step", { agent: sub3, step: 0 });
-  assert.equal(getEnforcementState(ctx).agents.get(sub3.id).isCoordinator, false);
+  await ctx.emit("agent/created", { agent: terminalDepth2 });
+  await ctx.emit("agent/pre-step", { agent: terminalDepth2, step: 0 });
+  assert.equal(getEnforcementState(ctx).agents.get(terminalDepth2.id).role, "executor");
+  assert.equal(getEnforcementState(ctx).agents.get(terminalDepth2.id).isCoordinator, false);
   assert.doesNotMatch(
-    getEnforcementState(ctx).agents.get(sub3.id).runtimeGuidance,
+    getEnforcementState(ctx).agents.get(terminalDepth2.id).runtimeGuidance,
     /VALUE-BASED DELEGATION GUIDANCE/
   );
   let childStarts = 0;
   const terminalDecision = await ctx.emit(
     "tools/pre-execute",
     {
-      agent: sub3,
+      agent: terminalDepth2,
       name: "subagent",
-      arguments: { prompt: delegatedBrief("DELIVER", 4, "blocked_child", "executor") },
+      arguments: { prompt: delegatedBrief("DELIVER", 3, "blocked_child", "executor") },
     },
     async () => {
       childStarts += 1;
@@ -2809,7 +2888,7 @@ test("21. Only material parallel fronts require children, and recursive dispatch
   );
   assert.equal(terminalDecision.kind, "deny");
   assert.equal(terminalDecision.info.code, "DEPTH_LIMIT_REACHED");
-  assert.equal(childStarts, 0, "a depth=3 agent cannot start a depth=4 child");
+  assert.equal(childStarts, 0, "a depth=2 agent cannot start a depth=3 child");
   assert.equal(steers3.length, 0, "terminal executors do not inherit coordinator split duties");
 });
 
@@ -2930,7 +3009,7 @@ test("23. Prefix-cache stability: guidance stays out of payload.systemPrompt and
   await admitWorkerThroughNativeStart(ctx, workerA);
   const first = await capture(workerA);
   assert.equal(first.deferred.length, 1);
-  assert.match(first.deferred[0], /\[dsh-delegation-enforcement\] depth=1\/3/);
+  assert.match(first.deferred[0], /\[dsh-delegation-enforcement\] depth=1\/2/);
   assert.doesNotMatch(first.deferred[0], /VALUE-BASED DELEGATION GUIDANCE/);
   assert.equal(first.systemPrompt, "[system] stable prefix");
   assert.equal(first.payload.systemPrompt, "[system] stable prefix");
@@ -2946,29 +3025,29 @@ test("23. Prefix-cache stability: guidance stays out of payload.systemPrompt and
   assert.doesNotMatch(first.deferred[0], /\d{4}-\d{2}-\d{2}T/);
 
   const frontCoordinatorA = {
-    id: "cache-coord-a-2",
-    depth: 2,
+    id: "cache-coord-a-1",
+    depth: 1,
     session: {
-      header: { delegationDepth: 2 },
+      header: { delegationDepth: 1 },
       messages: [
         {
           role: "user",
           content:
-            "mode=DELIVER depth=2\nfront=front_fixture\nrole=coordinator\nRole: Front Coordinator for two independent fronts",
+            "mode=DELIVER depth=1\nfront=front_fixture\nrole=coordinator\nRole: Front Coordinator for two independent fronts",
         },
       ],
     },
   };
   const frontCoordinatorB = {
-    id: "cache-coord-b-2",
-    depth: 2,
+    id: "cache-coord-b-1",
+    depth: 1,
     session: {
-      header: { delegationDepth: 2 },
+      header: { delegationDepth: 1 },
       messages: [
         {
           role: "user",
           content:
-            "mode=DELIVER depth=2\nfront=front_fixture\nrole=coordinator\nRole: Front Coordinator for two independent fronts",
+            "mode=DELIVER depth=1\nfront=front_fixture\nrole=coordinator\nRole: Front Coordinator for two independent fronts",
         },
       ],
     },
@@ -2979,7 +3058,7 @@ test("23. Prefix-cache stability: guidance stays out of payload.systemPrompt and
   const coordSecond = await capture(frontCoordinatorB);
   assert.equal(coordFirst.deferred[0], coordSecond.deferred[0]);
   assert.match(coordFirst.deferred[0], /VALUE-BASED DELEGATION GUIDANCE/);
-  assert.match(coordFirst.deferred[0], /recurse only as justified up to depth=3/);
+  assert.match(coordFirst.deferred[0], /recurse up to depth=2/);
 
   // Legacy payload without deferContext: messages is the preferred sink and the
   // system prompt still stays untouched.
@@ -3086,16 +3165,16 @@ test("24. Model-selection disabled sessions (null projection / fixed-route tool 
 
   // 2. When subagent_fork has a fixed-route schema without `provider`,
   // tools/pre-execute keeps arguments clean even when sessionProjections is undefined.
-  const depth2Parent = createWorkerAgent("fork-parent-2", 2, {}, "coordinator");
-  await requestRoute(ctx, depth2Parent);
-  state.agents.get("fork-parent-2").currentProvider = "openai-codex";
-  declareWorkfronts(depth2Parent, 1, ["fork_worker"]);
+  const depth1Parent = createWorkerAgent("fork-parent-1", 1, {}, "coordinator");
+  await requestRoute(ctx, depth1Parent);
+  state.agents.get("fork-parent-1").currentProvider = "openai-codex";
+  declareWorkfronts(depth1Parent, 1, ["fork_worker"]);
   const forkExec = {
-    agent: depth2Parent,
+    agent: depth1Parent,
     name: "subagent_fork",
     arguments: {
       description: "fork worker",
-      prompt: delegatedBrief("DELIVER", 3, "fork_worker"),
+      prompt: delegatedBrief("DELIVER", 2, "fork_worker"),
     },
   };
   await ctx.emit("tools/pre-execute", forkExec, async () => ({
@@ -3105,20 +3184,20 @@ test("24. Model-selection disabled sessions (null projection / fixed-route tool 
   assert.equal(forkExec.arguments.model, undefined);
   assert.equal(forkExec.arguments.reasoning_effort, undefined);
 
-  // And onAgentRequest routes the seeded forked child at depth=3 to the parent's
+  // And onAgentRequest routes the seeded terminal depth=2 child to its parent's
   // active healthy provider (the single OpenAI Codex route).
   const forkedChild = {
-    id: "forked-child-3",
-    depth: 3,
-    parentId: "fork-parent-2",
+    id: "forked-child-2",
+    depth: 2,
+    parentId: "fork-parent-1",
     session: {
       header: {
-        id: "forked-child-3",
-        parentSession: "fork-parent-2",
-        delegationDepth: 3,
+        id: "forked-child-2",
+        parentSession: "fork-parent-1",
+        delegationDepth: 2,
         isSeeded: true,
       },
-      messages: [{ role: "user", content: "mode=DELIVER depth=3" }],
+      messages: [{ role: "user", content: "mode=DELIVER depth=2" }],
     },
   };
   const forkedRoute = await requestRoute(ctx, forkedChild);
@@ -3722,7 +3801,7 @@ test("27. Worker exhaustion from one chat never steers or interrupts a sibling c
   );
 });
 
-test("27b. The exhaustion stop reaches depth 3 terminal agents under the failing tree through both the agent-level interrupt and the cancel channel", async () => {
+test("27b. The exhaustion stop reaches depth 2 terminal agents through both the interrupt and cancel channels", async () => {
   const registry = new AgentRegistry();
   const interruptCalls = [];
   const subagents = {
@@ -3737,16 +3816,13 @@ test("27b. The exhaustion stop reaches depth 3 terminal agents under the failing
   apply(ctx);
   const state = getEnforcementState(ctx);
 
-  // A full chain: the stop routine must not stop at depth 2. The previous stop
-  // tests only created depths 1-2, so a `depth > 2 continue` guard in
-  // interruptActiveSubagents used to pass the whole suite.
+  // The root and both worker depths must be stopped through the same channels.
   const chat = makeSpyRoot("deep-root-0");
   const coordinator = makeSpyWorker("deep-coordinator-1", "deep-root-0", 1);
-  const front = makeSpyWorker("deep-front-2", "deep-coordinator-1", 2);
-  const terminal = makeSpyWorker("deep-terminal-3", "deep-front-2", 3);
+  const terminal = makeSpyWorker("deep-terminal-2", "deep-coordinator-1", 2);
 
   const interruptsById = new Map();
-  for (const entry of [coordinator, front, terminal]) {
+  for (const entry of [coordinator, terminal]) {
     const seen = [];
     interruptsById.set(entry.worker.id, seen);
     entry.worker.interrupt = () => {
@@ -3754,17 +3830,12 @@ test("27b. The exhaustion stop reaches depth 3 terminal agents under the failing
     };
   }
 
-  for (const agent of [
-    chat.root,
-    coordinator.worker,
-    front.worker,
-    terminal.worker,
-  ]) {
+  for (const agent of [chat.root, coordinator.worker, terminal.worker]) {
     registry.register(agent);
     await ctx.emit("agent/created", { agent });
   }
 
-  // The depth=3 terminal agent runs the single worker route into a hard wall.
+  // The depth=2 terminal agent runs the single worker route into a hard wall.
   const terminalRoute = await requestRoute(ctx, terminal.worker);
   assert.equal(terminalRoute.provider, "openai-codex");
   assert.equal(
@@ -3783,10 +3854,9 @@ test("27b. The exhaustion stop reaches depth 3 terminal agents under the failing
     "ALL_WORKER_PROVIDERS_EXHAUSTED"
   );
 
-  // ...and every depth below the principal is stopped, including depth 2 and
-  // depth 3. Each one must reach BOTH independent stop channels: accepting
+  // ...and every worker depth below the principal is stopped. Each one must reach BOTH independent stop channels: accepting
   // either one alone would hide a regression that drops the other.
-  for (const entry of [coordinator, front, terminal]) {
+  for (const entry of [coordinator, terminal]) {
     const id = entry.worker.id;
     assert.ok(
       interruptsById.get(id).length > 0,
@@ -3802,9 +3872,9 @@ test("27b. The exhaustion stop reaches depth 3 terminal agents under the failing
     );
   }
   assert.equal(
-    state.agents.get("deep-terminal-3").depth,
-    3,
-    "the fixture must really place a depth=3 terminal agent under the failing tree"
+    state.agents.get("deep-terminal-2").depth,
+    2,
+    "the fixture must really place a depth=2 terminal agent under the failing tree"
   );
 
   // The depth=0 principal of the failing tree is only steered, never stopped.
@@ -3832,11 +3902,11 @@ test("28b. A provider removed by a later apply() cannot keep routing forked chil
   });
   const state = getEnforcementState(ctx);
 
-  const parent = createWorkerAgent("roster-parent-2", 2, {}, "coordinator");
+  const parent = createWorkerAgent("roster-parent-1", 1, {}, "coordinator");
   await admitWorkerThroughNativeStart(ctx, parent);
   const legacyRoute = await requestRoute(ctx, parent);
   assert.equal(legacyRoute.provider, "legacy-a");
-  assert.equal(state.agents.get("roster-parent-2").currentProvider, "legacy-a");
+  assert.equal(state.agents.get("roster-parent-1").currentProvider, "legacy-a");
 
   // 2. Simulate plugin reload by unregistering the first application before
   //    applying the default single route to this mock runtime.
@@ -3855,7 +3925,7 @@ test("28b. A provider removed by a later apply() cannot keep routing forked chil
     name: "subagent_fork",
     arguments: {
       description: "kid",
-      prompt: delegatedBrief("DELIVER", 3, "kid_after_roster_change"),
+      prompt: delegatedBrief("DELIVER", 2, "kid_after_roster_change"),
     },
   };
   const decision = await ctx.emit("tools/pre-execute", forkExec, async () => ({
@@ -3871,7 +3941,7 @@ test("28b. A provider removed by a later apply() cannot keep routing forked chil
   assert.equal(forkExec.arguments.reasoning_effort, "max");
 
   // 4. Fork affinity still works when the parent's provider IS in the roster.
-  const liveParent = createWorkerAgent("roster-parent-2b", 2, {}, "coordinator");
+  const liveParent = createWorkerAgent("roster-parent-1b", 1, {}, "coordinator");
   await admitWorkerThroughNativeStart(ctx, liveParent);
   const liveRoute = await requestRoute(ctx, liveParent);
   assert.equal(liveRoute.provider, "openai-codex");
@@ -3881,7 +3951,7 @@ test("28b. A provider removed by a later apply() cannot keep routing forked chil
     name: "subagent_fork",
     arguments: {
       description: "kid2",
-      prompt: delegatedBrief("DELIVER", 3, "kid_with_live_route"),
+      prompt: delegatedBrief("DELIVER", 2, "kid_with_live_route"),
     },
   };
   await ctx.emit("tools/pre-execute", affinityExec, async () => ({
@@ -4652,26 +4722,33 @@ test("37. Runtime guidance carries an absolute, verified rulesRoot and value-bas
     }
   };
 
-  // depth=0..3: rulesRoot + conditional value-based delegation guidance.
-  for (let depth = 0; depth <= 3; depth++) {
+  // depth=0..2: rulesRoot + conditional value-based delegation guidance.
+  for (let depth = 0; depth <= 2; depth++) {
     const agent = createWorkerAgent(
       `guide-root-${depth}`,
       depth,
       {},
-      depth === 0 ? "principal" : depth < 3 ? "coordinator" : "executor"
+      depth === 0 ? "principal" : depth === 1 ? "coordinator" : "executor"
     );
     await admitWorkerThroughNativeStart(ctx, agent);
     for (const turn of [1, 2, 3]) {
       const text = await guidanceFor(agent, 0, turn);
       assertRulesRootLine(text, `depth=${depth} turn=${turn}`);
-      if (depth < 3) {
+      if (depth < 2) {
         assert.match(text, /VALUE-BASED DELEGATION GUIDANCE:/);
         assert.match(text, /material, independently verifiable work fronts with no unresolved dependencies/);
-        assert.match(text, /greater expected value than its coordination cost/);
+        if (depth === 0) {
+          assert.match(text, /Assign bounded fronts directly to executors/);
+        } else {
+          assert.match(text, /delegate each materially independent front/);
+        }
+        assert.match(text, /Parallel delegation is mandatory/);
+        assert.match(text, /at most 3 parallel fronts per stage/);
         assert.match(text, /Reuse an inactive compatible agent or existing context/);
         assert.doesNotMatch(text, /at least two children|you MUST delegate them/);
         assert.match(text, /not a precondition for dispatch/);
-        assert.match(text, /depth=3 is terminal/);
+        assert.match(text, /depth=2 is terminal/);
+        assert.doesNotMatch(text, /maxActiveSubagents/);
       } else {
         assert.doesNotMatch(text, /VALUE-BASED DELEGATION GUIDANCE/);
       }
@@ -4682,13 +4759,6 @@ test("37. Runtime guidance carries an absolute, verified rulesRoot and value-bas
       );
     }
   }
-
-  // depth=3 terminal executor: no division directive, but it still needs to
-  // locate the rule files.
-  const terminal = createWorkerAgent("guide-root-3", 3);
-  const terminalText = await guidanceFor(terminal, 0, 1);
-  assertRulesRootLine(terminalText, "depth=3");
-  assert.doesNotMatch(terminalText, /VALUE-BASED DELEGATION GUIDANCE/);
 
   // PLANNING: no division directive, rulesRoot still announced with the same line.
   const planningAgent = {
@@ -4709,29 +4779,30 @@ test("37. Runtime guidance carries an absolute, verified rulesRoot and value-bas
     "function",
     "the directive builder must stay exported so its text can be pinned"
   );
-  for (let depth = 0; depth < 3; depth++) {
+  for (let depth = 0; depth < 2; depth++) {
     const role = depth === 0 ? "principal" : "coordinator";
-    const directive = enforcement.buildRecursiveDivisionDirective(depth, 3, role);
+    const directive = enforcement.buildRecursiveDivisionDirective(depth, 2, role);
     assert.match(directive, /VALUE-BASED DELEGATION GUIDANCE:/);
     assert.match(directive, /material, independently verifiable work fronts/);
-    assert.match(directive, /greater expected value than its coordination cost/);
+    assert.match(directive, /Parallel delegation is mandatory/);
+    assert.match(directive, /at most 3 parallel fronts per stage/);
     assert.match(directive, /workfronts etapa=<1-6> ids=<a,b>/);
     assert.match(directive, /not a minimum agent count and is not a precondition for dispatch/);
     assert.match(directive, /role=coordinator\|executor\|reviewer/);
-    assert.match(directive, /not a cumulative creation limit/);
-    assert.match(directive, /depth=3 is terminal/);
+    assert.match(directive, /no cumulative creation limit/);
+    assert.match(directive, /depth=2 is terminal/);
     assert.doesNotMatch(
       directive,
       /separate assistant response with no child-creation tool calls|does not authorize them/i,
       "the same-response plan gate is gone: dispatch no longer needs a plan-first turn"
     );
   }
-  const principalDirective = enforcement.buildRecursiveDivisionDirective(0, 3, "principal");
+  const principalDirective = enforcement.buildRecursiveDivisionDirective(0, 2, "principal");
   assert.match(principalDirective, /Assign bounded fronts directly to executors/i);
   assert.match(principalDirective, /broad missions to coordinators/i);
 
-  const recursiveDirective = enforcement.buildRecursiveDivisionDirective(1, 3, "reviewer");
-  assert.match(recursiveDirective, /2-4 genuinely independent subdomains per stage/);
+  const recursiveDirective = enforcement.buildRecursiveDivisionDirective(1, 2, "reviewer");
+  assert.match(recursiveDirective, /2-3 genuinely independent subdomains per stage/);
   assert.match(recursiveDirective, /keep genuinely atomic single-front work local/);
   assert.match(recursiveDirective, /not single files, functions, tests, or symptoms/);
   assert.match(recursiveDirective, /workfronts etapa=<1-6> ids=<subfront_a>,<subfront_b>/);
@@ -4742,16 +4813,17 @@ test("37. Runtime guidance carries an absolute, verified rulesRoot and value-bas
   const childFooter = enforcement.buildChildPromptDelegationFooter(
     "DELIVER",
     1,
-    3,
+    2,
     "reviewer"
   );
-  assert.match(childFooter, /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/3 ROLE=reviewer\]/);
-  assert.match(childFooter, /Splitting is optional/);
-  assert.match(childFooter, /at least two genuinely independent subdomains and parallel execution has worthwhile gain/);
+  assert.match(childFooter, /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/2 ROLE=reviewer\]/);
+  assert.match(childFooter, /Parallel delegation is mandatory whenever your assigned scope is parallelizable in any way/);
+  assert.match(childFooter, /2 to 3 genuinely independent subdomains per stage/);
+  assert.match(childFooter, /up to 3 in the stage/);
   assert.match(childFooter, /genuinely atomic or indivisible single-front scope stays local/);
   assert.match(childFooter, /mode=DELIVER depth=2/);
   assert.match(childFooter, /role=reviewer/);
-  assert.equal(enforcement.buildChildPromptDelegationFooter("DELIVER", 3, 3, "coordinator"), "");
+  assert.equal(enforcement.buildChildPromptDelegationFooter("DELIVER", 2, 2, "coordinator"), "");
 });
 
 test("38. Adding rulesRoot keeps the system prompt byte-stable and the per-turn guidance deterministic", async () => {
@@ -4835,7 +4907,7 @@ test("39. One route predicate, no role change: depth=1 keeps coordinating and di
   assert.equal(stateD1.isCoordinator, true, "depth=1 stays a coordinator");
   assert.equal(stateD1.isMultiFront, true);
   assert.match(deferred[0], /VALUE-BASED DELEGATION GUIDANCE/);
-  assert.match(deferred[0], /recurse only as justified up to depth=3/);
+  assert.match(deferred[0], /recurse up to depth=2/);
 
   // Distinct declared fronts still dispatch in parallel and use the fixed route.
   declareWorkfronts(coordinator, 1, ["parser", "validator"]);
@@ -5230,11 +5302,50 @@ test("46. An explicit read-only brief keeps writes blocked after a mode change",
       nextCalls += 1;
     }
   );
-  assert.equal(decision?.kind, "deny", "an explicit read-only agent must not write");
+  assert.equal(decision?.kind, "deny", "an explicit read-only reviewer must not write");
   assert.equal(nextCalls, 0);
 });
 
-test("47. Concurrent mission reservations stop the 21st call before next() without a cumulative creation quota", async () => {
+test("46a. Explicit coordinator and executor roles stay writable despite read-only prose", async () => {
+  const phrases = ["somente leitura", "apenas leitura", "read-only"];
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  for (const role of ["coordinator", "executor"]) {
+    for (const phrase of phrases) {
+      const id = `writable-${role}-${phrase.replace(/[^a-z]+/gi, "-")}`;
+      const agent = {
+        id,
+        depth: 1,
+        session: {
+          header: { id, delegationDepth: 1 },
+          messages: [{
+            role: "user",
+            content: `mode=DELIVER depth=1\nfront=${id}\nrole=${role}\nThe phrase ${phrase} appears in this task text.`,
+          }],
+        },
+      };
+      await ctx.emit("agent/created", { agent });
+      await ctx.emit("agent/pre-step", { agent, step: 0, turn: 1 });
+      assert.equal(state.agents.get(id).role, role);
+      assert.equal(state.agents.get(id).readOnly, false, `${role} must ignore ${phrase}`);
+      let writeCalls = 0;
+      const write = await ctx.emit(
+        "tools/pre-execute",
+        { agent, name: "write", arguments: { file_path: `${id}.txt`, content: "x" } },
+        async () => {
+          writeCalls += 1;
+          return { kind: "allow" };
+        }
+      );
+      assert.equal(write.kind, "allow", `${role} with ${phrase} remains writable`);
+      assert.equal(writeCalls, 1);
+    }
+  }
+});
+
+test("47. Concurrent mission reservations admit the 21st call without a cumulative creation quota", async () => {
   const ctx = createMockCtx();
   apply(ctx);
   const state = getEnforcementState(ctx);
@@ -5323,33 +5434,33 @@ test("47. Concurrent mission reservations stop the 21st call before next() witho
 
   try {
     await allObserved;
-    assert.equal(nextCalls, 20, "only twenty of twenty-one overlapping reservations reach next()");
+    assert.equal(nextCalls, 21, "all overlapping reservations reach next()");
     assert.equal(
       state.delegations.filter((entry) => entry.status === "reserved").length,
-      20,
-      "pending admissions reserve mission capacity before child creation"
+      21,
+      "pending admissions retain reservation records before child creation"
     );
     assert.equal(state.activeSubagentCount, 0, "the reservations have not started children yet");
     assert.equal(
       state.toolBlocks.some((block) => block.code === "ACTIVATION_LIMIT_REACHED"),
-      true,
-      "the overflow is rejected by the mission active-agent ceiling"
+      false,
+      "the plugin does not block the 21st reservation"
     );
   } finally {
     releaseReservations();
   }
 
   const decisions = await Promise.all(outcomes);
-  assert.equal(decisions.filter((decision) => decision?.kind !== "deny").length, 20);
-  assert.equal(decisions.filter((decision) => decision?.kind === "deny").length, 1);
-  assert.equal(nextCalls, 20, "the denied 21st start never calls next()");
+  assert.equal(decisions.filter((decision) => decision?.kind !== "deny").length, 21);
+  assert.equal(decisions.filter((decision) => decision?.kind === "deny").length, 0);
+  assert.equal(nextCalls, 21, "the 21st delegation reaches next()");
   assert.equal(state.activeSubagentCount, 0);
   assert.equal(
     state.delegations.filter((entry) => entry.status === "completed").length,
-    20,
-    "all twenty admitted reservations were backed by native start/end events"
+    21,
+    "all 21 reservations were backed by native start/end events and settled"
   );
-  assert.equal(state.agents.get(root.id).actualDispatchedTotal, 20);
+  assert.equal(state.agents.get(root.id).actualDispatchedTotal, 21);
 });
 
 test("48. Principal scope assessment records an advisory by mode while a single-front receipt closes without a child", async () => {
@@ -5461,7 +5572,7 @@ test("48. Principal scope assessment records an advisory by mode while a single-
   assert.equal(planningNextCalls, 0, "PLANNING delegation remains blocked before next()");
 });
 
-test("49. Simultaneous reservations from sibling coordinators share the root's 20-agent active budget", async () => {
+test("49. Simultaneous sibling reservations exceed 20 active agents and all settle correctly", async () => {
   const ctx = createMockCtx();
   apply(ctx, { maxActiveSubagents: 20 });
   const state = getEnforcementState(ctx);
@@ -5619,7 +5730,7 @@ test("49. Simultaneous reservations from sibling coordinators share the root's 2
         const runId = `run-${childId}`;
         await startAdmittedChild(parent, childId, 2, frontId, "executor", runId);
         childStartCount += 1;
-        if (childStartCount === 7) resolveChildrenStarted();
+        if (childStartCount === 8) resolveChildrenStarted();
         await holdChildren;
         await ctx.emit("subagent/end", {
           runId,
@@ -5640,26 +5751,26 @@ test("49. Simultaneous reservations from sibling coordinators share the root's 2
 
   try {
     await allExamined;
-    assert.equal(nextCalls, 7, "only seven leaf reservations fit beside thirteen active depth-one children");
-    assert.equal(deniedCalls, 1);
+    assert.equal(nextCalls, 8, "all leaf reservations reach next() beyond the former 20-agent cap");
+    assert.equal(deniedCalls, 0);
     assert.equal(
       state.delegations.filter((entry) => entry.status === "reserved").length,
-      7,
-      "pending reservations from both branches are counted together before any leaf starts"
+      8,
+      "pending reservations from both branches are all retained before any leaf starts"
     );
     assert.equal(state.activeSubagentCount, 13, "pending leaf calls do not masquerade as started children");
     assert.equal(
       state.toolBlocks.filter((block) => block.code === "ACTIVATION_LIMIT_REACHED").length,
-      1,
-      "the eighth sibling reservation is denied by the shared mission limit"
+      0,
+      "the plugin has no shared mission capacity block"
     );
   } finally {
     releaseReservations();
   }
 
   await childrenStarted;
-  assert.equal(state.activeSubagentCount, 20);
-  assert.equal(state.peakConcurrency, 20);
+  assert.equal(state.activeSubagentCount, 21);
+  assert.equal(state.peakConcurrency, 21);
   releaseChildren();
   await Promise.all(attempts);
   for (const child of [...branches, ...executors]) {
@@ -5673,7 +5784,7 @@ test("49. Simultaneous reservations from sibling coordinators share the root's 2
     });
   }
   assert.equal(state.activeSubagentCount, 0);
-  assert.equal(state.delegations.filter((entry) => entry.status === "completed").length, 20);
+  assert.equal(state.delegations.filter((entry) => entry.status === "completed").length, 21);
 });
 
 test("50. A downstream failure before native start aborts its reservation and consumes no active slot", async () => {
@@ -6129,7 +6240,7 @@ test("54. Brief style choices (forbidden delegation, executor-locked wide scopes
     const decision = await ctx.emit("tools/pre-execute", exec, async () => ({ kind: "allow" }));
     assert.equal(decision.kind, "allow");
     for (const alias of [exec.arguments, exec.args, exec.input]) {
-      assert.match(alias.prompt, new RegExp(`\\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1/3 ROLE=${role}\\]`));
+      assert.match(alias.prompt, new RegExp(`\\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1/2 ROLE=${role}\\]`));
       assert.match(alias.prompt, /workfronts etapa=1 ids=<subfront_a>,<subfront_b>/);
       assert.match(alias.prompt, /subagent.*depth=2/s);
       assert.match(alias.prompt, /topologia/);
@@ -6141,7 +6252,7 @@ test("54. Brief style choices (forbidden delegation, executor-locked wide scopes
     name: "subagent",
     arguments: {
       prompt:
-        "mode=DELIVER depth=1\nfront=marker_footer\nrole=coordinator\nQuoted text: [WORKFLOWS DELEGATION GUIDANCE — DEPTH=1/3 ROLE=coordinator] is not an appended directive. Handle one atomic front.",
+        "mode=DELIVER depth=1\nfront=marker_footer\nrole=coordinator\nQuoted text: [WORKFLOWS DELEGATION GUIDANCE — DEPTH=1/2 ROLE=coordinator] is not an appended directive. Handle one atomic front.",
     },
     args: { prompt: "" },
     input: { prompt: "" },
@@ -6311,7 +6422,7 @@ test("55. Divisible coordinator/reviewer scopes latch, and closing them locally 
   }
 });
 
-test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistence, depth=1..3 routing, and reset to default", async () => {
+test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistence, depth=1..2 routing, and reset to default", async () => {
   const { mkdtempSync, rmSync, readFileSync, writeFileSync, utimesSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const tmpDir = mkdtempSync(join(tmpdir(), "dsh-subagent-route-"));
@@ -6409,18 +6520,18 @@ test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistenc
     });
     assert.equal(existsSync(statePath), true);
 
-    // Depth=0 keeps Brain model while depth=1..3 all receive the selected model/effort
+    // Depth=0 keeps Brain model while depth=1..2 all receive the selected model/effort
     const root = createWorkerAgent("selector-root-0", 0);
     const rootRoute = await requestRoute(ctx, root);
     assert.equal(rootRoute.provider, "deepseek");
     assert.equal(rootRoute.model, "deepseek-v4.1");
 
-    for (const depth of [1, 2, 3]) {
+    for (const depth of [1, 2]) {
       const worker = createWorkerAgent(
         `selector-worker-${depth}`,
         depth,
         {},
-        depth === 3 ? "executor" : "coordinator"
+        depth === 1 ? "coordinator" : "executor"
       );
       await admitWorkerThroughNativeStart(ctx, worker);
       const route = await requestRoute(ctx, worker);
@@ -6543,12 +6654,12 @@ test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistenc
     assert.equal(state.providerHealth.get("openai-codex").failures, 0);
     assert.equal(state.providerHealth.get("openai-codex").lastError, null);
 
-    for (const depth of [1, 2, 3]) {
+    for (const depth of [1, 2]) {
       const workerAfterReset = createWorkerAgent(
         `selector-worker-reset-${depth}`,
         depth,
         {},
-        depth === 3 ? "executor" : "coordinator"
+        depth === 1 ? "coordinator" : "executor"
       );
       await admitWorkerThroughNativeStart(ctx, workerAfterReset);
       const resetRoute = await requestRoute(ctx, workerAfterReset);
@@ -6631,13 +6742,13 @@ test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistenc
     assert.equal(stateChatCRes.body.current, null);
     assert.deepEqual(stateChatCRes.body.effective, DEFAULT_WORKER_PROVIDERS[0]);
 
-    // Depth 1..3 workers under Chat A, Chat B, and Chat C route to their respective chat's subagent model
-    for (const depth of [1, 2, 3]) {
+    // Depth 1..2 workers under Chat A, Chat B, and Chat C use their chat's selected route.
+    for (const depth of [1, 2]) {
       const workerA = createWorkerAgent(
         `worker-a-${depth}`,
         depth,
         {},
-        depth === 3 ? "executor" : "coordinator"
+        depth === 1 ? "coordinator" : "executor"
       );
       await admitWorkerThroughNativeStart(ctx, workerA, { principal: chatARoot });
       assert.deepEqual(await requestRoute(ctx, workerA), {
@@ -6650,7 +6761,7 @@ test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistenc
         `worker-b-${depth}`,
         depth,
         {},
-        depth === 3 ? "executor" : "coordinator"
+        depth === 1 ? "coordinator" : "executor"
       );
       await admitWorkerThroughNativeStart(ctx, workerB, { principal: chatBRoot });
       assert.deepEqual(await requestRoute(ctx, workerB), {
@@ -6663,7 +6774,7 @@ test("56. Subagent model & reasoning effort selector: HTTP endpoints, persistenc
         `worker-c-${depth}`,
         depth,
         {},
-        depth === 3 ? "executor" : "coordinator"
+        depth === 1 ? "coordinator" : "executor"
       );
       await admitWorkerThroughNativeStart(ctx, workerC, { principal: chatCRoot });
       assert.deepEqual(
@@ -8397,7 +8508,7 @@ test("79. Family needs a temporary context, per-interval limits are not plan quo
   assert.equal(record.reason.includes(pastIso), false);
 });
 
-test("80. depth=2 fronts choose coordinator or executor, and depth=3 stays terminal for every role", async () => {
+test("80. Depth-1 directives split into terminal depth-2 fronts and terminal briefs get no footer", async () => {
   const buildFooter = enforcement.buildChildPromptDelegationFooter;
   const buildDirective = enforcement.buildRecursiveDivisionDirective;
   assert.equal(typeof buildFooter, "function");
@@ -8405,92 +8516,58 @@ test("80. depth=2 fronts choose coordinator or executor, and depth=3 stays termi
   const footerCount = (text) =>
     (String(text).match(/\[WORKFLOWS DELEGATION GUIDANCE/g) ?? []).length;
 
-  // 1. depth=1 -> depth=2 coordinator: an explicit coordinator|executor choice.
-  // The old footer pre-filled role=executor, so children copied it verbatim,
-  // spawned a depth=2 executor and hit the executor-cannot-delegate wall before
-  // depth=3. Diagnosis, implementation and fix fronts must reach depth=3.
-  const coordinatorChooses = buildFooter("DELIVER", 1, 3, "coordinator");
+  // A depth=1 coordinator sends only terminal executor briefs at depth=2.
+  const coordinatorChooses = buildFooter("DELIVER", 1, 2, "coordinator");
   assert.match(
     coordinatorChooses,
-    /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/3 ROLE=coordinator\]/
+    /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/2 ROLE=coordinator\]/
   );
+  assert.match(coordinatorChooses, /Parallel delegation is mandatory whenever your assigned scope is parallelizable/);
+  assert.match(coordinatorChooses, /at most 3 parallel fronts per stage/);
   assert.match(coordinatorChooses, /mode=DELIVER depth=2/);
-  assert.match(coordinatorChooses, /^\s+role=coordinator\|executor$/m);
-  assert.doesNotMatch(
-    coordinatorChooses,
-    /^\s+role=executor$/m,
-    "a depth=2 brief must never arrive with role=executor pre-filled"
-  );
-  assert.doesNotMatch(coordinatorChooses, /role=executor suits bounded fronts/);
-  assert.match(coordinatorChooses, /role=coordinator at depth=2/);
-  assert.match(coordinatorChooses, /2-3 independent parts/);
-  assert.match(coordinatorChooses, /delegate atomic tasks to depth=3 executors/);
-  assert.match(coordinatorChooses, /single bounded module or file/);
+  assert.match(coordinatorChooses, /^\s+role=executor$/m);
+  assert.match(coordinatorChooses, /terminal depth=2/);
+  assert.match(coordinatorChooses, /2-3 children per depth=1 coordinator/);
+  assert.doesNotMatch(coordinatorChooses, /role=coordinator\|executor/);
 
-  // 2. depth=2 -> depth=3 coordinator: terminal executors, 2-3 per parent.
-  const coordinatorTerminates = buildFooter("DELIVER", 2, 3, "coordinator");
-  assert.match(
-    coordinatorTerminates,
-    /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=2\/3 ROLE=coordinator\]/
-  );
-  assert.match(coordinatorTerminates, /mode=DELIVER depth=3/);
-  assert.match(coordinatorTerminates, /^\s+role=executor$/m);
-  assert.match(coordinatorTerminates, /terminal depth=3/);
-  assert.match(coordinatorTerminates, /2-3 children per depth=2 coordinator/);
-  assert.doesNotMatch(coordinatorTerminates, /role=coordinator\|executor/);
+  const coordinatorTerminates = buildFooter("DELIVER", 2, 2, "coordinator");
+  assert.equal(coordinatorTerminates, "", "a terminal depth-2 brief gets no recursive footer");
 
-  // 3. reviewers stay reviewers at both hops; the depth=2 split stays bounded
-  // to 2-3 genuinely distinct audit fronts and a bounded subdomain is audited
-  // locally at depth=2.
-  const reviewerChooses = buildFooter("DELIVER", 1, 3, "reviewer");
+  // Reviewers preserve their role in terminal depth=2 children.
+  const reviewerChooses = buildFooter("DELIVER", 1, 2, "reviewer");
   assert.match(
     reviewerChooses,
-    /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/3 ROLE=reviewer\]/
+    /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/2 ROLE=reviewer\]/
   );
   assert.match(reviewerChooses, /^\s+role=reviewer$/m);
-  assert.match(reviewerChooses, /2-3 terminal depth=3 reviewers/);
-  assert.match(reviewerChooses, /genuinely distinct audit fronts/);
-  assert.match(reviewerChooses, /audits a bounded subdomain locally at depth=2/);
+  assert.match(reviewerChooses, /Reviewer children stay role=reviewer/);
+  assert.match(reviewerChooses, /depth=2 is terminal/);
+  assert.match(reviewerChooses, /bounded contract or slice/);
   assert.doesNotMatch(reviewerChooses, /role=executor/);
 
-  const reviewerTerminates = buildFooter("DELIVER", 2, 3, "reviewer");
-  assert.match(
-    reviewerTerminates,
-    /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=2\/3 ROLE=reviewer\]/
-  );
-  assert.match(reviewerTerminates, /mode=DELIVER depth=3/);
-  assert.match(reviewerTerminates, /^\s+role=reviewer$/m);
-  assert.match(reviewerTerminates, /depth=3 is terminal/);
-  assert.match(reviewerTerminates, /bounded contract or slice/);
-  assert.match(reviewerTerminates, /2-3 children per depth=2 reviewer/);
+  const reviewerTerminates = buildFooter("DELIVER", 2, 2, "reviewer");
+  assert.equal(reviewerTerminates, "", "terminal reviewers get no recursive footer");
 
-  // 5. the directive states the same ladder so every stage reads one rule.
-  const coordinatorAtOne = buildDirective(1, 3, "coordinator");
+  // The directive uses the same terminal-depth and 2-3-front contract.
+  const coordinatorAtOne = buildDirective(1, 2, "coordinator");
   assert.match(coordinatorAtOne, /VALUE-BASED DELEGATION GUIDANCE:/);
-  assert.match(coordinatorAtOne, /role=coordinator to a depth=2 front/);
-  assert.match(coordinatorAtOne, /2-3 independent parts/);
-  assert.match(coordinatorAtOne, /delegates atomic tasks to depth=3 role=executor/);
-  assert.match(coordinatorAtOne, /role=executor to a depth=2 front/);
-  assert.match(coordinatorAtOne, /single bounded module/);
-  assert.match(
-    coordinatorAtOne,
-    /depth=2 coordinator dispatches 2-3 terminal depth=3 role=executor/
-  );
-  assert.match(coordinatorAtOne, /completes an atomic front locally/);
-  assert.match(coordinatorAtOne, /diagnosis, implementation, and fixes/);
-  assert.doesNotMatch(coordinatorAtOne, /5-10/);
-  assert.doesNotMatch(coordinatorAtOne, /MANDATORY|you must dispatch|must emit/i);
+  assert.match(coordinatorAtOne, /depth=1 coordinator must split any parallelizable scope into 2-3 terminal depth=2 role=executor children/);
+  assert.match(coordinatorAtOne, /at most 3 parallel fronts per stage/);
+  assert.match(coordinatorAtOne, /genuinely indivisible in any way/);
+  assert.match(coordinatorAtOne, /open new parallel depth=2 fronts/);
+  assert.match(coordinatorAtOne, /Merge small or overlapping work into one front/);
+  assert.match(coordinatorAtOne, /depth=2 is terminal/);
 
-  const coordinatorAtTwo = buildDirective(2, 3, "coordinator");
-  assert.match(coordinatorAtTwo, /depth=2 coordinator dispatches 2-3 terminal depth=3 role=executor/);
-  assert.match(coordinatorAtTwo, /depth=3 is terminal/);
+  const coordinatorAtTwo = buildDirective(2, 2, "coordinator");
+  assert.match(coordinatorAtTwo, /depth=2 is terminal/);
+  assert.doesNotMatch(coordinatorAtTwo, /role=executor children per stage/);
 
-  const reviewerAtTwo = buildDirective(2, 3, "reviewer");
-  assert.match(reviewerAtTwo, /VALUE-BASED DELEGATION GUIDANCE:/);
-  assert.match(reviewerAtTwo, /depth=2 reviewer splits to 2-3 terminal depth=3 reviewers/);
-  assert.match(reviewerAtTwo, /genuinely distinct audit fronts/);
-  assert.match(reviewerAtTwo, /audits a bounded subdomain locally at depth=2/);
-  assert.doesNotMatch(reviewerAtTwo, /MANDATORY|you must dispatch|must emit/i);
+  const reviewerAtOne = buildDirective(1, 2, "reviewer");
+  assert.match(reviewerAtOne, /depth=1 reviewer must split any parallelizable audit scope into 2-3 terminal depth=2 role=reviewer children/);
+  assert.match(reviewerAtOne, /genuinely distinct audit fronts/);
+  assert.match(reviewerAtOne, /depth=2 reviewers stay read-only/);
+  assert.match(reviewerAtOne, /Parallel delegation is mandatory/);
+  assert.match(reviewerAtOne, /no cumulative creation limit/);
 
   // 4. the appended footer is still recognized and stripped, so a forwarded
   // brief never accumulates a second guidance block at depth=1 or depth=2.
@@ -8499,13 +8576,13 @@ test("80. depth=2 fronts choose coordinator or executor, and depth=3 stays termi
   // recognized header block whose only mode-dependent byte is the mode= line
   // the strip rebuild compares against.
   for (const role of ["coordinator", "reviewer"]) {
-    for (const childDepth of [1, 2]) {
-      const variants = WORKFLOWS_MODES.map((mode) => buildFooter(mode, childDepth, 3, role));
+    for (const childDepth of [1]) {
+      const variants = WORKFLOWS_MODES.map((mode) => buildFooter(mode, childDepth, 2, role));
       for (const variant of variants) {
         assert.match(
           variant,
           new RegExp(
-            `^\\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=${childDepth}/3 ROLE=${role}\\]`
+            `^\\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=${childDepth}/2 ROLE=${role}\\]`
           ),
           "the strip recognizer must accept every mode footer"
         );
@@ -8548,11 +8625,11 @@ test("80. depth=2 fronts choose coordinator or executor, and depth=3 stays termi
         role === "reviewer"
           ? "Audit the assigned bounded contract."
           : "Handle the assigned bounded front.";
-      const appended = buildFooter(mode, 1, 3, role);
+      const appended = buildFooter(mode, 1, 2, role);
       assert.notEqual(appended, "", `${mode}/${role}: a depth=2 dispatch carries guidance`);
       assert.match(
         appended,
-        new RegExp(`^\\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1/3 ROLE=${role}\\]`)
+        new RegExp(`^\\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1/2 ROLE=${role}\\]`)
       );
       const brief = `mode=${mode} depth=1\nfront=depth_two_${role}\nrole=${role}\n${body}`;
       const exec = {
@@ -8604,7 +8681,7 @@ test("80. depth=2 fronts choose coordinator or executor, and depth=3 stays termi
       `${mode}: a bare brief receives exactly one depth=1 footer`
     );
     assert.ok(
-      bareExec.arguments.prompt.endsWith(buildFooter(mode, 1, 3, "coordinator")),
+      bareExec.arguments.prompt.endsWith(buildFooter(mode, 1, 2, "coordinator")),
       `${mode}: the depth=1 append path really runs`
     );
 
@@ -8627,7 +8704,7 @@ test("80. depth=2 fronts choose coordinator or executor, and depth=3 stays termi
       agent: parent,
       name: "subagent",
       arguments: {
-        prompt: `mode=${mode} depth=2\nfront=terminal_bare\nrole=coordinator\nDecompose the assigned front.`,
+        prompt: `mode=${mode} depth=2\nfront=terminal_bare\nrole=executor\nComplete the assigned front.`,
       },
     };
     const bareChildDecision = await ctx.emit("tools/pre-execute", bareChildExec, async () => ({
@@ -8636,56 +8713,40 @@ test("80. depth=2 fronts choose coordinator or executor, and depth=3 stays termi
     assert.equal(
       bareChildDecision.kind,
       "allow",
-      `${mode}: the bare depth=2 coordinator brief is admissible from depth=1`
+      `${mode}: the bare terminal depth=2 executor brief is admissible from depth=1`
     );
     assert.equal(
       footerCount(bareChildExec.arguments.prompt),
-      1,
-      `${mode}: a bare brief receives exactly one depth=2 footer`
+      0,
+      `${mode}: terminal depth=2 receives no recursive footer`
     );
-    assert.ok(
-      bareChildExec.arguments.prompt.endsWith(buildFooter(mode, 2, 3, "coordinator")),
-      `${mode}: the depth=2 append path really runs`
+    assert.equal(
+      buildFooter(mode, 2, 2, "coordinator"),
+      "",
+      `${mode}: depth=2 does not receive another delegation footer`
     );
 
-    for (const role of ["coordinator", "reviewer"]) {
-      const body =
-        role === "reviewer"
-          ? "Audit one bounded contract."
-          : "Decompose the assigned front.";
-      const appended = buildFooter(mode, 2, 3, role);
-      assert.match(
-        appended,
-        new RegExp(`^\\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=2/3 ROLE=${role}\\]`)
-      );
+    for (const role of ["executor", "reviewer"]) {
+      const body = role === "reviewer" ? "Audit one bounded contract." : "Complete one bounded front.";
+      const appended = buildFooter(mode, 2, 2, role);
+      assert.equal(appended, "", "terminal briefs receive no recursive footer");
       const brief = `mode=${mode} depth=2\nfront=terminal_${role}\nrole=${role}\n${body}`;
       const exec = {
         agent: parent,
         name: "subagent",
-        arguments: { prompt: `${brief}\n\n${appended}` },
+        arguments: { prompt: brief },
       };
       const decision = await ctx.emit("tools/pre-execute", exec, async () => ({
         kind: "allow",
       }));
-      assert.equal(
-        decision.kind,
-        "allow",
-        `${mode}/${role}: a depth=2 coordinator brief is admissible from depth=1`
-      );
-      assert.equal(
-        footerCount(exec.arguments.prompt),
-        1,
-        `${mode}/${role}: an appended depth=2 footer is stripped, never doubled`
-      );
-      assert.ok(
-        exec.arguments.prompt.endsWith(appended),
-        `${mode}/${role}: the recognized depth=2 footer is preserved verbatim`
-      );
+      assert.equal(decision.kind, "allow", `${mode}/${role}: the terminal brief is admissible`);
+      assert.equal(footerCount(exec.arguments.prompt), 0);
+      assert.equal(exec.arguments.prompt, brief, "the terminal brief stays unchanged");
     }
   }
 });
 
-test("81. An executor at depth<maxDepth may split a genuinely independent subfront, recorded only as a diagnostic", async () => {
+test("81. A depth-1 executor split is diagnostic; depth 2 is terminal", async () => {
   const ctx = createMockCtx();
   apply(ctx);
   const state = getEnforcementState(ctx);
@@ -8706,10 +8767,8 @@ test("81. An executor at depth<maxDepth may split a genuinely independent subfro
     return { exec, decision, nextCalls };
   };
 
-  // depth=1 and depth=2 executors reach both the worker route and a capacity
-  // reservation: opening the code and finding 2-3 independent subfronts is a
-  // legitimate escape valve, so only a diagnostic is recorded.
-  for (const parentDepth of [1, 2]) {
+  // A depth=1 executor reaches a terminal worker and keeps its escape diagnostic.
+  for (const parentDepth of [1]) {
     const id = `escape-executor-${parentDepth}`;
     const parent = createWorkerAgent(id, parentDepth, {}, "executor");
     await admitWorkerThroughNativeStart(ctx, parent);
@@ -8730,7 +8789,7 @@ test("81. An executor at depth<maxDepth may split a genuinely independent subfro
     );
     assert.match(
       deferred.join("\n"),
-      /depth=1\/3|depth=2\/3/,
+      /depth=1\/2/,
       "the executor guidance still reports its depth"
     );
 
@@ -8798,12 +8857,12 @@ test("81. An executor at depth<maxDepth may split a genuinely independent subfro
     assert.equal(reservation.taskId, parentState.workflowTaskId);
   }
 
-  // The escape valve stops at the terminal depth: depth=3 stays hard-blocked.
-  const terminal = createWorkerAgent("escape-executor-3", 3, {}, "executor");
+  // The escape valve stops at terminal depth=2.
+  const terminal = createWorkerAgent("escape-executor-2", 2, {}, "executor");
   await admitWorkerThroughNativeStart(ctx, terminal);
   assert.equal(state.agents.get(terminal.id).role, "executor");
   const steersBeforeTerminal = state.steers.length;
-  const terminalAttempt = await spawnChild(terminal, 4, "escape_front_3");
+  const terminalAttempt = await spawnChild(terminal, 3, "escape_front_2");
   assert.equal(terminalAttempt.decision.kind, "deny");
   assert.equal(terminalAttempt.decision.info.code, "DEPTH_LIMIT_REACHED");
   assert.equal(terminalAttempt.nextCalls, 0, "terminal executors never start a child");

@@ -29,9 +29,9 @@ export const WORKFLOWS_AGENT_ROLES = Object.freeze([
   "reviewer",
 ]);
 
-export const ABSOLUTE_MAX_ACTIVE_SUBAGENTS = 20;
-export const ABSOLUTE_MAX_DEPTH = 3;
-export const MAX_RECURSIVE_SUBFRONTS_PER_STAGE = 4;
+export const ABSOLUTE_MAX_ACTIVE_SUBAGENTS = 999;
+export const ABSOLUTE_MAX_DEPTH = 2;
+export const MAX_RECURSIVE_SUBFRONTS_PER_STAGE = 3;
 
 const REVIEWER_READ_ONLY_TOOL_NAMES = new Set([
   "read",
@@ -1468,41 +1468,34 @@ export function buildRecursiveDivisionDirective(
       ? "As the principal, role=executor at depth=1 suits atomic or small scopes (<5 files, no multiple subdomains); a broad mapping, multi-module diagnosis, implementation with multiple deliverables, or a scope of >=5 files is usually better as role=coordinator at depth=1, and reviews as role=reviewer. Assign bounded fronts directly to executors and broad missions to coordinators; choose the smallest structure that preserves useful parallel work. "
       : role === "reviewer"
       ? "As an independent reviewer, stay read-only and delegate materially independent audit fronts only to reviewer children; retain responsibility for the integrated review. "
-      : "As a coordinator, assess your assigned mission and delegate each materially independent front whose parallel value exceeds coordination cost. Executors complete a bounded front directly, and at depth<3 may split into 2-3 child fronts only if they discover genuinely independent subfronts inside their assigned scope. ";
-  // One ladder for every stage: a depth=2 front that still spans independent
-  // parts becomes a coordinator and reaches depth=3 executors; a bounded depth=2
-  // front stays an executor and finishes locally. Reviewers mirror the rule with
-  // terminal reviewer children, so no stage silently stops at depth=2.
+      : `As a coordinator, assess your assigned mission and delegate each materially independent front. Executors complete a bounded indivisible front directly, and at depth<${maxDepth} must split into 2-3 child fronts if they discover genuinely independent subfronts inside their assigned scope. `;
   const roleLadder =
     Number(depth) >= 1 && Number(depth) < Number(maxDepth)
       ? role === "coordinator"
-        ? "The same rule bounds diagnosis, implementation, and fixes: a depth=1 coordinator assigns role=coordinator to a depth=2 front that still spans 2-3 independent parts (for example store + route, or state + UI) so it delegates atomic tasks to depth=3 role=executor children, and assigns role=executor to a depth=2 front that is already a single bounded module or file so that front completes locally; a depth=2 coordinator dispatches 2-3 terminal depth=3 role=executor children for genuinely independent atomic parts, and otherwise completes an atomic front locally. "
+        ? `The same rule bounds diagnosis, implementation, and fixes: a depth=1 coordinator must split any parallelizable scope into 2-3 terminal depth=${maxDepth} role=executor children per stage (at most 3 parallel fronts per stage; not single files, functions, tests, or symptoms), and completes work locally at depth=1 only when the assigned scope is genuinely indivisible in any way; if new independent parts emerge during execution, open new parallel depth=${maxDepth} fronts (up to 3 in the stage). `
         : role === "reviewer"
-        ? "The same rule bounds audit fronts: a depth=2 reviewer splits to 2-3 terminal depth=3 reviewers only when its subdomain still has genuinely distinct audit fronts, and audits a bounded subdomain locally at depth=2; depth=3 reviewers stay read-only and audit one bounded contract or slice. "
+        ? `The same rule bounds audit fronts: a depth=1 reviewer must split any parallelizable audit scope into 2-3 terminal depth=${maxDepth} role=reviewer children per stage (at most 3 parallel fronts per stage) when genuinely distinct audit fronts exist, and audits locally at depth=1 only when the audit scope is genuinely indivisible; depth=${maxDepth} reviewers stay read-only and audit one bounded contract or slice. `
         : ""
       : "";
   const waveGuidance =
     Number(depth) === 0
-      ? "There is no minimum number of agents; a wave of 5-10 helps only when the work supports it. Reuse an inactive compatible agent or existing context for assigned work. "
-      : "There is no minimum number of agents. When division has worthwhile parallel gain, prefer 2-4 genuinely independent subdomains per stage (not single files, functions, tests, or symptoms); keep genuinely atomic single-front work local. Reuse an inactive compatible agent or existing context. ";
+      ? "Parallel delegation is mandatory whenever the task is parallelizable in any way: split divisible work into 2-3 genuinely independent fronts per stage (at most 3 parallel fronts per stage; 2 is fine when only 2 exist), and keep work local only when it is genuinely indivisible in any way (or fits the single-file <=20-line shortcut). When delegating, pass the parallel fronts in the brief and instruct the child to open new parallel fronts (up to 3 in the stage) if additional independent parts emerge during execution. Reuse an inactive compatible agent or existing context for assigned work. "
+      : "Parallel delegation is mandatory whenever the scope is parallelizable in any way: prefer 2-3 genuinely independent subdomains per stage (at most 3 parallel fronts per stage, not single files, functions, tests, or symptoms); keep genuinely atomic single-front work local only when indivisible in any way. Reuse an inactive compatible agent or existing context. ";
   const recursiveProtocol =
     Number(depth) >= 1 &&
     Number(depth) < Number(maxDepth) &&
     (role === "coordinator" || role === "reviewer")
-      ? `When the assigned scope does contain two or more genuinely independent fronts, this sequence usually pays off: 1. Optionally emit on its own line workfronts etapa=<1-6> ids=<subfront_a>,<subfront_b> (2-4 unique lowercase ids). 2. Dispatch subagents for those fronts at depth=${Number(depth) + 1} in the same or a later assistant response; reviewer children stay role=reviewer. 3. Integrate the child results and, as useful bookkeeping, close with a matching topologia receipt using the actual despachados and deepest observed profundidade. `
+      ? `When the assigned scope does contain two or more genuinely independent fronts, this sequence applies: 1. Optionally emit on its own line workfronts etapa=<1-6> ids=<subfront_a>,<subfront_b> (2-3 unique lowercase ids, at most 3 per stage). 2. Dispatch subagents for those fronts at depth=${Number(depth) + 1} in the same or a later assistant response; reviewer children stay role=reviewer. 3. Integrate the child results and, as useful bookkeeping, close with a matching topologia receipt using the actual despachados and deepest observed profundidade. `
       : "";
   return (
     "VALUE-BASED DELEGATION GUIDANCE: " +
     assignment +
     roleLadder +
     "Look for material, independently verifiable work fronts with no unresolved dependencies. " +
-    "Delegating a front is worth it when its parallel execution has greater expected value than its coordination cost; merge small or overlapping work into one front. " +
+    "Merge small or overlapping work into one front. " +
     waveGuidance +
     recursiveProtocol +
-    `Optional bookkeeping: a \`workfronts etapa=<1-6> ids=<a,b>\` line plus a matching \`topologia\` receipt makes your topology legible, with \`unica\` for a single local front and \`instrucao_usuario\` for an explicit user instruction against subagents. This is not a minimum agent count and is not a precondition for dispatch. A child brief reads best with the header lines \`mode=<MODE> depth=<1..${maxDepth}>\`, \`front=<id>\`, and \`role=coordinator|executor|reviewer\`; a missing role defaults to executor. Reviewers are read-only and independent. ` +
-    "The runtime atomically reserves active plus starting agents across the mission tree, up to the lesser of configured capacity and the absolute ceiling 20; this is not a cumulative creation limit. " +
-    "Keeping worthwhile independent fronts parallel and recurse only as justified up to depth=" +
-    `${maxDepth}; depth=${maxDepth} is terminal. A \`topologia\` receipt per stage is worth emitting when it helps you and the parent follow the mission.`
+    `Optional bookkeeping: a \`workfronts etapa=<1-6> ids=<a,b>\` line plus a matching \`topologia\` receipt makes your topology legible, with \`unica\` for a single local front and \`instrucao_usuario\` for an explicit user instruction against subagents. This is not a minimum agent count and is not a precondition for dispatch. A child brief reads best with the header lines \`mode=<MODE> depth=<1..${maxDepth}>\`, \`front=<id>\`, and \`role=coordinator|executor|reviewer\`; a missing role defaults to executor. Reviewers are read-only and independent. Each orchestrator may open up to 3 parallel fronts per stage (for example up to 3 executors in implementation and up to 3 reviewers in review, or reuse inactive agents across stages), with no cumulative creation limit. Keep independent fronts parallel and recurse up to depth=${maxDepth}; depth=${maxDepth} is terminal. A \`topologia\` receipt per stage is worth emitting when it helps you and the parent follow the mission.`
   );
 }
 
@@ -1520,9 +1513,8 @@ export function buildChildPromptDelegationFooter(mode, childDepth, maxDepth, rol
   const nextDepth = depth + 1;
   const modeName = String(mode ?? "DELIVER").toUpperCase();
   // The recommended child role follows the remaining depth, not the parent role:
-  // a depth=2 front may still be a coordinator that reaches depth=3 executors,
-  // while the terminal hop is always a bounded executor/reviewer. Pre-filling
-  // role=executor at depth=1 used to strand every non-review stage at depth=2.
+  // a depth=1 front may still be a coordinator that reaches terminal depth=2
+  // executors, while the terminal hop is always a bounded executor/reviewer.
   const atTerminalDepth = nextDepth >= depthLimit;
   let childRole;
   let childRoleGuidance;
@@ -1540,10 +1532,10 @@ export function buildChildPromptDelegationFooter(mode, childDepth, maxDepth, rol
   }
   return [
     `[WORKFLOWS DELEGATION GUIDANCE — DEPTH=${depth}/${depthLimit} ROLE=${role}]`,
-    `Splitting is optional. When the assigned scope contains at least two genuinely independent subdomains and parallel execution has worthwhile gain, dividing it usually pays off; a genuinely atomic or indivisible single-front scope stays local.`,
+    `Parallel delegation is mandatory whenever your assigned scope is parallelizable in any way: split divisible work into 2 to 3 genuinely independent subdomains per stage (at most 3 parallel fronts per stage), and if new parallelizable parts emerge during execution, open new parallel fronts at depth=${nextDepth} (up to 3 in the stage); a genuinely atomic or indivisible single-front scope stays local.`,
     `1. PLAN (optional): if you divide, a line like this makes the split legible:`,
     "   workfronts etapa=1 ids=<subfront_a>,<subfront_b>",
-    "   (2 to 4 unique lowercase subfront IDs).",
+    "   (2 to 3 unique lowercase subfront IDs, at most 3 per stage).",
     `2. DISPATCH: in the same or a later assistant response, call subagent per chosen front. A recommended brief header at the top of each prompt:`,
     `   mode=${modeName} depth=${nextDepth}`,
     "   front=<id>",
@@ -2001,7 +1993,7 @@ function getSessionEvents(agentOrSession) {
 }
 
 /**
- * Parses all `topologia etapa=<1-6> frentes=<...> paralelas=<n> despachados=<n> profundidade=<0-3> nao_divididas=<...>`
+ * Parses all `topologia etapa=<1-6> frentes=<...> paralelas=<n> despachados=<n> profundidade=<0-2> nao_divididas=<...>`
  * receipts from text or message structures.
  */
 export function parseTopologyReceipts(input) {
@@ -2210,7 +2202,7 @@ function parseAssignedBrief(prompt, expectedMode = null, expectedDepth = null) {
   if (typeof prompt !== "string") return null;
   const lines = prompt.split(/\r?\n/);
   const header =
-    /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-3])$/.exec(
+    /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-2])$/.exec(
       (lines[0] ?? "").trim()
     );
   if (!header) return null;
@@ -2519,7 +2511,6 @@ function isReceiptValidForStage(
     !plan?.valid ||
     !Array.isArray(plan.ids) ||
     plan.ids.length === 0 ||
-    !isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config) ||
     !receipt.validStage ||
     !receipt.validDepth ||
     !receipt.validFrentes ||
@@ -2942,6 +2933,7 @@ function releaseUnstartedReservations(state, reservations) {
 
 const STOPPED_AGENT_STATES = new Set([
   "inactive",
+  "idle",
   "completed",
   "cancelled",
   "canceled",
@@ -2959,7 +2951,7 @@ const STOPPED_AGENT_STATES = new Set([
  * double-counts the slot.
  */
 function isChildProvablyStopped(ctx, state, record) {
-  if (!record?.childId) return false;
+  if (!record?.childId) return record?.status === "reserved";
   const childState = state.agents.get(String(record.childId)) ?? null;
   const childAgent = childState?.agent ?? null;
   const reported = String(
@@ -2968,15 +2960,15 @@ function isChildProvablyStopped(ctx, state, record) {
   if (STOPPED_AGENT_STATES.has(reported)) return true;
   // A live registry that does not list the child is evidence it has gone. When no
   // registry is available, absence proves nothing, so the record stays running.
-  let registry = null;
+  let liveAgents = null;
   try {
     const agentsSvc = ctx?.get?.("agents") ?? ctx?.agents ?? null;
-    registry = typeof agentsSvc?.list === "function" ? agentsSvc : null;
+    liveAgents = typeof agentsSvc?.list === "function" ? agentsSvc.list() : null;
   } catch {
-    registry = null;
+    liveAgents = null;
   }
-  if (!registry) return false;
-  return !listLiveAgents(ctx, state).some(
+  if (!Array.isArray(liveAgents)) return false;
+  return !liveAgents.some(
     (agent) => String(agent?.id ?? "") === String(record.childId)
   );
 }
@@ -3144,9 +3136,17 @@ function isExplicitReadOnlyAssignment(text, assignedBrief = null) {
   const source = String(text ?? "");
   if (!source.trim()) return false;
 
+  const declaredRole = findDeclaredRole(source);
+  if (
+    assignedBrief?.role === "coordinator" ||
+    assignedBrief?.role === "executor" ||
+    declaredRole === "coordinator" ||
+    declaredRole === "executor"
+  ) {
+    return false;
+  }
   // A whole-line role declaration naming a read-only role is the strongest
   // signal, but only when it is not describing another agent.
-  const declaredRole = findDeclaredRole(source);
   const describesAnotherAgent =
     THIRD_PERSON_ROLE_DESCRIPTION_RE.test(source) ||
     /\b(?:the|a|an|each|every|other|another|its|their|his|her|child|children|agent|agents|subagent|subagents)\b[^.\n]{0,40}\bread-?only\b|\bread-?only\b[^.\n]{0,40}\b(?:reviewer|reviewers|auditor|auditors|child|children|agent|agents|subagent|subagents)\b/i.test(
@@ -3375,7 +3375,7 @@ export function detectWorkflowsContext(messagesOrText) {
   if (mode === "PLANNING" || mode === "RESEARCH") {
     readOnly = true;
   }
-  if (resolvedDepth >= 4) {
+  if (resolvedDepth >= ABSOLUTE_MAX_DEPTH) {
     isCoordinator = false;
   }
 
@@ -5204,9 +5204,6 @@ function syncCompletedSessionSteps(
     ) {
       for (const plan of stepPlans) {
         if (!plan.valid) break;
-        if (!isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)) {
-          continue;
-        }
         if (
           plan.stage === 1 &&
           (agentState.completedWorkfrontStages.size > 0 ||
@@ -5275,9 +5272,6 @@ function syncCompletedSessionSteps(
           ? [...new Set([...previousPlan.ids, ...plan.ids])]
           : plan.ids;
         const nextPlan = { ...plan, ids: mergedIds };
-        if (!isWorkfrontPlanWithinRecursiveLimit(agentState, nextPlan, state.config)) {
-          continue;
-        }
         if (nextPlan.stage === 1 && knownStages.length === 0) {
           agentState.sessionHighestCompletedStage = 0;
         }
@@ -5757,12 +5751,13 @@ export function apply(ctx, config = {}) {
           if (Array.isArray(data?.delegations)) {
             for (const entry of data.delegations) {
               if (!entry || typeof entry !== "object" || !entry.runId) continue;
-              const alreadyRestored = state.delegations.some(
-                (existing) =>
-                  existing.parentId === entry.parentId &&
-                  existing.runId === entry.runId
+              const existing = state.delegations.find(
+                (current) =>
+                  current.parentId === entry.parentId &&
+                  current.runId === entry.runId
               );
-              if (!alreadyRestored) state.delegations.push({ ...entry });
+              if (existing) Object.assign(existing, entry);
+              else state.delegations.push({ ...entry });
             }
           }
           if (typeof data?.workfrontPath === "string") {
@@ -5808,12 +5803,7 @@ export function apply(ctx, config = {}) {
               plan.ids.every(
                 (id) => typeof id === "string" && /^[a-z0-9_-]+$/.test(id)
               ) &&
-              new Set(plan.ids).size === plan.ids.length &&
-              isWorkfrontPlanWithinRecursiveLimit(
-                agentState,
-                plan,
-                state.config
-              );
+              new Set(plan.ids).size === plan.ids.length;
             const validSavedPlans = new Map(
               savedPlans
                 .filter(([stage, plan]) => isValidSavedPlan(Number(stage), plan))
@@ -6008,7 +5998,7 @@ export function apply(ctx, config = {}) {
         agentState.depth >= maxDepth
           ? "\nA topologia receipt per stage is optional bookkeeping; it helps you and the parent follow the mission. At the terminal depth, closing undispatched work with `limite_profundidade` is optional."
           : "";
-      const baseGuidance = `[dsh-delegation-enforcement] depth=${agentState.depth}/${maxDepth} (${roleDesc}) mode=${agentState.mode ?? "PLANNING"} maxActiveSubagents=${maxActive}\n${buildRulesRootLine(rulesRoot)}${terminalReceiptGuidance}`;
+      const baseGuidance = `[dsh-delegation-enforcement] depth=${agentState.depth}/${maxDepth} (${roleDesc}) mode=${agentState.mode ?? "PLANNING"}\n${buildRulesRootLine(rulesRoot)}${terminalReceiptGuidance}`;
       const needsRecursiveDivision =
         agentState.depth < maxDepth &&
         (agentState.role === "principal" ||
@@ -6264,9 +6254,9 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    // Capacity admission: every child-creating call reserves before next(), with
-    // or without a workfront plan. Workfront/topologia bookkeeping is advisory;
-    // only atomic capacity, role safety and depth deny here.
+    // Delegation bookkeeping: every child-creating call reserves before next(),
+    // with or without a workfront plan. Workfront/topologia bookkeeping is
+    // advisory; only role safety and depth deny here.
     if (
       isDelegationTool &&
       agentState.isWorkflows &&
@@ -6306,12 +6296,7 @@ export function apply(ctx, config = {}) {
           if (
             currentPlan?.valid &&
             !earlierStageOpen &&
-            !shrinksPreviousPlan &&
-            isWorkfrontPlanWithinRecursiveLimit(
-              agentState,
-              mergedPlan,
-              state.config
-            )
+            !shrinksPreviousPlan
           ) {
             agentState.workfrontPlans.set(mergedPlan.stage, mergedPlan);
             agentState.latestWorkfrontPlan = mergedPlan;
@@ -6515,9 +6500,9 @@ export function apply(ctx, config = {}) {
         advise(code, reason);
       }
 
-      // Atomic capacity admission for the whole tree. One reservation per child
-      // this call will create; a plan-less call reserves exactly like a planned
-      // one, so capacity can never be skipped by omitting the plan.
+      // Reservation bookkeeping for the whole tree: one reservation per child
+      // this call will create, so each start can be matched to its front and
+      // role. Capacity itself is unbounded (no activation ceiling).
       const rootId =
         resolveRootAgentIdForLineage(ctx, state, agent, agentState) ?? agentId;
       const reservationCount =
@@ -6555,26 +6540,7 @@ export function apply(ctx, config = {}) {
           admission: "workfront",
         });
       }
-      const maxActive = resolveMaxActiveSubagents(ctx, state.config);
-      const activeForMission = activeMissionAgentCount(state, rootId);
-      if (activeForMission + workfrontReservations.length > maxActive) {
-        const reason = `Delegation blocked: this mission has ${activeForMission} active or reserved subagent(s), and the configured mission limit is ${maxActive} (absolute ceiling ${ABSOLUTE_MAX_ACTIVE_SUBAGENTS}). Reuse an inactive compatible agent or dispatch after capacity frees; no cumulative creation limit applies.`;
-        state.toolBlocks.push({
-          agentId,
-          toolName,
-          code: "ACTIVATION_LIMIT_REACHED",
-          reason,
-          timestamp: Date.now(),
-        });
-        return {
-          kind: "deny",
-          reason,
-          info: {
-            name: "WorkfrontBudgetError",
-            code: "ACTIVATION_LIMIT_REACHED",
-          },
-        };
-      }
+
     }
 
     // 5. Workflow parallel composition is advisory: awaiting independent agents
@@ -6927,15 +6893,14 @@ export function apply(ctx, config = {}) {
         const exact = reservedForParent.filter(
           (entry) => entry.frontId === childFrontId && roleCompatible(entry)
         );
-        frontReservation = exact.length === 1 ? exact[0] : null;
+        frontReservation = exact.length >= 1 ? exact[0] : null;
       } else if (briefIsMaterialized) {
-        // A brief that declares no front matches only an undeclared reservation
-        // with a compatible role: never steal another front's slot, never cross
-        // roles. Ambiguity is fail-safe (no reservation consumed).
+        // A brief that declares no front matches the oldest undeclared
+        // reservation with a compatible role, preserving FIFO order.
         const undeclared = reservedForParent.filter(
           (entry) => !entry.frontId && roleCompatible(entry)
         );
-        frontReservation = undeclared.length === 1 ? undeclared[0] : null;
+        frontReservation = undeclared.length >= 1 ? undeclared[0] : null;
       } else if (reservedForParent.length >= 1) {
         // Real hosts fire subagent/start before the prompt reaches the child
         // session, so no brief exists yet and the identity is unknown. Consume
@@ -6971,23 +6936,6 @@ export function apply(ctx, config = {}) {
       existingDelegation?.rootId ??
       resolveRootAgentIdForLineage(ctx, state, parentObj, parentState) ??
       parentId;
-    const maxActive = resolveMaxActiveSubagents(ctx, state.config);
-    const activeForMission = activeMissionAgentCount(state, rootId);
-    // Capacity backstop only: a start is cancelled only when it would push the
-    // mission past capacity or the child is over maxDepth. A start without a
-    // matching reservation is never cancelled for that reason alone.
-    //
-    // The slot maths must distinguish an already-counted slot from a new one:
-    // a consumed reservation is already inside activeMissionAgentCount, while a
-    // start that reopens a completed record (or has no record at all) adds a
-    // fresh slot that the count does not include yet. Treating both as
-    // already-counted let a full mission admit one extra child.
-    const consumesCountedSlot = Boolean(frontReservation);
-    const addsNewSlot = !consumesCountedSlot;
-    const projectedActive = activeForMission + (addsNewSlot ? 1 : 0);
-    const overMissionLimit =
-      parentState.isWorkflows && projectedActive > maxActive;
-
     let activeChildren = state.activeChildIdsByParent.get(parentId);
     if (!activeChildren) {
       activeChildren = new Set();
@@ -7192,32 +7140,22 @@ export function apply(ctx, config = {}) {
       if (childState.role === "reviewer") childState.readOnly = true;
     }
 
-    // Hard safety backstop only: cancel a start that is over maxDepth or over
-    // whole-tree capacity. A start without a reservation proceeds. The record
-    // stays "running" until the child is provably stopped: a cancel request is
-    // not proof, and releasing the slot early would let the tree exceed capacity.
-    if (overDepth || overMissionLimit) {
+    // Hard safety backstop: cancel only a child that exceeds maxDepth.
+    if (overDepth) {
       if (record) {
         record.cancelRequestedAt = Date.now();
-        record.cancelRequestCode = overDepth
-          ? "DEPTH_LIMIT_REACHED"
-          : "ACTIVATION_LIMIT_REACHED";
+        record.cancelRequestCode = "DEPTH_LIMIT_REACHED";
       }
       try {
         childObj?.interrupt?.();
         Promise.resolve(
           childObj?.cancel?.(
-            {
-              kind: "parent",
-              code: overDepth
-                ? "DEPTH_LIMIT_REACHED"
-                : "ACTIVATION_LIMIT_REACHED",
-            },
+            { kind: "parent", code: "DEPTH_LIMIT_REACHED" },
             { keepInbox: false }
           )
         ).catch(() => {});
       } catch {
-        // Capacity/depth is also enforced before creation; cancel this start as a backstop.
+        // Depth is also enforced before creation; cancel this start as a backstop.
       }
     }
 
@@ -7447,6 +7385,7 @@ export function apply(ctx, config = {}) {
       );
     let violationCode = null;
     let violationReason = null;
+    let recursiveOverflowPlan = null;
     let stageTransitionViolation = null;
     let workfrontPlansChanged = false;
 
@@ -7457,9 +7396,9 @@ export function apply(ctx, config = {}) {
         break;
       }
       if (!isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)) {
-        violationCode = "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED";
-        violationReason = `The etapa=${plan.stage} plan has ${plan.ids.length} fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`;
-        break;
+        // Diagnostic only: it must never gate receipt validation or stage
+        // closure, so it is tracked apart from `violationCode`.
+        recursiveOverflowPlan ??= plan;
       }
       if (
         plan.stage === 1 &&
@@ -7547,9 +7486,8 @@ export function apply(ctx, config = {}) {
         plan.ids = [...new Set([...previousPlan.ids, ...plan.ids])];
       }
       if (!isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)) {
-        violationCode = "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED";
-        violationReason = `The etapa=${plan.stage} plan has ${plan.ids.length} fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`;
-        break;
+        // Diagnostic only: it must never gate receipt validation or closure.
+        recursiveOverflowPlan ??= plan;
       }
       if (plan.stage === 1 && knownStages.length === 0) {
         agentState.sessionHighestCompletedStage = 0;
@@ -7611,7 +7549,7 @@ export function apply(ctx, config = {}) {
         agentState.depth +
         " " +
         agentState.role +
-        " with a multi-file or multi-deliverable scope cannot close with despachados=0 and motivo=unica. Declare 2–4 independent subfronts in `workfronts etapa=<1-6> ids=<a,b>` in a response without child-creation calls, then dispatch depth=" +
+        " with a multi-file or multi-deliverable scope cannot close with despachados=0 and motivo=unica. Declare 2–3 independent subfronts (at most 3 parallel fronts per stage) in `workfronts etapa=<1-6> ids=<a,b>` in a response without child-creation calls, then dispatch depth=" +
         (agentState.depth + 1) +
         " subagents in the next response.";
     }
@@ -7680,14 +7618,6 @@ export function apply(ctx, config = {}) {
       const closedStages = [];
       for (const receipt of receipts) {
         const plan = agentState.workfrontPlans.get(receipt.etapa);
-        if (
-          plan?.valid &&
-          !isWorkfrontPlanWithinRecursiveLimit(agentState, plan, state.config)
-        ) {
-          violationCode = "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED";
-          violationReason = `The etapa=${receipt.etapa} plan has ${plan.ids.length} fronts, exceeding the configured recursive limit of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} for depth>=1.`;
-          break;
-        }
         if (!plan?.valid) {
           if (
             agentState.role === "principal" ||
@@ -7894,38 +7824,49 @@ export function apply(ctx, config = {}) {
           : "The principal must assess the mission with a matching workfront plan and topology receipt before ending the turn. Assign bounded fronts directly to executors and broad missions to coordinators; a single local front requires no agent and closes with motivo=unica.";
     }
 
-    if (!violationCode) {
-      return;
-    }
-
     // Advisory only: workfront/topologia bookkeeping never denies, never steers
     // and never triggers a correction retry. One entry per turn-stopping review.
-    recordAdvisory(state, agentState, {
-      agentId,
-      toolName: null,
-      code: violationCode,
-      reason: violationReason,
-      stage:
-        currentTurnPlans.findLast((plan) => plan.valid)?.stage ??
-        agentState.latestWorkfrontPlan?.stage ??
-        null,
-      depth: agentState.depth,
-    });
-    appendSessionRecord(
-      agent,
-      "plugin:workflows/delegation-enforcement",
-      {
-        kind: "advisory",
+    if (violationCode) {
+      recordAdvisory(state, agentState, {
         agentId,
-        turnIndex: agentState.turnIndex,
+        toolName: null,
         code: violationCode,
         reason: violationReason,
+        stage:
+          currentTurnPlans.findLast((plan) => plan.valid)?.stage ??
+          agentState.latestWorkfrontPlan?.stage ??
+          null,
         depth: agentState.depth,
-        mode: agentState.mode,
-        delegationsDispatched: actualDispatched,
-        timestamp: Date.now(),
-      }
-    );
+      });
+      appendSessionRecord(
+        agent,
+        "plugin:workflows/delegation-enforcement",
+        {
+          kind: "advisory",
+          agentId,
+          turnIndex: agentState.turnIndex,
+          code: violationCode,
+          reason: violationReason,
+          depth: agentState.depth,
+          mode: agentState.mode,
+          delegationsDispatched: actualDispatched,
+          timestamp: Date.now(),
+        }
+      );
+    }
+
+    // A plan above the recommended per-stage ceiling is reported on its own,
+    // after receipt validation and stage closure had their chance to run.
+    if (recursiveOverflowPlan) {
+      recordAdvisory(state, agentState, {
+        agentId,
+        toolName: null,
+        code: "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED",
+        reason: `The etapa=${recursiveOverflowPlan.stage} plan has ${recursiveOverflowPlan.ids.length} fronts, above the recommended ceiling of ${resolveMaxRecursiveSubfrontsPerStage(state.config)} per stage for depth>=1; the plan is registered and the stage can still close.`,
+        stage: recursiveOverflowPlan.stage,
+        depth: agentState.depth,
+      });
+    }
   }
 
   const onAgentRequest = async (payload = {}, next) => {

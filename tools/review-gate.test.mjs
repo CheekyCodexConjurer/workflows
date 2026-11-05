@@ -9,7 +9,8 @@ const script = new URL('./review-gate.mjs', import.meta.url).pathname.replace(/^
 
 test('documented receipt depth matches the enforced maximum', () => {
   const source = readFileSync(script, 'utf8');
-  assert.match(source, /profundidade=<0-3>/);
+  assert.match(source, /profundidade=<0-2>/);
+  assert.doesNotMatch(source, /profundidade=<0-3>/);
   assert.doesNotMatch(source, /profundidade=<0-4>/);
 });
 
@@ -230,7 +231,7 @@ test('blocks etapa fora de 1..6', () => {
   }
 });
 
-test('blocks non-integer counts and depth out of 0..3', () => {
+test('blocks non-integer counts and depth out of 0..2', () => {
   const dir = repo();
   try {
     stageChange(dir, 'v2\n');
@@ -240,11 +241,11 @@ test('blocks non-integer counts and depth out of 0..3', () => {
     });
     assert.equal(run(dir, ['check']).code, 1);
     patchReceipt(dir, (receipt) => {
-      receipt.topologia = 'topologia etapa=2 frentes=api paralelas=1 despachados=0 profundidade=4 nao_divididas=nenhuma';
+      receipt.topologia = 'topologia etapa=2 frentes=api paralelas=1 despachados=0 profundidade=3 nao_divididas=nenhuma';
     });
     const result = run(dir, ['check']);
     assert.equal(result.code, 1);
-    assert.match(result.stderr, /profundidade/);
+    assert.match(result.stderr, /profundidade deve ser inteiro de 0 a 2/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -346,14 +347,14 @@ test('accepts the canonical single-front topologia', () => {
   assertAccepted(SINGLE);
 });
 
-test('accepts a valid receipt at depth 3', () => {
-  assertAccepted('topologia etapa=6 frentes=a,b paralelas=2 despachados=2 profundidade=3 nao_divididas=nenhuma');
+test('accepts a valid receipt at depth 2', () => {
+  assertAccepted('topologia etapa=6 frentes=a,b paralelas=2 despachados=2 profundidade=2 nao_divididas=nenhuma');
 });
 
 test('accepts a motivo outside the closed vocabulary (shape-only boundary)', () => {
   // The gate owns the shape, the rules text owns the vocabulary: any well-formed
   // token passes here even if the rules text would reject the motive.
-  assertAccepted('topologia etapa=6 frentes=a,b paralelas=2 despachados=2 profundidade=3 nao_divididas=a:motivo_inventado');
+  assertAccepted('topologia etapa=6 frentes=a,b paralelas=2 despachados=2 profundidade=2 nao_divididas=a:motivo_inventado');
 });
 
 // One test per motive of the closed set: acceptance must cover every normative

@@ -84,6 +84,26 @@ function advisoryEntriesFor(state, code, agentId = null) {
   );
 }
 
+function cordisSequenceItemBlock(content, itemId) {
+  const lines = String(content).split(/\r?\n/);
+  const itemIndex = lines.findIndex((line) =>
+    new RegExp(`^(\\s*)-\\s+id:\\s*${itemId}\\s*$`).test(line)
+  );
+  assert.notEqual(itemIndex, -1, `Cordis sequence item ${itemId} exists`);
+  const itemIndent = /^\s*/.exec(lines[itemIndex])[0].length;
+  let endIndex = itemIndex + 1;
+  while (endIndex < lines.length) {
+    const line = lines[endIndex];
+    if (
+      line.trimStart().startsWith("- ") &&
+      /^\s*/.exec(line)[0].length <= itemIndent
+    ) {
+      break;
+    }
+    endIndex += 1;
+  }
+  return lines.slice(itemIndex, endIndex).join("\n");
+}
 
 async function createDelegatedSessionAgent(
   harness,
@@ -93,7 +113,7 @@ async function createDelegatedSessionAgent(
     return harness.createSessionAgent({ id, depth, prompt, parentId, cwd });
   }
 
-  const header = /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-3])$/m.exec(prompt);
+  const header = /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-2])$/m.exec(prompt);
   assert.ok(header, "a seeded child uses the canonical delegation header");
   const mode = header[1];
   const rootId = parentId ?? `fixture-root-${id}`;
@@ -134,10 +154,10 @@ async function createDelegatedSessionAgent(
  * persistence (`session.v4.jsonl`).
  */
 function createDshRuntimeHarness(options = {}) {
-  const maxDepth = options.maxDepth ?? 3;
-  const maxActiveSubagents = options.maxActiveSubagents ?? 20;
+  const maxDepth = options.maxDepth ?? 2;
+  const maxActiveSubagents = options.maxActiveSubagents ?? 999;
   const maxRecursiveSubfrontsPerStage =
-    options.maxRecursiveSubfrontsPerStage ?? 4;
+    options.maxRecursiveSubfrontsPerStage ?? 3;
   const maxCorrectionsPerTurn = options.maxCorrectionsPerTurn ?? 2;
   const maxPreDelegationProductReads =
     options.maxPreDelegationProductReads ?? 3;
@@ -514,13 +534,18 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
 
       assert.match(globalAgentsContent, /<!-- WORKFLOWS_START -->/);
       assert.match(globalAgentsContent, /dsh-delegation-enforcement/);
-      assert.match(globalCordisPatchContent, /dsh-delegation-enforcement/);
-      assert.match(globalCordisPatchContent, /maxDepth:\s*3/);
-      // The cap is a runtime configuration value, not a policy constant: the
-      // installed patch must simply declare one for both the service and the
-      // enforcement plugin, whatever ceiling the operator chose.
-      assert.match(globalCordisPatchContent, /maxActiveSubagents:\s*\d+/);
-      assert.match(globalCordisPatchContent, /maxDepth:\s*3/);
+      const subagentConfig = cordisSequenceItemBlock(
+        globalCordisPatchContent,
+        "subagent"
+      );
+      const enforcementConfig = cordisSequenceItemBlock(
+        globalCordisPatchContent,
+        "dsh-delegation-enforcement"
+      );
+      assert.match(subagentConfig, /^\s+maxDepth:\s*2\s*$/m);
+      assert.match(subagentConfig, /^\s+maxActiveSubagents:\s*999\s*$/m);
+      assert.match(enforcementConfig, /^\s+maxDepth:\s*2\s*$/m);
+      assert.match(enforcementConfig, /^\s+maxActiveSubagents:\s*999\s*$/m);
 
       // 3. Activate runtime in the external temp workspace and verify enforcement works there
       const harness = createDshRuntimeHarness();
@@ -538,7 +563,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       });
 
       assert.equal(rootAgent.runtimeDelegationContext.depth, 0);
-      assert.equal(rootAgent.runtimeDelegationContext.maxDepth, 3);
+      assert.equal(rootAgent.runtimeDelegationContext.maxDepth, 2);
       assert.equal(rootAgent.runtimeDelegationContext.mode, "DELIVER");
       assert.equal(pluginName, "dsh-delegation-enforcement");
       assert.ok(isRuleFilePath(globalAgentsPath));
@@ -548,9 +573,9 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     }
   });
 
-  it("Scenario B (Depth 3 reachability): executes in-process 0->1->2->3 chain and cold-resumes each persisted session", async () => {
-    // Part 1: In-process runtime session chain depth 0 -> 1 -> 2 -> 3
-    const harness = createDshRuntimeHarness({ maxDepth: 3 });
+  it("Scenario B (Depth 2 reachability and terminal cutoff): executes 0->1->2, blocks depth 3, and cold-resumes each persisted session", async () => {
+    // Part 1: In-process runtime session chain depth 0 -> 1 -> 2
+    const harness = createDshRuntimeHarness();
     const root = await harness.createSessionAgent({
       id: "chain-depth-0",
       depth: 0,
@@ -568,16 +593,27 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         declareWorkfronts(d1, 1, ["discovery"]);
         await harness.spawnSubagent(d1, {
           childId: "chain-depth-2",
-          prompt: delegatedBrief("DELIVER", 2, "discovery", "Role: Coordinator"),
+          prompt: delegatedBrief("DELIVER", 2, "discovery", "Role: Executor"),
           workFn: async (d2) => {
             chain.push(d2);
             declareWorkfronts(d2, 1, ["terminal_work"]);
-            await harness.spawnSubagent(d2, {
-              childId: "chain-depth-3",
-              prompt: delegatedBrief("DELIVER", 3, "terminal_work", "Role: Terminal Executor"),
-              workFn: async (d3) => {
-                chain.push(d3);
-                return "depth-3-terminal-ok";
+            const startsBeforeDepthAttempt = harness.enforcementState.delegations.length;
+            await assert.rejects(
+              () =>
+                harness.executeTool(d2, "subagent", {
+                  prompt: delegatedBrief("DELIVER", 3, "depth_limit_probe", "Role: Executor"),
+                }),
+              (error) => error.code === "DEPTH_LIMIT_REACHED"
+            );
+            assert.equal(
+              harness.enforcementState.delegations.length,
+              startsBeforeDepthAttempt,
+              "the blocked depth-3 attempt creates no native start"
+            );
+            await harness.ctx.emit("agent/turn-stopping", {
+              agent: d2,
+              turn: {
+                text: "topologia etapa=1 frentes=terminal_work paralelas=1 despachados=0 profundidade=2 nao_divididas=terminal_work:limite_profundidade",
               },
             });
           },
@@ -585,8 +621,8 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       },
     });
 
-    assert.equal(chain.length, 4);
-    for (let expectedDepth = 0; expectedDepth <= 3; expectedDepth++) {
+    assert.equal(chain.length, 3);
+    for (let expectedDepth = 0; expectedDepth <= 2; expectedDepth++) {
       assert.equal(chain[expectedDepth].depth, expectedDepth);
       assert.equal(
         chain[expectedDepth].session.header.delegationDepth,
@@ -601,8 +637,8 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     }
     assert.deepEqual(
       chain.map((agent) => agent.runtimeDelegationContext?.role),
-      ["principal", "coordinator", "coordinator", "executor"],
-      "each child keeps its declared role while the root remains principal"
+      ["principal", "coordinator", "executor"],
+      "depth=2 is terminal while each admitted child keeps its assigned role"
     );
     assert.deepEqual(
       chain.slice(1).map((agent) =>
@@ -610,21 +646,20 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       ),
       [
         ["mode=DELIVER depth=1", "front=mission", "role=coordinator"],
-        ["mode=DELIVER depth=2", "front=discovery", "role=coordinator"],
-        ["mode=DELIVER depth=3", "front=terminal_work", "role=executor"],
+        ["mode=DELIVER depth=2", "front=discovery", "role=executor"],
       ],
-      "the deepest valid path uses the canonical three-line child brief at every level"
+      "every admitted child uses the canonical three-line brief"
     );
 
     const rootState = harness.enforcementState.agents.get("chain-depth-0");
-    assert.equal(rootState.maxObservedSubtreeDepth, 3);
+    assert.equal(rootState.maxObservedSubtreeDepth, 2);
 
     // Part 2: persist state emitted by this exact plugin execution, then cold-resume
     // every level. No external benchmark artifact or pre-existing DSH session is used.
-    const tempDir = mkdtempSync(join(tmpdir(), "dsh-depth3-state-e2e-"));
+    const tempDir = mkdtempSync(join(tmpdir(), "dsh-depth2-state-e2e-"));
     try {
-      const resumedHarness = createDshRuntimeHarness({ maxDepth: 3 });
-      for (let d = 0; d <= 3; d += 1) {
+      const resumedHarness = createDshRuntimeHarness();
+      for (let d = 0; d <= 2; d += 1) {
         const liveAgent = chain[d];
         const sessionFile = join(tempDir, `${liveAgent.id}.session.jsonl`);
         const lines = [
@@ -660,7 +695,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         assert.equal(resumedState.depth, d);
         assert.equal(resumedState.role, liveAgent.runtimeDelegationContext.role);
         if (d === 0) {
-          assert.equal(resumedState.maxObservedSubtreeDepth, 3);
+          assert.equal(resumedState.maxObservedSubtreeDepth, 2);
         }
       }
     } finally {
@@ -669,7 +704,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
   });
 
   it("Scenario C (Parallel coordination): launches 3 independent fronts concurrently with overlapping lifecycle timestamps and peakConcurrency >= 3", async () => {
-    const harness = createDshRuntimeHarness({ maxActiveSubagents: 20 });
+    const harness = createDshRuntimeHarness();
     const coordinator = await createDelegatedSessionAgent(harness, {
       id: "coord-parallel-1",
       depth: 1,
@@ -802,7 +837,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
   });
 
   it("Scenario D2 (Recursive scope enforcement): rejects a false single-front close, then completes after dispatching depth-2 subfronts", async () => {
-    const harness = createDshRuntimeHarness({ maxDepth: 3 });
+    const harness = createDshRuntimeHarness({ maxDepth: 2 });
     const root = await harness.createSessionAgent({
       id: "recursive-scope-root",
       depth: 0,
@@ -829,7 +864,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(coordinatorState.hasDivisibleScope, true);
     assert.match(
       coordinator.session.messages[0].content,
-      /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/3 ROLE=coordinator\]/
+      /\[WORKFLOWS DELEGATION GUIDANCE — DEPTH=1\/2 ROLE=coordinator\]/
     );
 
     declareWorkfronts(coordinator, 1, ["parser_front"]);
@@ -948,15 +983,15 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     // resolves the work to one indivisible front.
     const singleFrontCoordinator = await createDelegatedSessionAgent(harness, {
       id: "enf-single-front",
-      depth: 2,
-      prompt: "mode=DELIVER depth=2\nfront=single_front\nrole=coordinator\nRole: Coordinator. Multiple independent fronts were considered.",
+      depth: 1,
+      prompt: "mode=DELIVER depth=1\nfront=single_front\nrole=coordinator\nRole: Coordinator. Multiple independent fronts were considered.",
     });
     declareWorkfronts(singleFrontCoordinator, 1, ["combined_migration"]);
     await harness.ctx.emit("agent/pre-step", { agent: singleFrontCoordinator, step: 0 });
     await harness.ctx.emit("agent/turn-stopping", {
       agent: singleFrontCoordinator,
       turn: {
-        text: "workfronts etapa=1 ids=combined_migration\ntopologia etapa=1 frentes=combined_migration paralelas=1 despachados=0 profundidade=2 nao_divididas=combined_migration:unica",
+        text: "workfronts etapa=1 ids=combined_migration\ntopologia etapa=1 frentes=combined_migration paralelas=1 despachados=0 profundidade=1 nao_divididas=combined_migration:unica",
       },
     });
     assert.equal(singleFrontCoordinator.steeredMessages.length, 0);
@@ -1350,10 +1385,10 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(childAgent.depth, 1, "a valid plan should permit the assigned child");
   });
 
-  it("Scenario G (Recursive inline plan admission): depth-one and depth-two plans authorize same-response child calls without weakening the principal boundary", async () => {
+  it("Scenario G (Recursive inline plan admission): depth-one plans authorize same-response child calls without weakening the principal boundary", async () => {
     const harness = createDshRuntimeHarness();
 
-    for (const depth of [1, 2]) {
+    for (const depth of [1]) {
       const parent = await harness.createSessionAgent({
         id: `inline-plan-depth-${depth}`,
         depth,
@@ -2514,8 +2549,8 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     ]);
   });
 
-  it("Scenario G (Reviewer hierarchy): only reviewer children are admitted, reviewer read-only state persists through admission, and depth 3 is terminal", async () => {
-    const harness = createDshRuntimeHarness({ maxDepth: 3 });
+  it("Scenario G (Reviewer hierarchy): only reviewer children are admitted, reviewer read-only state persists through admission, and depth 2 is terminal", async () => {
+    const harness = createDshRuntimeHarness({ maxDepth: 2 });
     const root = await harness.createSessionAgent({
       id: "reviewer-hierarchy-root",
       depth: 0,
@@ -2620,23 +2655,23 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       assert.equal(write.info.code, "REVIEWER_READ_ONLY_TOOL_DENIED");
       assert.equal(writeNextCalls, 0, "reviewer writes are denied before next()");
 
-      const plannedFront = depth < 3
+      const plannedFront = depth < 2
         ? `reviewer_depth_${depth + 1}`
         : "reviewer_depth_limit_probe";
       declareWorkfronts(reviewer, 1, [plannedFront]);
 
-      if (depth === 3) {
+      if (depth === 2) {
         const childAtLimit = await harness.ctx.emit(
           "tools/pre-execute",
           {
             agent: reviewer,
             name: "subagent",
             arguments: {
-              prompt: delegatedBrief("DELIVER", 4, plannedFront, "reviewer"),
+              prompt: delegatedBrief("DELIVER", 3, plannedFront, "reviewer"),
             },
           },
           async () => {
-            throw new Error("depth-3 reviewer must not create a depth-4 child");
+            throw new Error("depth-2 reviewer must not create a depth-3 child");
           }
         );
         assert.equal(childAtLimit.kind, "deny");
@@ -2644,7 +2679,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         await harness.ctx.emit("agent/turn-stopping", {
           agent: reviewer,
           turn: {
-            text: `workfronts etapa=1 ids=${plannedFront}\ntopologia etapa=1 frentes=${plannedFront} paralelas=1 despachados=0 profundidade=3 nao_divididas=${plannedFront}:limite_profundidade`,
+            text: `workfronts etapa=1 ids=${plannedFront}\ntopologia etapa=1 frentes=${plannedFront} paralelas=1 despachados=0 profundidade=2 nao_divididas=${plannedFront}:limite_profundidade`,
           },
         });
         return;
@@ -2669,7 +2704,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
         assert.equal(rejectedChild.kind, "deny");
         assert.equal(
           rejectedChild.info.code,
-          childRole === "coordinator" && depth + 1 === 3
+          childRole === "coordinator" && depth + 1 === 2
             ? "INVALID_DELEGATION_ROLE"
             : "REVIEWER_CHILD_ROLE_REQUIRED"
         );
@@ -2711,106 +2746,167 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(harness.enforcementState.violations.length, 0);
     assert.equal(
       harness.enforcementState.delegations.filter((entry) => entry.role === "reviewer").length,
-      3,
-      "reviewer role persists for native starts through the terminal depth-3 child"
+      2,
+      "reviewer role persists through the terminal depth-2 child"
     );
   });
 
-  it("Scenario G (Mission active cap): concurrent reservations share a hard 20-agent mission limit before next()", async () => {
-    assert.equal(ABSOLUTE_MAX_ACTIVE_SUBAGENTS, 20);
-    const harness = createDshRuntimeHarness({ maxActiveSubagents: 999 });
+  it("Scenario G (Mission cumulative delegation): settles more than 20 starts across stages without activation denial", async () => {
+    assert.equal(ABSOLUTE_MAX_ACTIVE_SUBAGENTS, 999);
+    const harness = createDshRuntimeHarness();
     const root = await harness.createSessionAgent({
-      id: "active-cap-root",
+      id: "cumulative-cap-root",
       depth: 0,
-      prompt: "$workflows mode=DELIVER\nA mission exceeding the active-agent ceiling.",
+      prompt: "$workflows mode=DELIVER\nDispatch three coordinated fronts across sequential stages.",
     });
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
-    assert.equal(root.runtimeDelegationContext.maxActiveSubagents, 20);
-    const coordinatorFronts = Array.from({ length: 4 }, (_, index) => `cap_coordinator_${index + 1}`);
+    assert.equal(harness.subagentsService.config.maxActiveSubagents.get(), 999);
+
+    const coordinatorFronts = ["cumulative_branch_a", "cumulative_branch_b", "cumulative_branch_c"];
     declareWorkfronts(root, 1, coordinatorFronts);
-
-    let releaseLeafStarts;
-    const holdLeafStarts = new Promise((resolveHold) => {
-      releaseLeafStarts = resolveHold;
-    });
-    let resolveSixteenLeafStarts;
-    const sixteenLeafStarts = new Promise((resolveStarts) => {
-      resolveSixteenLeafStarts = resolveStarts;
-    });
-    let leafStarts = 0;
-    const coordinatorRuns = coordinatorFronts.map((front, coordinatorIndex) =>
-      harness.spawnSubagent(root, {
-        childId: `active-cap-coordinator-${coordinatorIndex + 1}`,
-        prompt: delegatedBrief("DELIVER", 1, front, "coordinator"),
-        workFn: async (coordinator) => {
-          assert.equal(coordinator.runtimeDelegationContext.maxActiveSubagents, 20);
-          const leafFronts = Array.from(
-            { length: 4 },
-            (_, index) => `cap_leaf_${coordinatorIndex + 1}_${index + 1}`
-          );
-          declareWorkfronts(coordinator, 2, leafFronts);
-
-          const leaves = leafFronts.map((leafFront, leafIndex) =>
-            harness.spawnSubagent(coordinator, {
-              childId: `active-cap-leaf-${coordinatorIndex + 1}-${leafIndex + 1}`,
-              prompt: delegatedBrief("DELIVER", 2, leafFront, "executor"),
-              workFn: async () => {
-                leafStarts += 1;
-                if (leafStarts === 16) resolveSixteenLeafStarts();
-                await holdLeafStarts;
-                return "completed";
-              },
-            })
-          );
-
-          await sixteenLeafStarts;
-          const settledLeaves = await Promise.all(leaves);
-          return { settledLeaves: settledLeaves.length };
-        },
-      })
+    const coordinatorRuns = await Promise.all(
+      coordinatorFronts.map((front, branchIndex) =>
+        harness.spawnSubagent(root, {
+          childId: `cumulative-coordinator-${branchIndex + 1}`,
+          prompt: delegatedBrief("DELIVER", 1, front, "coordinator"),
+          workFn: async (coordinator) => {
+            const coordinatorState = harness.enforcementState.agents.get(coordinator.id);
+            for (let stage = 1; stage <= 6; stage += 1) {
+              const fronts = Array.from(
+                { length: 3 },
+                (_, index) => `cumulative_branch_${branchIndex + 1}_stage_${stage}_front_${index + 1}`
+              );
+              declareWorkfronts(coordinator, stage, fronts);
+              const runs = await Promise.all(
+                fronts.map((childFront, index) =>
+                  harness.spawnSubagent(coordinator, {
+                    childId: `cumulative-branch-${branchIndex + 1}-stage-${stage}-child-${index + 1}`,
+                    prompt: delegatedBrief("DELIVER", 2, childFront, "executor"),
+                    workFn: async () => `completed-${stage}-${index + 1}`,
+                  })
+                )
+              );
+              assert.equal(runs.length, 3);
+              assert.ok(runs.every((run) => run.childAgent.status === "inactive"));
+              const stageStarts = harness.enforcementState.delegations.filter(
+                (entry) => entry.parentId === coordinator.id && entry.planStage === stage
+              );
+              assert.equal(stageStarts.length, 3);
+              assert.ok(stageStarts.every((entry) => entry.status === "completed"));
+              await harness.ctx.emit("agent/turn-stopping", {
+                agent: coordinator,
+                turn: {
+                  text: `topologia etapa=${stage} frentes=${fronts.join(",")} paralelas=3 despachados=3 profundidade=2 nao_divididas=nenhuma`,
+                },
+              });
+              assert.equal(coordinatorState.completedWorkfrontStages.has(stage), true);
+            }
+            return "six stages settled";
+          },
+        })
+      )
     );
-
-    await sixteenLeafStarts;
-    assert.equal(leafStarts, 16);
-    assert.equal(harness.enforcementState.activeSubagentCount, 20);
-    assert.equal(harness.enforcementState.peakConcurrency, 20);
-
-    declareWorkfronts(root, 1, ["cap_overflow"]);
-    let overflowNextCalls = 0;
-    const overflow = await harness.ctx.emit(
-      "tools/pre-execute",
-      {
-        agent: root,
-        name: "subagent",
-        arguments: {
-          prompt: delegatedBrief("DELIVER", 1, "cap_overflow", "executor"),
-        },
+    assert.ok(coordinatorRuns.every((run) => run.output === "six stages settled"));
+    await harness.ctx.emit("agent/turn-stopping", {
+      agent: root,
+      turn: {
+        text: `topologia etapa=1 frentes=${coordinatorFronts.join(",")} paralelas=3 despachados=3 profundidade=1 nao_divididas=nenhuma`,
       },
-      async () => {
-        overflowNextCalls += 1;
-        return { kind: "allow" };
-      }
-    );
-    assert.equal(overflow.kind, "deny");
-    assert.equal(overflow.info.code, "ACTIVATION_LIMIT_REACHED");
-    assert.equal(overflowNextCalls, 0, "the 21st root-wide admission is blocked before next()");
+    });
 
-    releaseLeafStarts();
-    const settledCoordinators = await Promise.all(coordinatorRuns);
-    assert.equal(
-      settledCoordinators.reduce((total, coordinator) => total + coordinator.output.settledLeaves, 0),
-      16
+    assert.equal(harness.enforcementState.delegations.length, 57);
+    assert.ok(
+      harness.enforcementState.delegations.every((entry) => entry.status === "completed"),
+      "every start across all six stages settles before the mission closes"
     );
     assert.equal(harness.enforcementState.activeSubagentCount, 0);
     assert.equal(
-      harness.enforcementState.delegations.filter((entry) => entry.status === "completed").length,
-      20,
-      "four coordinators plus four active children each share one mission root"
+      harness.enforcementState.toolBlocks.some(
+        (block) => block.code === "ACTIVATION_LIMIT_REACHED"
+      ),
+      false,
+      "the plugin does not block the mission with ACTIVATION_LIMIT_REACHED"
     );
   });
 
-  it("Scenario G (Sibling branches and failed lifecycle): shares the active cap across two branches, denies before start, and records failed end status", async () => {
-    const harness = createDshRuntimeHarness({ maxActiveSubagents: 20 });
+  it("Scenario G (Recursive front advisory): a fourth recursive subfront in each stage remains advisory-only", async () => {
+    const harness = createDshRuntimeHarness();
+    const coordinator = await createDelegatedSessionAgent(harness, {
+      id: "recursive-limit-coordinator",
+      depth: 1,
+      prompt: "mode=DELIVER depth=1\nfront=recursive_limit_mission\nrole=coordinator\nSplit each stage into independent subfronts.",
+    });
+
+    for (const stage of [1, 2]) {
+      const fronts = Array.from(
+        { length: 4 },
+        (_, index) => `recursive_stage_${stage}_front_${index + 1}`
+      );
+      const planText = `workfronts etapa=${stage} ids=${fronts.join(",")}`;
+      coordinator.session.messages.push({ role: "assistant", content: planText });
+      const advisoriesBefore = advisoryEntriesFor(
+        harness.enforcementState,
+        "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED",
+        coordinator.id
+      ).length;
+      await harness.ctx.emit("agent/turn-stopping", {
+        agent: coordinator,
+        turn: { text: planText },
+      });
+      const stageAdvisories = advisoryEntriesFor(
+        harness.enforcementState,
+        "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED",
+        coordinator.id
+      ).slice(advisoriesBefore);
+      assert.equal(stageAdvisories.length, 1);
+      assert.match(stageAdvisories[0].reason, new RegExp(`etapa=${stage}`));
+      assert.equal(coordinator.steeredMessages.length, 0);
+      if (stage === 1) {
+        // Stage ordering still gates a later stage while stage 1 is open, so only
+        // the first plan is opened here; the point is that the front ceiling alone
+        // never drops it.
+        assert.deepEqual(
+          harness.enforcementState.agents
+            .get(coordinator.id)
+            ?.workfrontPlans?.get(stage)?.ids,
+          fronts,
+          `the oversize plan for stage ${stage} still registers so the stage can close`
+        );
+      }
+
+      const runs = await Promise.all(
+        fronts.map((front, index) =>
+          harness.spawnSubagent(coordinator, {
+            childId: `recursive-stage-${stage}-child-${index + 1}`,
+            prompt: delegatedBrief("DELIVER", 2, front, "executor"),
+            workFn: async (child) => {
+              assert.equal(child.depth, 2);
+              return `completed-${stage}-${index + 1}`;
+            },
+          })
+        )
+      );
+      assert.equal(runs.length, 4);
+      assert.ok(runs.every((run) => run.output.startsWith(`completed-${stage}-`)));
+      assert.equal(harness.enforcementState.activeSubagentCount, 0);
+      assert.equal(
+        harness.enforcementState.delegations.filter(
+          (entry) => entry.parentId === coordinator.id && entry.childId.startsWith(`recursive-stage-${stage}-`)
+        ).length,
+        4,
+        `all four fronts, including the fourth, start in stage ${stage}`
+      );
+      assert.equal(
+        harness.enforcementState.toolBlocks.some(
+          (block) => block.code === "RECURSIVE_SUBFRONT_LIMIT_EXCEEDED"
+        ),
+        false
+      );
+    }
+  });
+
+  it("Scenario G (Sibling branches and failed lifecycle): permits more than 20 active workers and records failed end status", async () => {
+    const harness = createDshRuntimeHarness();
     const root = await harness.createSessionAgent({
       id: "sibling-cap-root",
       depth: 0,
@@ -2892,29 +2988,17 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       });
     });
     await leafAttemptsExamined;
-    assert.equal(leafStartCount, 7, "seven leaf reservations fit beside thirteen active depth-one children");
-    assert.equal(leafDenials.length, 1);
-    assert.equal(leafDenials[0].code, "ACTIVATION_LIMIT_REACHED");
-    assert.equal(harness.enforcementState.activeSubagentCount, 20, "the failed eighth leaf never starts");
-    assert.equal(harness.enforcementState.peakConcurrency, 20);
-    assert.equal(
-      harness.enforcementState.delegations.some((entry) => entry.childId === leafDenials[0].childId),
-      false,
-      "capacity denial creates no start record"
-    );
+    assert.equal(leafStartCount, 8, "all eight recursive workers start beside thirteen active depth-one children");
+    assert.equal(leafDenials.length, 0);
+    assert.equal(harness.enforcementState.activeSubagentCount, 21);
+    assert.equal(harness.enforcementState.peakConcurrency, 21);
 
     releaseLeaves();
-    await Promise.all(leafRuns);
+    const settledLeaves = await Promise.all(leafRuns);
+    assert.ok(settledLeaves.every((run) => run?.childAgent?.status === "inactive"));
     releaseRootChildren();
     await Promise.all(rootRuns);
-    assert.equal(harness.enforcementState.activeSubagentCount, 0, "the shared slot is released before retrying the remaining front");
-    const remainingFront = leafDenials[0];
-    const retriedFront = await harness.spawnSubagent(remainingFront.parent, {
-      childId: `${remainingFront.childId}-retry`,
-      prompt: delegatedBrief("DELIVER", 2, remainingFront.frontId, "executor"),
-      workFn: async () => "completed",
-    });
-    assert.equal(retriedFront.output, "completed", "the remaining planned front dispatches after capacity is released");
+    assert.equal(harness.enforcementState.activeSubagentCount, 0, "the shared wave is fully settled before the next stage");
     await harness.ctx.emit("agent/turn-stopping", {
       agent: root,
       turn: {
@@ -2940,7 +3024,13 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(failedRun.status, "failed", "native end status is retained as failed");
     assert.equal(failedRun.stopReason, "failed");
     assert.equal(harness.enforcementState.activeSubagentCount, 0, "failed and completed runs release their active slots");
-    assert.equal(harness.enforcementState.delegations.length, 22, "successful starts can exceed the active ceiling across later waves");
+    assert.equal(harness.enforcementState.delegations.length, 22, "successful starts can exceed 20 across the completed waves");
+    assert.equal(
+      harness.enforcementState.toolBlocks.some(
+        (block) => block.code === "ACTIVATION_LIMIT_REACHED"
+      ),
+      false
+    );
   });
 
   it("Scenario F (Atomic-task behavior): completes single-front indivisible task directly in 1 turn with 0 subagents and 0 enforcement steers", async () => {
@@ -3089,9 +3179,9 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(planningNextCalls, 0, "PLANNING still blocks delegation before native start");
   });
 
-  it("Scenario G (Capacity, depth=2 workers, and depth boundaries): enforces ActivationPool limit, exhausts the single worker route, stops a depth=2 worker and its active child through AgentRegistry/cancel/interruptByParent, blocks depth=4, and checks backend capability", async () => {
-    // 1. Exhausted ActivationPool capacity rejects immediately without queueing
-    const capHarness = createDshRuntimeHarness({ maxActiveSubagents: 2 });
+  it("Scenario G (Capacity, worker route, and depth boundaries): settles a wave, exhausts the single worker route, blocks depth=3, and checks backend capability", async () => {
+    // 1. The default 999-agent harness settles a complete wave without a cumulative cap.
+    const capHarness = createDshRuntimeHarness();
     const capRoot = await capHarness.createSessionAgent({
       id: "cap-root",
       depth: 0,
@@ -3099,41 +3189,32 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     });
     await capHarness.ctx.emit("agent/pre-step", { agent: capRoot, step: 0 });
 
-    declareWorkfronts(capRoot, 1, ["cap_child_1", "cap_child_2", "cap_child_3"]);
-
-    let releaseSlots;
-    const holdPromise = new Promise((r) => {
-      releaseSlots = r;
-    });
-
-    const p1 = capHarness.spawnSubagent(capRoot, {
-      childId: "cap-c1",
-      prompt: delegatedBrief("DELIVER", 1, "cap_child_1", "Role: Worker"),
-      workFn: () => holdPromise,
-    });
-    const p2 = capHarness.spawnSubagent(capRoot, {
-      childId: "cap-c2",
-      prompt: delegatedBrief("DELIVER", 1, "cap_child_2", "Role: Worker"),
-      workFn: () => holdPromise,
-    });
-
-    await new Promise((r) => setTimeout(r, 15));
-    await assert.rejects(
-      () =>
+    const capFronts = ["cap_child_1", "cap_child_2", "cap_child_3"];
+    declareWorkfronts(capRoot, 1, capFronts);
+    const capRuns = await Promise.all(
+      capFronts.map((front, index) =>
         capHarness.spawnSubagent(capRoot, {
-          childId: "cap-c3-overflow",
-          prompt: delegatedBrief("DELIVER", 1, "cap_child_3", "Role: Worker"),
-        }),
-      (err) => err.code === "ACTIVATION_LIMIT_REACHED"
+          childId: `cap-c${index + 1}`,
+          prompt: delegatedBrief("DELIVER", 1, front, "executor"),
+          workFn: async () => `completed-${front}`,
+        })
+      )
     );
-    releaseSlots();
-    await Promise.all([p1, p2]);
+    assert.equal(capRuns.length, 3);
+    assert.equal(capHarness.enforcementState.activeSubagentCount, 0);
+    assert.ok(capRuns.every((run) => run.childAgent.status === "inactive"));
     await capHarness.ctx.emit("agent/turn-stopping", {
       agent: capRoot,
       turn: {
-        text: "topologia etapa=1 frentes=cap_child_1,cap_child_2,cap_child_3 paralelas=2 despachados=2 profundidade=1 nao_divididas=cap_child_3:capacidade",
+        text: "topologia etapa=1 frentes=cap_child_1,cap_child_2,cap_child_3 paralelas=3 despachados=3 profundidade=1 nao_divididas=nenhuma",
       },
     });
+    assert.equal(
+      capHarness.enforcementState.toolBlocks.some(
+        (block) => block.code === "ACTIVATION_LIMIT_REACHED"
+      ),
+      false
+    );
 
     // 2. Worker routing: one fixed route, hard failure stops the pool, depth=0 steer
     assert.deepEqual(DEFAULT_WORKER_PROVIDERS, EXPECTED_WORKER_PROVIDERS);
@@ -3144,8 +3225,6 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(shouldUseWorkerPool(1, false, false), true);
     assert.equal(shouldUseWorkerPool(2, false, false), true);
     assert.equal(shouldUseWorkerPool(2, true, true), true);
-    assert.equal(shouldUseWorkerPool(3, false, false), true);
-    assert.equal(shouldUseWorkerPool(3, false, false), true);
     assert.equal(typeof capHarness.agents.get, "function");
     assert.equal(typeof capHarness.agents.list, "function");
     assert.equal(typeof capHarness.agents.roots, "function");
@@ -3193,41 +3272,36 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     );
 
     declareWorkfronts(depthOneCoordinator, 1, ["provider_rotation"]);
-    const { childAgent: providerWorker } = await capHarness.spawnSubagent(depthOneCoordinator, {
+    let releaseActiveWorker;
+    let announceActiveWorker;
+    const activeWorkerGate = new Promise((resolveGate) => {
+      releaseActiveWorker = resolveGate;
+    });
+    const activeWorkerStarted = new Promise((resolveStarted) => {
+      announceActiveWorker = resolveStarted;
+    });
+    const activeWorkerRun = capHarness.spawnSubagent(depthOneCoordinator, {
       childId: "provider-worker-2",
-      prompt: "mode=DELIVER depth=2\nfront=provider_rotation\nrole=coordinator\nRole: Coordinator for the worker failure subtree",
-    });
-    const workerRoute = await capHarness.ctx.emit(
-      "agent/request",
-      { agent: providerWorker, turn: null, step: 0 },
-      async () => brainSeed
-    );
-    assert.deepEqual(workerRoute, EXPECTED_WORKER_PROVIDERS[0]);
-
-    let releaseActiveChild;
-    let announceActiveChild;
-    const activeChildGate = new Promise((resolveGate) => {
-      releaseActiveChild = resolveGate;
-    });
-    const activeChildStarted = new Promise((resolveStarted) => {
-      announceActiveChild = resolveStarted;
-    });
-    const activeChildRun = capHarness.spawnSubagent(providerWorker, {
-      childId: "provider-active-child",
-      prompt: "mode=DELIVER depth=3\nfront=active_child\nrole=executor\nRole: Executor for Front active_child",
-      workFn: async (child) => {
-        announceActiveChild(child);
-        await activeChildGate;
-        return "child completed after the cancellation assertion";
+      prompt: "mode=DELIVER depth=2\nfront=provider_rotation\nrole=executor\nRole: Executor for the active worker front",
+      workFn: async (worker) => {
+        const workerRoute = await capHarness.ctx.emit(
+          "agent/request",
+          { agent: worker, turn: null, step: 0 },
+          async () => brainSeed
+        );
+        assert.deepEqual(workerRoute, EXPECTED_WORKER_PROVIDERS[0]);
+        announceActiveWorker(worker);
+        await activeWorkerGate;
+        return "depth-2 worker completed after the cancellation assertion";
       },
     });
-    const activeWorkerChild = await activeChildStarted;
+    const activeWorkerChild = await activeWorkerStarted;
 
     const failProvider = (provider) =>
       capHarness.ctx.emit(
         "agent/request-error",
         {
-          agent: providerWorker,
+          agent: depthOneCoordinator,
           turn: null,
           step: 0,
           provider,
@@ -3267,7 +3341,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       (call) => call.childSessionId === activeWorkerChild.id
     );
     assert.ok(childControl, "the child must be stopped through subagents.interruptByParent");
-    assert.equal(childControl.parentSessionId, providerWorker.id);
+    assert.equal(childControl.parentSessionId, depthOneCoordinator.id);
     assert.equal(childControl.mode, "continuable");
     assert.ok(
       activeWorkerChild.cancelCalls.length > 0,
@@ -3280,31 +3354,31 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       ),
       "depth=0 must be steered with the worker quota exhaustion notice"
     );
-    declareWorkfronts(providerWorker, 1, ["after_worker_exhaustion"]);
+    declareWorkfronts(depthOneCoordinator, 2, ["after_worker_exhaustion"]);
     await assert.rejects(
       () =>
-        capHarness.executeTool(providerWorker, "subagent", {
-          prompt: delegatedBrief("DELIVER", 3, "after_worker_exhaustion", "Role: Executor"),
+        capHarness.executeTool(depthOneCoordinator, "subagent", {
+          prompt: delegatedBrief("DELIVER", 2, "after_worker_exhaustion", "Role: Executor"),
         }),
       (err) => err.code === "ALL_WORKER_PROVIDERS_EXHAUSTED"
     );
-    releaseActiveChild();
-    await activeChildRun;
+    releaseActiveWorker();
+    await activeWorkerRun;
 
-    // 3. A terminal depth-3 coordinator cannot create a child at depth 4.
-    const depthHarness = createDshRuntimeHarness({ maxDepth: 3 });
-    const d3Agent = await createDelegatedSessionAgent(depthHarness, {
-      id: "d3-cutoff-agent",
-      depth: 3,
-      prompt: delegatedBrief("DELIVER", 3, "terminal_work", "Role: Executor"),
+    // 3. A terminal depth-2 worker cannot create a child at depth 3.
+    const depthHarness = createDshRuntimeHarness();
+    const depthTwoAgent = await createDelegatedSessionAgent(depthHarness, {
+      id: "depth-two-cutoff-agent",
+      depth: 2,
+      prompt: delegatedBrief("DELIVER", 2, "terminal_work", "Role: Executor"),
     });
-    declareWorkfronts(d3Agent, 1, ["depth_limit_probe"]);
-    await depthHarness.ctx.emit("agent/pre-step", { agent: d3Agent, step: 0 });
+    declareWorkfronts(depthTwoAgent, 1, ["depth_limit_probe"]);
+    await depthHarness.ctx.emit("agent/pre-step", { agent: depthTwoAgent, step: 0 });
     const startsBeforeDepthLimit = depthHarness.enforcementState.delegations.length;
     await assert.rejects(
       () =>
-        depthHarness.executeTool(d3Agent, "subagent", {
-          prompt: delegatedBrief("DELIVER", 4, "depth_limit_probe", "Role: Executor"),
+        depthHarness.executeTool(depthTwoAgent, "subagent", {
+          prompt: delegatedBrief("DELIVER", 3, "depth_limit_probe", "Role: Executor"),
         }),
       (err) =>
         err.name === "SubagentDepthError" && err.code === "DEPTH_LIMIT_REACHED"
@@ -3312,7 +3386,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(
       depthHarness.enforcementState.delegations.length,
       startsBeforeDepthLimit,
-      "a depth-4 child attempt is denied before native start"
+      "a depth-3 child attempt is denied before native start"
     );
 
     // 4. Unsupported delegation backend capability check (depthLimit: false rejected)
@@ -3356,17 +3430,17 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.deepEqual(effective, { value: "original", rewritten: true });
   });
 
-  it("Scenario G (Runtime hard ceiling): keeps depth=3 terminal even when the native service advertises depth=4 and cancels an over-depth start", async () => {
-    const harness = createDshRuntimeHarness({ maxDepth: 4 });
+  it("Scenario G (Runtime depth backstop): blocks depth 3 from a terminal depth-2 worker and cancels a bypassed over-depth start", async () => {
+    const harness = createDshRuntimeHarness();
     const root = await harness.createSessionAgent({
       id: "over-depth-root",
       depth: 0,
-      prompt: "$workflows mode=DELIVER\nVerify the runtime's absolute depth ceiling.",
+      prompt: "$workflows mode=DELIVER\nVerify the runtime's depth-two cutoff.",
     });
     await harness.ctx.emit("agent/pre-step", { agent: root, step: 0 });
 
     let terminal = root;
-    for (let depth = 1; depth <= 3; depth += 1) {
+    for (let depth = 1; depth <= 2; depth += 1) {
       const front = `ceiling_front_${depth}`;
       declareWorkfronts(terminal, depth, [front]);
       const { childAgent } = await harness.spawnSubagent(terminal, {
@@ -3375,35 +3449,35 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
           "DELIVER",
           depth,
           front,
-          depth < 3 ? "Role: Coordinator" : "Role: Executor"
+          depth < 2 ? "Role: Coordinator" : "Role: Executor"
         ),
       });
       terminal = childAgent;
     }
 
-    assert.equal(terminal.depth, 3);
-    declareWorkfronts(terminal, 4, ["blocked_depth_4"]);
+    assert.equal(terminal.depth, 2);
+    declareWorkfronts(terminal, 1, ["blocked_depth_3"]);
     await assert.rejects(
       () =>
         harness.spawnSubagent(terminal, {
           childId: "blocked-by-plugin-before-start",
-          prompt: delegatedBrief("DELIVER", 4, "blocked_depth_4", "Role: Executor"),
+          prompt: delegatedBrief("DELIVER", 3, "blocked_depth_3", "Role: Executor"),
         }),
       (error) => error.code === "DEPTH_LIMIT_REACHED",
-      "the plugin's absolute ceiling stays at three despite a native depth-four setting"
+      "the plugin blocks the first child beyond configured maxDepth=2"
     );
 
-    const bypassPrompt = delegatedBrief("DELIVER", 4, "unadmitted_depth_4", "Role: Executor");
+    const bypassPrompt = delegatedBrief("DELIVER", 3, "unadmitted_depth_3", "Role: Executor");
     const bypassChild = {
-      id: "bypassed-depth-four-child",
+      id: "bypassed-depth-three-child",
       parentId: terminal.id,
-      depth: 4,
+      depth: 3,
       status: "running",
       state: "running",
       session: {
         header: {
-          id: "bypassed-depth-four-child",
-          delegationDepth: 4,
+          id: "bypassed-depth-three-child",
+          delegationDepth: 3,
           parentSession: terminal.id,
         },
         messages: [{ role: "user", content: bypassPrompt }],
@@ -3420,19 +3494,19 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       },
     };
     await harness.ctx.emit("subagent/start", {
-      runId: "bypassed-depth-four-run",
+      runId: "bypassed-depth-three-run",
       childId: bypassChild.id,
       parentId: terminal.id,
       parent: terminal,
       child: bypassChild,
       prompt: bypassPrompt,
-      depth: 4,
+      depth: 3,
     });
     assert.ok(bypassChild.interrupts > 0, "an over-depth native start is interrupted");
     assert.ok(bypassChild.cancellations > 0, "an over-depth native start is cancelled");
     assert.equal(bypassChild.status, "inactive");
     await harness.ctx.emit("subagent/end", {
-      runId: "bypassed-depth-four-run",
+      runId: "bypassed-depth-three-run",
       childId: bypassChild.id,
       parentId: terminal.id,
       status: "cancelled",
@@ -3560,19 +3634,24 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       });
       await harness1.spawnSubagent(parent1, {
         childId: "persist-child-2b",
-        prompt: delegatedBrief("DELIVER", 2, "persist_child_2b", "Role: Coordinator"),
+        prompt: delegatedBrief("DELIVER", 2, "persist_child_2b", "Role: Executor"),
         workFn: async (c2b) => {
-          declareWorkfronts(c2b, 1, ["persist_grandchild_3"]);
-          await harness1.spawnSubagent(c2b, {
-            childId: "persist-grandchild-3",
-            prompt: delegatedBrief("DELIVER", 3, "persist_grandchild_3", "Role: Executor"),
-          });
+          declareWorkfronts(c2b, 1, ["persist_terminal_work"]);
+          const startsBeforeDepthAttempt = harness1.enforcementState.delegations.length;
+          await assert.rejects(
+            () =>
+              harness1.executeTool(c2b, "subagent", {
+                prompt: delegatedBrief("DELIVER", 3, "persist_depth_limit_probe", "Role: Executor"),
+              }),
+            (error) => error.code === "DEPTH_LIMIT_REACHED"
+          );
+          assert.equal(harness1.enforcementState.delegations.length, startsBeforeDepthAttempt);
         },
       });
 
       const liveParentState =
         harness1.enforcementState.agents.get("persist-parent-1");
-      assert.equal(liveParentState.maxObservedSubtreeDepth, 3);
+      assert.equal(liveParentState.maxObservedSubtreeDepth, 2);
       parent1.session.appendPluginRecord("plugin:workflows/delegation-state", {
         depth: liveParentState.depth,
         mode: liveParentState.mode,
@@ -3627,7 +3706,7 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
       assert.equal(resumedState.depth, 1);
       assert.equal(resumedState.mode, "DELIVER");
       assert.equal(resumedState.actualDispatchedTotal, 2);
-      assert.equal(resumedState.maxObservedSubtreeDepth, 3);
+      assert.equal(resumedState.maxObservedSubtreeDepth, 2);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -4082,9 +4161,9 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
 });
 
 describe("Stage-local workfront and resumed-agent regressions", () => {
-  it("Scenario J (Stage-local depth): coordinator and reviewer start at etapa=3, register message-only plans, spawn through depth 3, and close the stage", async () => {
+  it("Scenario J (Stage-local depth): coordinator and reviewer start at etapa=3, register message-only plans, and close the stage at depth=2", async () => {
     for (const role of ["coordinator", "reviewer"]) {
-      const harness = createDshRuntimeHarness({ maxDepth: 3 });
+      const harness = createDshRuntimeHarness({ maxDepth: 2 });
       const root = await harness.createSessionAgent({
         id: `stage-three-root-${role}`,
         depth: 0,
@@ -4094,8 +4173,7 @@ describe("Stage-local workfront and resumed-agent regressions", () => {
       const rootFront = `stage_three_${role}_branch`;
       declareWorkfronts(root, 1, [rootFront]);
 
-      const depth2Role = role === "reviewer" ? "reviewer" : "coordinator";
-      const depth3Role = role === "reviewer" ? "reviewer" : "executor";
+      const depth2Role = role === "reviewer" ? "reviewer" : "executor";
       await harness.spawnSubagent(root, {
         childId: `stage-three-depth-1-${role}`,
         prompt: delegatedBrief("DELIVER", 1, rootFront, role),
@@ -4121,50 +4199,35 @@ describe("Stage-local workfront and resumed-agent regressions", () => {
             prompt: delegatedBrief("DELIVER", 2, depth2Front, depth2Role),
             workFn: async (depth2) => {
               const depth2State = harness.enforcementState.agents.get(depth2.id);
-              const depth3Front = `stage_three_${role}_depth_three`;
+              const terminalFront = `stage_three_${role}_depth_two`;
               depth2.session.messages.push({
                 role: "assistant",
-                content: `workfronts etapa=3 ids=${depth3Front}`,
+                content: `workfronts etapa=3 ids=${terminalFront}`,
               });
               await harness.ctx.emit("agent/pre-step", {
                 agent: depth2,
                 step: 1,
                 turn: 1,
               });
-              assert.deepEqual(depth2State.workfrontPlans.get(3)?.ids, [depth3Front]);
+              assert.deepEqual(depth2State.workfrontPlans.get(3)?.ids, [terminalFront]);
               assert.equal(depth2State.workfrontPlans.has(1), false);
               assert.equal(depth2State.workfrontPlans.has(2), false);
-
-              await harness.spawnSubagent(depth2, {
-                childId: `stage-three-depth-3-${role}`,
-                frontId: depth3Front,
-                prompt: delegatedBrief("DELIVER", 3, depth3Front, depth3Role),
-                workFn: async (depth3) => {
-                  const depth3State = harness.enforcementState.agents.get(depth3.id);
-                  depth3.session.messages.push({
-                    role: "assistant",
-                    content: `workfronts etapa=3 ids=${depth3Front}`,
-                  });
-                  await harness.ctx.emit("agent/pre-step", {
-                    agent: depth3,
-                    step: 1,
-                    turn: 1,
-                  });
-                  assert.deepEqual(depth3State.workfrontPlans.get(3)?.ids, [depth3Front]);
-                  await harness.ctx.emit("agent/turn-stopping", {
-                    agent: depth3,
-                    turn: {
-                      text: `topologia etapa=3 frentes=${depth3Front} paralelas=1 despachados=0 profundidade=3 nao_divididas=${depth3Front}:limite_profundidade`,
-                    },
-                  });
-                  assert.equal(depth3State.completedWorkfrontStages.has(3), true);
-                },
-              });
-
+              await assert.rejects(
+                () =>
+                  harness.executeTool(depth2, "subagent", {
+                    prompt: delegatedBrief(
+                      "DELIVER",
+                      3,
+                      "stage_three_depth_limit_probe",
+                      role === "reviewer" ? "reviewer" : "executor"
+                    ),
+                  }),
+                (error) => error.code === "DEPTH_LIMIT_REACHED"
+              );
               await harness.ctx.emit("agent/turn-stopping", {
                 agent: depth2,
                 turn: {
-                  text: `topologia etapa=3 frentes=${depth3Front} paralelas=1 despachados=1 profundidade=3 nao_divididas=nenhuma`,
+                  text: `topologia etapa=3 frentes=${terminalFront} paralelas=1 despachados=0 profundidade=2 nao_divididas=${terminalFront}:limite_profundidade`,
                 },
               });
               assert.equal(depth2State.completedWorkfrontStages.has(3), true);
@@ -4194,7 +4257,7 @@ describe("Stage-local workfront and resumed-agent regressions", () => {
   });
 
   it("Scenario K (Continuation start): reuses a depth-one child across local stages without stealing a sibling reservation or inflating parent dispatches", async () => {
-    const harness = createDshRuntimeHarness({ maxDepth: 3 });
+    const harness = createDshRuntimeHarness({ maxDepth: 2 });
     const root = await harness.createSessionAgent({
       id: "continuation-stage-root",
       depth: 0,
@@ -4379,7 +4442,7 @@ describe("Stage-local workfront and resumed-agent regressions", () => {
   });
 
   it("Scenario L (Cold resume): restores a depth-one agent whose first persisted plan is etapa=3", async () => {
-    const harness = createDshRuntimeHarness({ maxDepth: 3 });
+    const harness = createDshRuntimeHarness({ maxDepth: 2 });
     const root = await harness.createSessionAgent({
       id: "resume-stage-three-root",
       depth: 0,
@@ -4426,7 +4489,7 @@ describe("Stage-local workfront and resumed-agent regressions", () => {
     assert.ok(persistedState);
     assert.deepEqual(persistedState.data.workfrontPlans.map(([stage]) => stage), [3]);
 
-    const resumedHarness = createDshRuntimeHarness({ maxDepth: 3 });
+    const resumedHarness = createDshRuntimeHarness({ maxDepth: 2 });
     const resumedReviewer = await resumedHarness.createSessionAgent({
       id: liveReviewer.id,
       parentId: liveReviewer.parentId,
@@ -4442,7 +4505,7 @@ describe("Stage-local workfront and resumed-agent regressions", () => {
   });
 
   it("Scenario M (Parallel prompt reconciliation): real briefs swap provisional reservations onto their exact child IDs and roles", async () => {
-    const harness = createDshRuntimeHarness({ maxDepth: 3 });
+    const harness = createDshRuntimeHarness({ maxDepth: 2 });
     const root = await harness.createSessionAgent({
       id: "parallel-brief-root",
       depth: 0,

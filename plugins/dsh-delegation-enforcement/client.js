@@ -570,7 +570,7 @@ window.__ModuleLoader__.load({
               e.stopPropagation();
               setOpen((prev) => !prev);
             },
-            title: `Modelo dos subagentes (depth=1..3): ${activeRoute.provider}/${activeRoute.model} (${activeRoute.reasoningEffort || "max"})`,
+            title: `Modelo dos subagentes (depth=1..2): ${activeRoute.provider}/${activeRoute.model} (${activeRoute.reasoningEffort || "max"})`,
             "aria-label": "Selecionar modelo e reasoning effort dos subagentes",
             "data-testid": "subagent-model-selector-button",
             style: {
@@ -692,7 +692,7 @@ window.__ModuleLoader__.load({
                         color: "rgba(255, 255, 255, 0.9)",
                       },
                     },
-                    "Subagentes (depth 1–3)"
+                    "Subagentes (depth 1–2)"
                   ),
                   h(
                     "button",

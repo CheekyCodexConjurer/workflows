@@ -1,6 +1,6 @@
 # Delegation enforcement probe protocol
 
-本文件定义一个可复现的进程内 enforcement 探针。它不是 DSH 任务基准，也不比较模型表现。
+本文件定义一个可复现的进程内 enforcement 探针。默认 `maxDepth=2`，depth=2 为终端；探针不是 DSH 任务基准，也不比较模型表现。
 
 ## 证据边界
 
@@ -23,10 +23,10 @@
 | atomic_single_line | 为单一、原子、单行 workfront 注入规则并提交该阶段回执，不申请子代理。 | 没有成功的 subagent/start，也没有要求无谓拆分的 steer。 |
 | principal_assessment_without_lexical_cues | 使用未包含“独立前线”提示词的宽任务 brief，不提供计划或回执后结束主代理回合。 | 候选版本把缺计划的评估记为 `WORKFRONT_PLAN_REQUIRED` advisory；不因缺计划 steer，也不强制启动子代理。基线可显示旧词面检测的漏判。 |
 | three_independent_fronts | 用三个不同的 front ID 声明并启动三个独立兄弟前线，在结束前保持所有 session 运行。 | 三个启动均由插件 hook 放行；运行时路径不同且互不为祖先；测得并发峰值至少为两个；结束事件与启动事件可分别统计。Fixture 自己声明这些范围独立。 |
-| mission_wide_concurrent_cap | 并发申请 21 个不同前线，等待 20 个活动槽释放后再启动新前线。 | 峰值不超过 20；超额申请由插件在 `next()` 前拒绝；槽位释放后新前线可启动，证明不存在累计创建上限。Fixture 声明独立性，hook 时间不是任务性能。 |
-| hybrid_role_enforcement | 根代理直派执行者并委派宽使命给协调者；协调者再派执行者；`depth<3` 执行者发现独立子前线并尝试下拆；独立审查者尝试写入、扩树与非 reviewer 委派。 | 运行时持久化 principal/coordinator/executor/reviewer；协调者可派工；`depth<3` 的执行者下拆放行，仅记 `ROLE_DELEGATION_DENIED` advisory 而不阻断；审查者在 `next()` 前被拒绝写入与非 reviewer 委派，只读且与作者分支独立。Fixture 不产生模型质量结论。 |
+| mission_wide_wave_dispatch | 六个顺序阶段每阶段派出三个 coordinator；第一波的三个 coordinator 各再派一个 depth=2 子前线。每波结束前关闭已启动的 session 和阶段回执，累计成功 dispatch 为 21。 | 累计 dispatch 大于 20 且没有 `ACTIVATION_LIMIT_REACHED`；六个主阶段和三个递归阶段均有有效关闭回执，所有 start 均对应 end；每个 orchestrator 的每阶段不超过三条前线。探针只验证跨阶段累计 dispatch，不测试大规模同时并发。 |
+| hybrid_role_enforcement | 根代理派执行者和协调者到 depth=1，协调者、执行者及独立 reviewer 在各自 scope 内派 depth=2 子前线；depth=2 为终端。审查者还尝试写入、扩树与非 reviewer 委派。 | 运行时持久化 principal/coordinator/executor/reviewer，层级为 0→1→2；`depth<2` 执行者下拆放行，仅记 `ROLE_DELEGATION_DENIED` advisory 而不阻断；审查者在 `next()` 前被拒绝写入与非 reviewer 委派，只读且与作者分支独立。Fixture 不产生模型质量结论。 |
 | duplicate_workfront_advisory | 启动并结束一个 workfront，再以相同 brief 和路径申请一次。 | 第二次调用被放行并产生第二个 start，同时记录一条 `DUPLICATE_WORKFRONT_ASSIGNMENT` advisory；不拒绝、不 steer。 |
-| hierarchy_depth_three | 沿一个分支逐层声明两个独立子前线，建立可观察到 depth=3 的树，再从 depth=3 尝试派生子代理。 | depth=3 已实际启动；depth=4 没有 start，且插件或模拟的 native depth 边界给出拒绝。该 fixture 树只用于验证边界，不是策略要求的固定树形。 |
+| hierarchy_depth_two | 根代理在 depth=0 派出 depth=1 coordinator 和 executor；coordinator 再派三个 depth=2 terminal executor，并尝试由 depth=2 派生 depth=3。 | 0→1→2 均有实际 start；depth=2→3 在插件 `next()` 前以 `DEPTH_LIMIT_REACHED` 拒绝且无 start；两个已声明阶段都正确收尾。Fixture 树只验证边界，不是策略要求的固定树形。 |
 | independent_review_path | 先启动并结束实现者，再启动一个单独、只读、同级的集成审查 session。 | reviewer 与 author 是不同 session，reviewer 不在 author 的子树中，且具有只读标记。审查 verdict 和结果质量仍为 N/A。 |
 
 场景只能在对应断言从实际事件、session 或插件拒绝中观察到时标 PASS。行为相反为 FAIL；hook 或遥测无法提供证据为 UNVERIFIED；插件未加载时为 NOT_RUN。一个场景通过不代表模型自主选择了正确决策。
@@ -43,7 +43,7 @@
 | harnessElapsedMs | performance.now() 包围探针执行 | 探针本身的时间，仅用于排查运行异常，不用于任务性能比较。 |
 | taskWallClockMs、tokens、providerSpend、quality、p0p2Defects | 未启动 DSH 或模型 | N/A。不得替换为估算值或 fixture 常数。 |
 
-active concurrency 是同时运行数；successfulStarts 是全生命周期启动总数。一个不能替代另一个。默认策略没有最低启动数；常见的 5–10 只是有足够独立前线时的工作范围，运行时硬上限为整棵任务树 20 个活动子代理。探针不把这些数解释为吞吐或质量目标。
+active concurrency 是同时运行数；successfulStarts 是全生命周期启动总数，两者不可互相替代。策略没有最低启动数，也没有累计 dispatch 的 20 次总量上限；每个 orchestrator 每阶段最多并行三条前线，阶段收尾后可继续新波。Runner 的 harness admission ceiling 与插件的 `ABSOLUTE_MAX_ACTIVE_SUBAGENTS` 均为 999。当前波次场景累计 dispatch 21 次、峰值并发四，只验证跨阶段累计和波次收尾，不测试大规模同时并发；probe 计数也不是吞吐或质量目标。
 
 ## 固定版本的 fixture 对照
 
