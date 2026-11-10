@@ -1043,6 +1043,7 @@ test("8a. BUG.INV permits exactly one reproduction file for the principal agent"
   await assertDeniedWithoutNext("write", { file_path: "tests/foo.test", content: "missing extension" });
   await assertDeniedWithoutNext("write", { file_path: "C:\\temp\\tests\\cart.test.ts", content: "absolute" });
   await assertDeniedWithoutNext("write", { file_path: "../tests/cart.test.ts", content: "traversal" });
+  await assertDeniedWithoutNext("write", { file_path: ".git/tests/marker.test.js", content: "vcs metadata" });
   await assertDeniedWithoutNext("apply_patch", { patch: "*** Begin Patch\\n*** Add File: tests/new.test.mjs" });
   await assertDeniedWithoutNext("apply_patch", { path: "tests/repro.test.mjs", patch: "patch" });
   await assertDeniedWithoutNext("apply_patch", { file_path: "tests/repro.test.mjs", patch: "patch" });
@@ -1052,6 +1053,10 @@ test("8a. BUG.INV permits exactly one reproduction file for the principal agent"
   await assertDeniedWithoutNext("shell", { cmd: "node -e console.log(1)" });
   await assertDeniedWithoutNext("pwsh", { command: "Get-Content (New-Item x)" });
   await assertDeniedWithoutNext("bash", { command: "node --test\nSet-Content x y" });
+  await assertDeniedWithoutNext("pwsh", {
+    command:
+      "node --test --import=data:text/javascript,import%20%7BwriteFileSync%7D%20from%20%27node%3Afs%27%3BwriteFileSync%28%27src%2Fpwn.txt%27%2C%27x%27%29//tests/poc.test.mjs",
+  });
   const allowedNodeTest = await runTool("pwsh", { command: "node --test tests/repro.test.mjs" });
   assert.equal(allowedNodeTest.decision?.kind, "allow");
   assert.equal(allowedNodeTest.nextCalls, 1);

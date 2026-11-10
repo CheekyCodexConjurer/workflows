@@ -101,6 +101,10 @@ function isReproTestPath(path) {
     "php", "go", "java", "cs", "kt", "kts", "swift", "scala", "rs",
     "ex", "exs", "dart", "lua", "pl", "r",
   ]);
+  // A reproduction test must not live in a hidden or VCS metadata directory:
+  // .git/tests/... would otherwise satisfy the test-path shape while changing
+  // Git state.
+  if (segments.some((segment) => segment.startsWith("."))) return false;
   return (
     testFilename.test(filename) &&
     allowedExtensions.has(extension) &&
@@ -119,7 +123,13 @@ function bugInvShellCommandAllowed(args) {
   const command = String(args?.command ?? args?.cmd ?? "").trim();
   if (!command || /[()$`;&|><'"\r\n]/.test(command)) return false;
   const nodeTest = /^node --test ([^\s]+)$/i.exec(command);
-  if (nodeTest) return isReproTestPath(nodeTest[1]);
+  if (nodeTest) {
+    // The single argument must be a path, never a Node option: an option such
+    // as --import=... can preload code before test discovery and write outside
+    // the allowed reproduction file.
+    if (nodeTest[1].startsWith("-")) return false;
+    return isReproTestPath(nodeTest[1]);
+  }
   const normalized = command.toLowerCase();
   return BUG_INV_SHELL_TEST_COMMANDS.some(
     (prefix) => normalized === prefix.toLowerCase()
