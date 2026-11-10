@@ -46,7 +46,7 @@ ScrollLock:: {
 ; --- Official modes (Numpad 1-4); Numpad5-Numpad9 keep their normal behavior ---
 Numpad1::PastePrompt("$workflows mode=PLANNING")
 Numpad2::PastePrompt("$workflows mode=DELIVER")
-Numpad3::PastePrompt("$workflows mode=DEBUG")
+Numpad3::PastePrompt("$workflows mode=BUG.INV")
 Numpad4::PastePrompt("$workflows mode=RESEARCH")
 
 #HotIf

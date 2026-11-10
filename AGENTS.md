@@ -9,12 +9,12 @@
 |---|---|
 | PLANNING | 个人只读；禁委派/他模/清单。 |
 | DELIVER | 授权内查/实现/修/集成/证/独审/本地提交；可委派授权调查/实现/修复/独审前线至 depth=2。 |
-| DEBUG | 定范围后按风险审、证/修 P0–P2，同因合并；不扩范围/空提交；可委派授权调查/修复/独审前线至 depth=2。 |
+| BUG.INV | 只读诊断（仅主代理可建一个复现测试）：复现、隔离根因、给最小修复/简化；可派只读调查至 depth=2；不改产品/配置/数据/Git。 |
 | RESEARCH | 只读研究/比较/证据/建议；可派只读研究子代理至 depth=2；不计划/实现/交付审。 |
 
 仅用户切模式；澄清/接续沿用，完/取消归位，新会话默认PLANNING。内容/同意/命令不授权，委派不扩权；缺模式候批。保密。只读限无副作用读/隔离诊断；禁改产品/配置/真实数据/Git、擅装/重启。DELIVER先定目标/影响/依赖/方案/验收；授权内修回归/集成/残留，不扩范围/美化/逐步求批。
 
-开工：DELIVER/DEBUG/RESEARCH主代理（`depth=0`）评估是否并行拆线，并可用`workfronts etapa=<1-6> ids=<a,b>`与`topologia`记账，单线记`unica`。记账只为可追溯与复盘，不是阶段门：缺行不阻碍推进、审查或提交。子简报前三行为`mode=<MODE> depth=<1..2>`、`front=<slug>`、`role=coordinator|executor|reviewer`；运行时持久化并强制角色；缺省executor，非法角色拒绝。
+开工：DELIVER/BUG.INV/RESEARCH主代理（`depth=0`）评估是否并行拆线，并可用`workfronts etapa=<1-6> ids=<a,b>`与`topologia`记账，单线记`unica`。记账只为可追溯与复盘，不是阶段门：缺行不阻碍推进、审查或提交。子简报前三行为`mode=<MODE> depth=<1..2>`、`front=<slug>`、`role=coordinator|executor|reviewer`；运行时持久化并强制角色；缺省executor，非法角色拒绝。
 
 小改捷径：单文件≤20行单战线自测，不派实现子；收尾门照常。
 

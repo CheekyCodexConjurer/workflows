@@ -44,5 +44,9 @@
 
 ## 模式委派与独立审查
 
-- **模式委派**：PLANNING 不派工（禁委派）；RESEARCH 只读，可派只读研究子代理至 `depth=2`，不计划/实现/交付审；DELIVER 与 DEBUG 可委派授权调查、实现、修复与独立审查前线至 `depth=2`；委派不扩权。
+- **模式委派**：PLANNING 不派工（禁委派）；RESEARCH 与 BUG.INV 只读，可派只读子代理至 `depth=2`，不计划/实现/修复/交付审；DELIVER 可委派授权调查、实现、修复与独立审查前线至 `depth=2`；委派不扩权。
 - 集成结果由非作者独立审查；审查者禁审自己或下级作品（见 `RULES-review.md`）。
+
+## 故障排查：子代理打不开
+
+症状：`subagent` 报 `unknown tool`，或子代理 0 次模型调用就结束、`workflow` 的 `agent()` 返回 `null`。先查版本错配：宿主升级后，profile 行级固定的插件若与运行时主版本不符，启动日志写 `disabling profile plugin row`，`tool-subagent` 等整行禁用，工具就不存在。把 profile 依赖升到运行时同版、重装并重启；`allow-version` 只是临时绕过。worker 路由指向已下线提供方时，插件记 `WORKER_PROVIDER_UNREGISTERED` 并保留 spawn 已固定的路由。

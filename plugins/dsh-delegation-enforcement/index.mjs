@@ -18,9 +18,113 @@ export const CLOSED_SET_REASONS = Object.freeze([
 export const WORKFLOWS_MODES = Object.freeze([
   "PLANNING",
   "DELIVER",
-  "DEBUG",
+  "BUG.INV",
   "RESEARCH",
 ]);
+
+const WORKFLOWS_MODE_ALTERNATION = WORKFLOWS_MODES.map((mode) =>
+  mode.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")
+).join("|");
+
+function normalizeAgentMode(mode) {
+  if (typeof mode !== "string") return null;
+  const normalized = mode.toUpperCase();
+  return normalized === "DEBUG" ? "BUG.INV" : normalized;
+}
+
+function applyAgentMode(agentState, mode) {
+  if (!agentState) return null;
+  const normalized = normalizeAgentMode(mode);
+  const sealedMode = normalizeAgentMode(agentState.modeSeal);
+  if (!WORKFLOWS_MODES.includes(normalized)) {
+    if (!WORKFLOWS_MODES.includes(sealedMode)) return null;
+    if (agentState.mode !== sealedMode) agentState.bugInvReproPath = null;
+    agentState.mode = sealedMode;
+    return sealedMode;
+  }
+  const effectiveMode = WORKFLOWS_MODES.includes(sealedMode)
+    ? sealedMode
+    : normalized;
+  if (agentState.mode !== effectiveMode) agentState.bugInvReproPath = null;
+  agentState.mode = effectiveMode;
+  return effectiveMode;
+}
+
+function sealAgentModeFromParent(state, agentState, agentObj = null) {
+  if (!state || !agentState) return null;
+  const parentId =
+    agentState.parentId ??
+    agentObj?.session?.header?.parentId ??
+    agentObj?.session?.header?.parentSession ??
+    agentObj?.parentId ??
+    agentObj?.parentSessionId ??
+    agentObj?.options?.parentSessionId ??
+    state.delegations.findLast(
+      (entry) =>
+        entry.childId === agentState.agentId && entry.status !== "aborted"
+    )?.parentId ??
+    null;
+  if (!parentId) return null;
+  agentState.parentId = String(parentId);
+  const parentState = state.agents.get(String(parentId));
+  const parentObject = parentState?.agent;
+  const parentMode = normalizeAgentMode(parentState?.mode ?? parentObject?.mode);
+  if (!isReadOnlyMode(parentMode)) return null;
+  agentState.modeSeal = parentMode;
+  return applyAgentMode(agentState, agentState.modeSeal);
+}
+
+function isReadOnlyMode(mode) {
+  return mode === "PLANNING" || mode === "RESEARCH" || mode === "BUG.INV";
+}
+
+function normalizeBugInvPath(value) {
+  const path = String(value ?? "")
+    .trim()
+    .replace(/\\/g, "/");
+  if (!path || /^(?:[A-Za-z]:|\/|\/\/|~(?:\/|$))/.test(path)) return "";
+  const segments = path.replace(/^(?:\.\/)+/, "").split("/");
+  if (segments.some((segment) => segment === "..")) return "";
+  return segments.filter((segment) => segment && segment !== ".").join("/");
+}
+
+function isReproTestPath(path) {
+  const normalized = normalizeBugInvPath(path);
+  if (!normalized) return false;
+  const segments = normalized.split("/");
+  const filename = segments.at(-1);
+  const testDirectory = /^(?:tests?|__tests__|specs?|e2e)$/i;
+  const testFilename = /^(?:.+\.(?:test|spec)\..+|test_.+\..+|.+_test\..+)$/i;
+  const extension = filename?.split(".").at(-1)?.toLowerCase();
+  const allowedExtensions = new Set([
+    "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "py", "rb",
+    "php", "go", "java", "cs", "kt", "kts", "swift", "scala", "rs",
+    "ex", "exs", "dart", "lua", "pl", "r",
+  ]);
+  return (
+    testFilename.test(filename) &&
+    allowedExtensions.has(extension) &&
+    segments.some((segment) => testDirectory.test(segment))
+  );
+}
+
+const BUG_INV_SHELL_TEST_COMMANDS = Object.freeze([
+  "npm test", "npm run test", "pnpm test", "pnpm run test", "yarn test",
+  "npx jest", "npx vitest run", "npx playwright test", "pytest",
+  "python -m pytest", "go test ./...", "cargo test", "dotnet test",
+  "mvn test", "gradle test",
+]);
+
+function bugInvShellCommandAllowed(args) {
+  const command = String(args?.command ?? args?.cmd ?? "").trim();
+  if (!command || /[()$`;&|><'"\r\n]/.test(command)) return false;
+  const nodeTest = /^node --test ([^\s]+)$/i.exec(command);
+  if (nodeTest) return isReproTestPath(nodeTest[1]);
+  const normalized = command.toLowerCase();
+  return BUG_INV_SHELL_TEST_COMMANDS.some(
+    (prefix) => normalized === prefix.toLowerCase()
+  );
+}
 
 export const WORKFLOWS_AGENT_ROLES = Object.freeze([
   "principal",
@@ -134,6 +238,10 @@ export const DEFAULT_WORKER_PROVIDERS = Object.freeze([
 ]);
 
 const DEFAULT_PROVIDER_COOLDOWN_MS = 600_000;
+// A definitive failure rotates at most this many times inside one step. A dead
+// credential whose route cannot be swapped (the core fixes the route while
+// preparing the step) would otherwise retry the same failing call forever.
+const MAX_ROTATIONS_PER_STEP = 3;
 export const DEFAULT_TRANSIENT_PROVIDER_COOLDOWN_MS = 15_000;
 const DEFAULT_WORKER_REASONING_EFFORT = "max";
 
@@ -1684,8 +1792,10 @@ const PARALLEL_COMPOSITION =
   /\bparallel\s*\(|\bpipeline\s*\(|Promise\s*\.\s*all\s*\(/;
 const LOOP_WITH_AWAITED_AGENT =
   /\b(?:for|while|do)\b[\s\S]{0,800}?\bawait\s+agent\s*\(/;
-const DELEGATION_HEADER_TEST =
-  /\bmode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\s+depth\s*=\s*(\d+)(?:\s+budget\s*=\s*\d+)?(?:\s+extra_budget\s*=\s*\d+)?/i;
+const DELEGATION_HEADER_TEST = new RegExp(
+  String.raw`\bmode\s*=\s*(${WORKFLOWS_MODE_ALTERNATION})\s+depth\s*=\s*(\d+)(?:\s+budget\s*=\s*\d+)?(?:\s+extra_budget\s*=\s*\d+)?`,
+  "i"
+);
 const TOPOLOGY_LINE = /\btopologia\s+etapa=\d+[^\n]*/gi;
 const WORKFRONT_PLAN_LINE =
   /^\s*workfronts\s+etapa=([1-6])\s+ids=([a-z0-9_-]+(?:,[a-z0-9_-]+)*)\s*$/gim;
@@ -2328,12 +2438,14 @@ function parseAssignedRole(prompt) {
 function parseAssignedBrief(prompt, expectedMode = null, expectedDepth = null) {
   if (typeof prompt !== "string") return null;
   const lines = prompt.split(/\r?\n/);
-  const header =
-    /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-2])$/.exec(
-      (lines[0] ?? "").trim()
-    );
+  const header = new RegExp(
+    `^mode=(${WORKFLOWS_MODE_ALTERNATION}) depth=([1-2])$`
+  ).exec((lines[0] ?? "").trim());
   if (!header) return null;
-  if (expectedMode && header[1] !== String(expectedMode).toUpperCase()) {
+  if (
+    expectedMode &&
+    normalizeAgentMode(header[1]) !== normalizeAgentMode(expectedMode)
+  ) {
     return null;
   }
   if (expectedDepth !== null && expectedDepth !== undefined && Number(header[2]) !== Number(expectedDepth)) {
@@ -2745,8 +2857,7 @@ function applyAssignedChildRole(childState, record, role, explicitReadOnly = fal
   childState.workfrontPath = record.frontPath ?? childState.workfrontPath;
   childState.role = effectiveRole;
   childState.isCoordinator = effectiveRole === "coordinator";
-  const modeIsReadOnly =
-    childState.mode === "PLANNING" || childState.mode === "RESEARCH";
+  const modeIsReadOnly = isReadOnlyMode(childState.mode);
   childState.readOnly =
     effectiveRole === "reviewer" || explicitReadOnly || modeIsReadOnly;
   childState.readOnlyFromModeOnly =
@@ -2848,6 +2959,8 @@ function settleProvisionalAssignment(
     appendSessionRecord(agentState.agent, "plugin:workflows/delegation-state", {
       depth: agentState.depth,
       mode: agentState.mode,
+      modeSeal: agentState.modeSeal,
+      bugInvReproPath: agentState.bugInvReproPath,
       role: "reviewer",
       provisional: false,
       hasDivisibleScope: agentState.hasDivisibleScope,
@@ -2879,6 +2992,8 @@ function settleProvisionalAssignment(
   appendSessionRecord(agentState.agent, "plugin:workflows/delegation-state", {
     depth: agentState.depth,
     mode: agentState.mode,
+    modeSeal: agentState.modeSeal,
+    bugInvReproPath: agentState.bugInvReproPath,
     role: settledRole,
     provisional: false,
     hasDivisibleScope: agentState.hasDivisibleScope,
@@ -3301,6 +3416,7 @@ export function detectWorkflowsContext(messagesOrText) {
   let isCoordinator = false;
   let hasUserNoDelegateInstruction = false;
   let readOnly = false;
+  let explicitReadOnly = false;
   let hasDelegationHeader = false;
   let assignedRole = null;
   let delegationBrief = "";
@@ -3325,9 +3441,19 @@ export function detectWorkflowsContext(messagesOrText) {
     }
   } else if (messagesOrText && typeof messagesOrText === "object") {
     const obj = messagesOrText;
-    if (typeof obj.mode === "string" && WORKFLOWS_MODES.includes(obj.mode.toUpperCase())) {
-      mode = obj.mode.toUpperCase();
-      isWorkflows = true;
+    if (typeof obj.mode === "string") {
+      const normalizedMode = normalizeAgentMode(obj.mode);
+      if (WORKFLOWS_MODES.includes(normalizedMode)) {
+        mode = normalizedMode;
+        isWorkflows = true;
+      }
+    }
+    if (typeof obj.modeSeal === "string") {
+      const sealedMode = normalizeAgentMode(obj.modeSeal);
+      if (WORKFLOWS_MODES.includes(sealedMode)) {
+        mode = sealedMode;
+        isWorkflows = true;
+      }
     }
     const authObjDepth = authoritativeHeaderDepth(obj);
     if (authObjDepth !== null) {
@@ -3396,8 +3522,10 @@ export function detectWorkflowsContext(messagesOrText) {
 
     let m;
     if (!isRootTriggerChunk) {
-      const delegationHeaderRe =
-        /\bmode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\s+depth\s*=\s*(\d+)(?:\s+budget\s*=\s*\d+)?(?:\s+extra_budget\s*=\s*\d+)?/gi;
+      const delegationHeaderRe = new RegExp(
+        String.raw`\bmode\s*=\s*(${WORKFLOWS_MODE_ALTERNATION})\s+depth\s*=\s*(\d+)(?:\s+budget\s*=\s*\d+)?(?:\s+extra_budget\s*=\s*\d+)?`,
+        "gi"
+      );
       while ((m = delegationHeaderRe.exec(chunk)) !== null) {
         mode = m[1].toUpperCase();
         depth = Number(m[2]);
@@ -3405,8 +3533,10 @@ export function detectWorkflowsContext(messagesOrText) {
       }
     }
 
-    const workflowsTriggerRe =
-      /\$workflows(?:\s+mode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH))?/gi;
+    const workflowsTriggerRe = new RegExp(
+      `\\$workflows(?:\\s+mode\\s*=\\s*(${WORKFLOWS_MODE_ALTERNATION}))?`,
+      "gi"
+    );
     while ((m = workflowsTriggerRe.exec(chunk)) !== null) {
       isWorkflows = true;
       if (m[1]) {
@@ -3419,8 +3549,10 @@ export function detectWorkflowsContext(messagesOrText) {
       }
     }
 
-    const standaloneModeRe =
-      /(?:^|\n|\s)mode\s*=\s*(PLANNING|DELIVER|DEBUG|RESEARCH)\b/gi;
+    const standaloneModeRe = new RegExp(
+      `(?:^|\\n|\\s)mode\\s*=\\s*(${WORKFLOWS_MODE_ALTERNATION})\\b`,
+      "gi"
+    );
     while ((m = standaloneModeRe.exec(chunk)) !== null) {
       mode = m[1].toUpperCase();
       isWorkflows = true;
@@ -3488,6 +3620,15 @@ export function detectWorkflowsContext(messagesOrText) {
     // third-person descriptions of another agent.
     if (isExplicitReadOnlyAssignment(chunkForRoleCues, assignedBrief)) {
       readOnly = true;
+      explicitReadOnly = true;
+    }
+    const modeMatch = new RegExp(
+      `(?:^|\\n|\\s)mode\\s*=\\s*(${WORKFLOWS_MODE_ALTERNATION})\\b`,
+      "i"
+    ).exec(chunk);
+    if (modeMatch && normalizeAgentMode(modeMatch[1]) === "BUG.INV") {
+      readOnly = true;
+      explicitReadOnly = false;
     }
   }
 
@@ -3495,12 +3636,16 @@ export function detectWorkflowsContext(messagesOrText) {
   // must not promote a default executor to coordinator (or demote a coordinator).
   if (assignedRole !== null) {
     isCoordinator = assignedRole === "coordinator";
-    if (assignedRole === "reviewer") readOnly = true;
+    if (assignedRole === "reviewer") {
+      readOnly = true;
+      explicitReadOnly = true;
+    }
   }
 
   const resolvedDepth = depth ?? 0;
-  if (mode === "PLANNING" || mode === "RESEARCH") {
+  if (isReadOnlyMode(mode)) {
     readOnly = true;
+    if (mode === "BUG.INV") explicitReadOnly = false;
   }
   if (resolvedDepth >= ABSOLUTE_MAX_DEPTH) {
     isCoordinator = false;
@@ -3530,6 +3675,7 @@ export function detectWorkflowsContext(messagesOrText) {
     hasDelegationHeader,
     hasDivisibleScope,
     readOnly,
+    explicitReadOnly,
     role,
   };
 }
@@ -3600,6 +3746,8 @@ const ADVISORY_CODES = new Set([
   "WORKFRONT_DISPATCH_REQUIRED",
   "WORKFRONT_ADMISSION_REQUIRED",
   "SEQUENTIAL_IN_PARALLEL_PLAN",
+  "WORKER_PROVIDER_UNREGISTERED",
+  "WORKER_ROUTE_SKEW",
 ]);
 
 /**
@@ -3720,8 +3868,10 @@ function createAgentState(agentId, initial = {}) {
     frontPath: initial.frontPath ?? null,
     planStage: initial.planStage ?? null,
     workfrontPath: initial.workfrontPath ?? "",
-    mode: initial.mode ?? null,
+    mode: normalizeAgentMode(initial.mode) ?? null,
     role: initial.role ?? (Number(initial.depth ?? 0) === 0 ? "principal" : "executor"),
+    modeSeal: initial.modeSeal ?? null,
+    bugInvReproPath: initial.bugInvReproPath ?? null,
     // Set once the role comes from the parent's admission (or a persisted
     // admission record). After that, session text may not change it.
     roleLatched: Boolean(initial.roleLatched),
@@ -3921,6 +4071,7 @@ function syncAgentMetadata(
     const authDepth = authoritativeHeaderDepth(agentObj);
     if (authDepth !== null) {
       agentState.depth = authDepth;
+      if (authDepth > 0) sealAgentModeFromParent(enforcementState, agentState, agentObj);
       agentState._hasAuthoritativeDepth = true;
       if (authDepth === 0) {
         agentState.parentId = null;
@@ -3981,13 +4132,12 @@ function syncAgentMetadata(
     }
   }
 
-  if (
-    typeof agentObj?.mode === "string" &&
-    WORKFLOWS_MODES.includes(agentObj.mode.toUpperCase())
-  ) {
-    agentState.mode = agentObj.mode.toUpperCase();
-    agentState.isWorkflows = true;
+  if (typeof agentObj?.mode === "string") {
+    if (applyAgentMode(agentState, agentObj.mode)) {
+      agentState.isWorkflows = true;
+    }
   }
+  sealAgentModeFromParent(enforcementState, agentState, agentObj);
   if (typeof agentObj?.readOnly === "boolean") {
     agentState.readOnly = agentObj.readOnly;
   }
@@ -4077,7 +4227,7 @@ function syncAgentMetadata(
   if (sources.length > 0) {
     detected = detectWorkflowsContext(sources);
     if (detected.mode) {
-      agentState.mode = detected.mode;
+      applyAgentMode(agentState, detected.mode);
     }
     if (
       !agentState._hasAuthoritativeDepth &&
@@ -4129,12 +4279,15 @@ function syncAgentMetadata(
     if (detected.hasUserNoDelegateInstruction) {
       agentState.hasUserNoDelegateInstruction = true;
     }
-    if (detected.readOnly) {
+    if (detected.explicitReadOnly) {
       agentState.readOnly = true;
       // An explicit read-only brief outlives a mode change, so it clears the
       // mode-derived marker: only a mode-derived lock may be lifted by a later
       // non-read-only mode.
       agentState.readOnlyFromModeOnly = false;
+    } else if (detected.mode === "BUG.INV") {
+      agentState.readOnly = true;
+      agentState.readOnlyFromModeOnly = true;
     }
   } else if (
     !agentState._hasAuthoritativeDepth &&
@@ -4149,8 +4302,7 @@ function syncAgentMetadata(
   // one-way latch. Every session opens in PLANNING, so a latch left the agent
   // read-only for the rest of its life after the user switched to DELIVER and
   // made every write impossible, even where the user had authorised it.
-  const modeIsReadOnly =
-    agentState.mode === "PLANNING" || agentState.mode === "RESEARCH";
+  const modeIsReadOnly = isReadOnlyMode(agentState.mode);
   if (modeIsReadOnly) {
     agentState.readOnly = true;
     agentState.readOnlyFromModeOnly = true;
@@ -4169,7 +4321,7 @@ function syncAgentMetadata(
       enforcementState,
       agentState,
       assignedBrief,
-      Boolean(detected?.readOnly)
+      Boolean(detected?.explicitReadOnly)
     );
     // A brief that claims another child's front is recorded, and it must not
     // settle this child's identity either: it waits for its own front.
@@ -4178,7 +4330,7 @@ function syncAgentMetadata(
         enforcementState,
         agentState,
         firstParentUserBrief(agentObj, extraMessagesOrPrompt) ?? "",
-        Boolean(detected?.readOnly)
+        Boolean(detected?.explicitReadOnly)
       );
     }
   } else if (agentState.depth > 0) {
@@ -4193,7 +4345,7 @@ function syncAgentMetadata(
         enforcementState,
         agentState,
         parentBriefText,
-        Boolean(detected?.readOnly)
+        Boolean(detected?.explicitReadOnly)
       );
     }
   }
@@ -5429,6 +5581,8 @@ function syncCompletedSessionSteps(
     appendSessionRecord(agent, "plugin:workflows/delegation-state", {
       depth: agentState.depth,
       mode: agentState.mode,
+      modeSeal: agentState.modeSeal,
+      bugInvReproPath: agentState.bugInvReproPath,
       role: agentState.role,
       hasDivisibleScope: agentState.hasDivisibleScope,
       parentId: agentState.parentId,
@@ -5555,6 +5709,101 @@ function safeGetService(ctx, serviceName) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether the runtime still registers this LLM provider. A persisted worker
+ * route can outlive the plugin that served it: when a runtime upgrade disables
+ * the incompatible plugin, the route keeps naming a provider nobody serves.
+ * Imposing such a route violates the core rule that a request may not change the
+ * route step preparation already fixed, and the worker dies before its first
+ * model call. Unknown service state counts as registered so a missing `llm`
+ * service never silently rewrites routing.
+ */
+async function isLlmProviderRegistered(ctx, providerId) {
+  const id = typeof providerId === "string" ? providerId.trim() : "";
+  if (!id) return true;
+  const llm = safeGetService(ctx, "llm");
+  if (!llm || typeof llm.listProviders !== "function") return true;
+  let providers;
+  try {
+    providers = await Promise.resolve(llm.listProviders());
+  } catch {
+    return true;
+  }
+  if (!Array.isArray(providers) || providers.length === 0) return true;
+  return providers.some(
+    (entry) => (typeof entry === "string" ? entry : entry?.id) === id
+  );
+}
+
+/**
+ * Push the operator's worker route into the child Agent's own model selection
+ * before its first step. This is the only supported moment: the core fixes the
+ * route while preparing the step, and any later change is refused with
+ * "use agent.model.select() before step preparation". A spawn whose tool
+ * arguments were not rewritten (old chat, explicit caller model, or a frozen
+ * argument object) would otherwise die on its first request. The options
+ * mutation is a fallback for a host that exposes no selection service; both are
+ * best-effort, and agent/request still refuses to trade a prepared route for a
+ * different one.
+ */
+function applyWorkerSelectionBeforeStep(agent, route) {
+  if (!route || !route.provider || !route.model) return false;
+  const selection = {
+    provider: route.provider,
+    model: route.model,
+    ...(route.reasoningEffort
+      ? { reasoningEffort: route.reasoningEffort }
+      : {}),
+  };
+  try {
+    const model = agent?.model;
+    if (model && typeof model.select === "function") {
+      const pending = model.select(selection);
+      if (pending && typeof pending.catch === "function") {
+        pending.catch(() => {});
+      }
+      return true;
+    }
+  } catch {
+    // Fall through to the writable-options fallback.
+  }
+  try {
+    if (agent?.options && typeof agent.options === "object") {
+      agent.options.provider = route.provider;
+      agent.options.model = route.model;
+      if (route.reasoningEffort) {
+        agent.options.reasoningEffort = route.reasoningEffort;
+      }
+      return true;
+    }
+  } catch {
+    // No writable selection surface: the request guard keeps the prepared route.
+  }
+  return false;
+}
+
+/**
+ * Synchronous twin of {@link isLlmProviderRegistered} for the creation hooks,
+ * which cannot await. Unknown or asynchronous service state counts as
+ * registered so a missing listing never blocks a configured route.
+ */
+function isLlmProviderRegisteredSync(ctx, providerId) {
+  const id = typeof providerId === "string" ? providerId.trim() : "";
+  if (!id) return true;
+  const llm = safeGetService(ctx, "llm");
+  if (!llm || typeof llm.listProviders !== "function") return true;
+  let providers;
+  try {
+    providers = llm.listProviders();
+  } catch {
+    return true;
+  }
+  if (!Array.isArray(providers) || providers.length === 0) return true;
+  return providers.some(
+    (entry) => (typeof entry === "string" ? entry : entry?.id) === id
+  );
 }
 
 function extractRequestSessionId(req, body = null) {
@@ -5863,11 +6112,8 @@ export function apply(ctx, config = {}) {
           ) {
             agentState.depth = Math.max(agentState.depth, Number(data.depth));
           }
-          if (
-            typeof data?.mode === "string" &&
-            WORKFLOWS_MODES.includes(data.mode.toUpperCase())
-          ) {
-            agentState.mode = data.mode.toUpperCase();
+          if (typeof data?.mode === "string") {
+            applyAgentMode(agentState, data.mode);
           }
           if (
             agentState.depth === 0
@@ -5928,6 +6174,17 @@ export function apply(ctx, config = {}) {
               else state.delegations.push({ ...entry });
             }
           }
+          if (typeof data?.modeSeal === "string") {
+            const restoredSeal = normalizeAgentMode(data.modeSeal);
+            if (WORKFLOWS_MODES.includes(restoredSeal)) {
+              agentState.modeSeal = restoredSeal;
+              applyAgentMode(agentState, restoredSeal);
+            }
+          }
+          if (data?.parentId) agentState.parentId = String(data.parentId);
+          if (typeof data?.bugInvReproPath === "string") {
+            agentState.bugInvReproPath = normalizeBugInvPath(data.bugInvReproPath);
+          }
           if (typeof data?.workfrontPath === "string") {
             agentState.workfrontPath = data.workfrontPath;
           }
@@ -5940,9 +6197,6 @@ export function apply(ctx, config = {}) {
           if (data?.hasDivisibleScope === true) {
              agentState.hasDivisibleScope = true;
            }
-           if (typeof data?.parentId === "string") {
-            agentState.parentId = data.parentId;
-          }
           if (
             data?.workfrontPlanAuthority === WORKFRONT_PLAN_AUTHORITY_MARKER &&
             Array.isArray(data?.workfrontPlans)
@@ -6059,6 +6313,31 @@ export function apply(ctx, config = {}) {
       reconcileRestoredLiveness(ctx, state, restoredRootId);
     }
 
+    // The spawn's tool arguments are not a reliable route carrier: the core
+    // fixes the child's model before its first step, and a route proposed later
+    // by agent/request is refused ("use agent.model.select() before step
+    // preparation"). Select the operator's worker route here, while the child
+    // still has no prepared step. Depth 0 keeps the user's own model.
+    if (agentState.depth >= 1 && agentState.depth <= agentState.maxDepth) {
+      const rootId =
+        resolveRootAgentIdForLineage(ctx, state, agent, agentState) ?? agentId;
+      const selectionRoute = selectWorkerRoute(state, {
+        sessionId: rootId,
+        depth: agentState.depth,
+      });
+      // Selecting a route this runtime cannot serve would only move the failure
+      // from the spawn to the first request, so keep the spawn's own route then.
+      // The allowlist is a spawn-time gate, not a model-selection gate, so it is
+      // deliberately not consulted here: its projection can still be empty while
+      // the settings plugin appends it in its own creation listener.
+      if (
+        selectionRoute &&
+        isLlmProviderRegisteredSync(ctx, selectionRoute.provider)
+      ) {
+        applyWorkerSelectionBeforeStep(agent, selectionRoute);
+      }
+    }
+
     // Must return undefined so Cordis `ctx.serial("agent/created")` never bails
     // and skips downstream listeners (such as dsh-tool-subagent's installScoped).
     return undefined;
@@ -6077,6 +6356,15 @@ export function apply(ctx, config = {}) {
 
     const agentState = ensureAgentState(state, agentId, agent);
     agentState.maxDepth = resolveMaxDepth(ctx, state.config);
+    if (agentState.depth > 0) {
+      const inheritedSeal = sealAgentModeFromParent(state, agentState, agent);
+      if (inheritedSeal) {
+        agentState.readOnlyFromModeOnly = true;
+        agentState.readOnly = true;
+      } else if (agentState.modeSeal) {
+        applyAgentMode(agentState, agentState.modeSeal);
+      }
+    }
     syncAgentMetadata(agentState, agent, extraContext, state);
 
     const step = payload?.step ?? 0;
@@ -6162,7 +6450,7 @@ export function apply(ctx, config = {}) {
           : "Executor (assigned bounded scope; completes directly unless 2-3 independent subfronts emerge)";
       const terminalReceiptGuidance =
         agentState.isWorkflows &&
-        ["DELIVER", "DEBUG", "RESEARCH"].includes(agentState.mode) &&
+        ["DELIVER", "BUG.INV", "RESEARCH"].includes(agentState.mode) &&
         agentState.depth >= maxDepth
           ? "\nA topologia receipt per stage is optional bookkeeping; it helps you and the parent follow the mission. At the terminal depth, closing undispatched work with `limite_profundidade` is optional."
           : "";
@@ -6285,15 +6573,26 @@ export function apply(ctx, config = {}) {
     });
 
     const activeMode = agentState.mode;
+    const agentDepth = effectiveAgentDepth(agent, agentState);
     // A reviewer is read-only because of the role it was admitted with, not
     // because a Workflows marker happened to be restored on this turn: after a
     // cold resume the marker may be missing while the role is still reviewer.
     const isReviewerRole = agentState.role === "reviewer";
     const isReadOnlyAgent =
-      activeMode === "PLANNING" ||
-      activeMode === "RESEARCH" ||
+      isReadOnlyMode(activeMode) ||
       agentState.readOnly === true ||
       isReviewerRole;
+    const bugInvWriteEligible =
+      activeMode === "BUG.INV" && agentDepth === 0 && !isReviewerRole;
+    const normalizedWritePath = normalizeBugInvPath(args?.file_path ?? args?.path);
+    const isBugInvUnsupportedWriteTool =
+      toolName === "apply_patch" ||
+      (toolName === "str_replace_editor" && args?.command !== "view");
+    const isFileModificationTool =
+      toolName === "write" ||
+      toolName === "edit" ||
+      isBugInvUnsupportedWriteTool;
+    const isBugInvShellTool = ["pwsh", "shell", "bash"].includes(toolName.toLowerCase());
 
     if (isReviewerRole && !isReviewerReadOnlyToolCall(toolName, args)) {
       const reason =
@@ -6363,12 +6662,13 @@ export function apply(ctx, config = {}) {
       };
     }
 
-    // 3. Enforce read-only file modification block in PLANNING / RESEARCH / readOnly agents
-    if (isReadOnlyAgent && (toolName === "write" || toolName === "edit")) {
+    if (
+      activeMode === "BUG.INV" &&
+      isBugInvUnsupportedWriteTool &&
+      !isReviewerRole
+    ) {
       const reason =
-        activeMode === "PLANNING"
-          ? "Permission blocked by dsh-delegation-enforcement: PLANNING mode is strictly read-only and cannot modify files."
-          : "Permission blocked by dsh-delegation-enforcement: read-only mode/agent cannot modify files.";
+        "Permission blocked by dsh-delegation-enforcement: BUG.INV only allows the principal agent to write one reproduction test file.";
       state.toolBlocks.push({
         agentId,
         toolName,
@@ -6384,6 +6684,90 @@ export function apply(ctx, config = {}) {
           code: "READ_ONLY_VIOLATION",
         },
       };
+    }
+
+    if (
+      activeMode === "BUG.INV" &&
+      isBugInvShellTool &&
+      (!bugInvWriteEligible || !bugInvShellCommandAllowed(args))
+    ) {
+      const reason =
+        "Permission blocked by dsh-delegation-enforcement: BUG.INV shell is limited to read-only commands and test runners.";
+      state.toolBlocks.push({
+        agentId,
+        toolName,
+        code: "READ_ONLY_VIOLATION",
+        reason,
+        timestamp: Date.now(),
+      });
+      return {
+        kind: "deny",
+        reason,
+        info: {
+          name: "DelegationPolicyError",
+          code: "READ_ONLY_VIOLATION",
+        },
+      };
+    }
+
+    // 3. Enforce read-only file modification block in PLANNING / RESEARCH / readOnly agents
+    if (
+      isReadOnlyAgent &&
+      (isFileModificationTool || (activeMode === "BUG.INV" && isBugInvShellTool))
+    ) {
+      let allowedBugInvWrite = false;
+      let reason;
+      if (activeMode === "BUG.INV") {
+        if (isBugInvShellTool) {
+          if (bugInvWriteEligible && bugInvShellCommandAllowed(args)) {
+            allowedBugInvWrite = true;
+          } else {
+            reason =
+              "Permission blocked by dsh-delegation-enforcement: BUG.INV shell is limited to read-only commands and test runners.";
+          }
+        } else if (isBugInvUnsupportedWriteTool || !bugInvWriteEligible) {
+          reason =
+            "Permission blocked by dsh-delegation-enforcement: BUG.INV only allows the principal agent to write one reproduction test file.";
+        } else {
+          const modificationPath = normalizedWritePath;
+          if (isReproTestPath(modificationPath)) {
+            if (!agentState.bugInvReproPath) {
+              if (toolName === "write") {
+                agentState.bugInvReproPath = modificationPath;
+                allowedBugInvWrite = true;
+              }
+            } else if (modificationPath === agentState.bugInvReproPath) {
+              allowedBugInvWrite = true;
+            }
+          }
+          if (!allowedBugInvWrite) {
+            reason =
+              "Permission blocked by dsh-delegation-enforcement: BUG.INV only allows the principal agent to write one reproduction test file.";
+          }
+        }
+      } else {
+        reason =
+          activeMode === "PLANNING"
+            ? "Permission blocked by dsh-delegation-enforcement: PLANNING mode is strictly read-only and cannot modify files."
+            : "Permission blocked by dsh-delegation-enforcement: read-only mode/agent cannot modify files.";
+      }
+      if (!allowedBugInvWrite) {
+        state.toolBlocks.push({
+          agentId,
+          toolName,
+          code: "READ_ONLY_VIOLATION",
+          reason,
+          timestamp: Date.now(),
+        });
+        return {
+          kind: "deny",
+          reason,
+          info: {
+            name: "DelegationPolicyError",
+            code: "READ_ONLY_VIOLATION",
+          },
+        };
+      }
     }
 
     // 4. Enforce depth >= maxDepth cutoff on subagent/workflow tools
@@ -6892,6 +7276,14 @@ export function apply(ctx, config = {}) {
     } else if (toolName === "read" && !ruleFile) {
       agentState.turnProductReads += 1;
     } else if (toolName === "write" || toolName === "edit") {
+      if (activeMode === "BUG.INV" && bugInvWriteEligible) {
+        appendSessionRecord(agent, "plugin:workflows/delegation-state", {
+          depth: agentState.depth,
+          mode: agentState.mode,
+          bugInvReproPath: agentState.bugInvReproPath,
+          parentId: agentState.parentId,
+        });
+      }
       syncCompletedSessionSteps(state, agent, agentState);
       const workfrontPlan = latestWorkfrontPlan(agent, exec, agentState);
       const receiptSourceText =
@@ -6972,7 +7364,10 @@ export function apply(ctx, config = {}) {
       ctx?.agents?.get?.(childId) ??
       null;
     const headerParentId =
-      childObj?.parentId ?? childObj?.session?.header?.parentSession ?? null;
+      childObj?.parentId ??
+      childObj?.session?.header?.parentSession ??
+      childObj?.options?.parentSessionId ??
+      null;
 
     const parentId =
       event?.parentId ??
@@ -7002,10 +7397,37 @@ export function apply(ctx, config = {}) {
     const childState = ensureAgentState(state, childId, childObj);
     childState.parentId = parentId;
     childState.depth = Math.max(childState.depth, depth);
+    const inheritedModeSeal = sealAgentModeFromParent(state, childState, childObj);
+    if (!inheritedModeSeal && isReadOnlyMode(parentState.mode)) {
+      childState.modeSeal = parentState.mode;
+      applyAgentMode(childState, parentState.mode);
+    }
+    if (childState.modeSeal) {
+      childState.readOnly = true;
+      childState.readOnlyFromModeOnly = true;
+    }
     childState.maxObservedSubtreeDepth = Math.max(
       childState.maxObservedSubtreeDepth,
       depth
     );
+
+    // Second chance to fix the child's model before its first step: the spawn
+    // tool may have recorded the caller's route after agent/created, and the
+    // core refuses any change made once the step is prepared.
+    if (childObj && depth >= 1 && depth <= maxDepth) {
+      const startRootId =
+        resolveRootAgentIdForLineage(ctx, state, childObj, childState) ?? parentId;
+      const startRoute = selectWorkerRoute(state, {
+        sessionId: startRootId,
+        depth,
+      });
+      if (
+        startRoute &&
+        isLlmProviderRegisteredSync(ctx, startRoute.provider)
+      ) {
+        applyWorkerSelectionBeforeStep(childObj, startRoute);
+      }
+    }
 
     const childSessionMessages = getSessionMessages(childObj);
     const firstChildUserMessage = childSessionMessages.find(
@@ -7252,7 +7674,7 @@ export function apply(ctx, config = {}) {
       record.stopReason = null;
       record.status = "running";
       if (!childState.mode && parentState.mode) {
-        childState.mode = parentState.mode;
+        applyAgentMode(childState, parentState.mode);
       }
       if (parentState.isWorkflows) {
         childState.isWorkflows = true;
@@ -7273,7 +7695,7 @@ export function apply(ctx, config = {}) {
       record.admission = "workfront";
       record.status = "running";
       if (!childState.mode && parentState.mode) {
-        childState.mode = parentState.mode;
+        applyAgentMode(childState, parentState.mode);
       }
       if (parentState.isWorkflows) {
         childState.isWorkflows = true;
@@ -7300,6 +7722,14 @@ export function apply(ctx, config = {}) {
         record,
         record.role ?? childState.role
       );
+    }
+    if (isReadOnlyMode(parentState.mode)) {
+      childState.modeSeal = parentState.mode;
+      applyAgentMode(childState, parentState.mode);
+    }
+    if (childState.modeSeal) {
+      childState.readOnly = true;
+      childState.readOnlyFromModeOnly = true;
     }
     if (
       (childState.role === "coordinator" || childState.role === "reviewer") &&
@@ -7338,6 +7768,8 @@ export function apply(ctx, config = {}) {
     appendSessionRecord(childState.agent, "plugin:workflows/delegation-state", {
       depth: childState.depth,
       mode: childState.mode,
+      modeSeal: childState.modeSeal,
+      bugInvReproPath: childState.bugInvReproPath,
       role: childState.role,
       // A provisional admission must not latch a role on cold resume: its real
       // brief settles the identity later.
@@ -7433,6 +7865,8 @@ export function apply(ctx, config = {}) {
         {
           depth: parentState.depth,
           mode: parentState.mode,
+          modeSeal: parentState.modeSeal,
+          bugInvReproPath: parentState.bugInvReproPath,
           role: parentState.role,
           hasDivisibleScope: parentState.hasDivisibleScope,
           parentId,
@@ -7686,6 +8120,8 @@ export function apply(ctx, config = {}) {
       appendSessionRecord(agent, "plugin:workflows/delegation-state", {
         depth: agentState.depth,
         mode: agentState.mode,
+        modeSeal: agentState.modeSeal,
+        bugInvReproPath: agentState.bugInvReproPath,
         role: agentState.role,
         hasDivisibleScope: agentState.hasDivisibleScope,
         parentId: agentState.parentId,
@@ -7915,6 +8351,8 @@ export function apply(ctx, config = {}) {
           {
             depth: agentState.depth,
             mode: agentState.mode,
+            modeSeal: agentState.modeSeal,
+            bugInvReproPath: agentState.bugInvReproPath,
             role: agentState.role,
             hasDivisibleScope: agentState.hasDivisibleScope,
             parentId: agentState.parentId,
@@ -8115,6 +8553,82 @@ export function apply(ctx, config = {}) {
             sessionId: conversationId,
             depth: workerDepth,
           });
+
+    // The core fixes this step's route from `agent.model.current()` before the
+    // request, so `next()` already carries what will run. Return that exact
+    // route instead of a different one: a mismatch is refused by the core and
+    // kills the turn before its first model call. The operator's selection is
+    // applied earlier (agent/created and subagent/start); here it can only be
+    // reported when it did not reach the step.
+    const finalizedRoute = async (target) => {
+      const preparedProviderValue = resolved?.provider ?? null;
+      const preparedModelValue = resolved?.model ?? null;
+      const preparedEffort = resolved?.reasoningEffort ?? null;
+      // `next()` is the route the core prepared from `agent.model.current()`.
+      // It is authoritative only when the Agent carries recorded spawn options:
+      // without them (an injected store, a host that records no route) the
+      // selection is still the plugin's own choice and must be applied.
+      const hasRecordedRoute = Boolean(
+        agent?.options && (agent.options.provider || agent.options.model)
+      );
+      const matches =
+        !hasRecordedRoute ||
+        (target !== null &&
+          target !== undefined &&
+          Boolean(target.provider) &&
+          Boolean(target.model) &&
+          target.provider === preparedProviderValue &&
+          target.model === preparedModelValue &&
+          (target.reasoningEffort ?? null) === preparedEffort);
+      if (matches) {
+        agentState.currentProvider = target.provider;
+        agentState.currentModel = target.model;
+        agentState.currentReasoningEffort = target.reasoningEffort;
+        return {
+          ...resolved,
+          provider: target.provider,
+          model: target.model,
+          reasoningEffort: target.reasoningEffort,
+        };
+      }
+      if (preparedProviderValue) {
+        agentState.currentProvider = preparedProviderValue;
+        agentState.currentModel = preparedModelValue;
+        agentState.currentReasoningEffort =
+          preparedEffort ?? agentState.currentReasoningEffort;
+      }
+      const providerGone =
+        target &&
+        target.provider &&
+        !(await isLlmProviderRegistered(ctx, target.provider));
+      if (providerGone) {
+        if (!agentState.reportedUnregisteredWorkerProvider) {
+          agentState.reportedUnregisteredWorkerProvider = true;
+          recordAdvisory(state, agentState, {
+            agentId,
+            toolName: "agent/request",
+            code: "WORKER_PROVIDER_UNREGISTERED",
+            reason:
+              `Configured worker route "${target.provider}/${target.model}" names an LLM provider this runtime no longer registers, so the request keeps the route step preparation already fixed. Check that the plugin serving "${target.provider}" is installed and compatible with the running dsh version, or choose a registered route.`,
+            depth: workerDepth,
+          });
+        }
+        return resolved;
+      }
+      if (!agentState.reportedRouteSkew) {
+        agentState.reportedRouteSkew = true;
+        recordAdvisory(state, agentState, {
+          agentId,
+          toolName: "agent/request",
+          code: "WORKER_ROUTE_SKEW",
+          reason:
+            `Configured worker route "${target?.provider ?? "?"}/${target?.model ?? "?"}" is not the route this step prepared ("${preparedProviderValue ?? "?"}/${preparedModelValue ?? "?"}"), and a route cannot be changed after preparation. The worker keeps the prepared route. The selection reaches new workers before their first step; re-selecting the worker model in this conversation applies from the next step.`,
+          depth: workerDepth,
+        });
+      }
+      return resolved;
+    };
+
     if (activeRecord && !holdActive && route) {
       // Recovery: a route is selectable again, so only this conversation's
       // exhaustion ends (dropping the record re-arms its root).
@@ -8144,27 +8658,10 @@ export function apply(ctx, config = {}) {
         error.cause = "no_route_configured";
         throw error;
       }
-      agentState.currentProvider = fallbackRoute.provider;
-      agentState.currentModel = fallbackRoute.model;
-      agentState.currentReasoningEffort = fallbackRoute.reasoningEffort;
-      return {
-        ...resolved,
-        provider: fallbackRoute.provider,
-        model: fallbackRoute.model,
-        reasoningEffort: fallbackRoute.reasoningEffort,
-      };
+      return await finalizedRoute(fallbackRoute);
     }
 
-    agentState.currentProvider = route.provider;
-    agentState.currentModel = route.model;
-    agentState.currentReasoningEffort = route.reasoningEffort;
-
-    return {
-      ...resolved,
-      provider: route.provider,
-      model: route.model,
-      reasoningEffort: route.reasoningEffort,
-    };
+    return await finalizedRoute(route);
   };
 
   const onAgentRequestError = async (payload = {}, next) => {
@@ -8303,7 +8800,11 @@ export function apply(ctx, config = {}) {
       agentState.currentProvider = nextRoute.provider;
       agentState.currentModel = nextRoute.model;
       agentState.currentReasoningEffort = nextRoute.reasoningEffort;
-      // Retry the same step immediately; agent/request then routes it there.
+      // The retry reuses the selection this step already fixed, so the rotated
+      // route only governs later steps: select it, then let the bounded retry
+      // prove whether the route works. A route that keeps failing ends in
+      // stopConversation instead of replaying the same call forever.
+      applyWorkerSelectionBeforeStep(agent, nextRoute);
       return { kind: "retry" };
     };
     const stopConversation = async ({
@@ -8367,7 +8868,23 @@ export function apply(ctx, config = {}) {
         sessionId: conversationId,
         depth: workerDepth,
       });
-      if (nextRoute) {
+      // Bound the rotation loop: a route the step already fixed cannot be
+      // swapped mid-step, so rotating to it again would replay the same failing
+      // call forever. Rotate at most MAX_ROTATIONS_PER_STEP times, never onto the
+      // provider that just failed, then stop the conversation honestly.
+      const stepKey = `${payload?.turn ?? 0}:${payload?.step ?? 0}`;
+      if (agentState.rotationStepKey !== stepKey) {
+        agentState.rotationStepKey = stepKey;
+        agentState.rotationCount = 0;
+      }
+      const rotationCount = Number(agentState.rotationCount) || 0;
+      const canRotate =
+        nextRoute !== null &&
+        nextRoute !== undefined &&
+        nextRoute.provider !== failedProvider &&
+        rotationCount < MAX_ROTATIONS_PER_STEP;
+      if (canRotate) {
+        agentState.rotationCount = rotationCount + 1;
         return rotateToRoute(nextRoute, classification.cause);
       }
       return await stopConversation({

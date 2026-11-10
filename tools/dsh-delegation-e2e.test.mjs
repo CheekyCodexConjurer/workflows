@@ -113,7 +113,7 @@ async function createDelegatedSessionAgent(
     return harness.createSessionAgent({ id, depth, prompt, parentId, cwd });
   }
 
-  const header = /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-2])$/m.exec(prompt);
+  const header = /^mode=(PLANNING|DELIVER|BUG\.INV|RESEARCH) depth=([1-2])$/m.exec(prompt);
   assert.ok(header, "a seeded child uses the canonical delegation header");
   const mode = header[1];
   const rootId = parentId ?? `fixture-root-${id}`;
@@ -3066,9 +3066,9 @@ describe("DSH Delegation E2E Runtime & Scenarios Suite (Scenarios A–J)", () =>
     assert.equal(harness.enforcementState.violations.length, 0);
   });
 
-  it("Scenario F (Principal mission closure): DELIVER, DEBUG, and RESEARCH record an advisory without requiring a child; PLANNING stays personal", async () => {
+  it("Scenario F (Principal mission closure): DELIVER, BUG.INV, and RESEARCH record an advisory without requiring a child; PLANNING stays personal", async () => {
     const harness = createDshRuntimeHarness();
-    for (const mode of ["DELIVER", "DEBUG", "RESEARCH"]) {
+    for (const mode of ["DELIVER", "BUG.INV", "RESEARCH"]) {
       const root = await harness.createSessionAgent({
         id: `principal-missing-receipt-${mode.toLowerCase()}`,
         depth: 0,

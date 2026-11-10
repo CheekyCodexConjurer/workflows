@@ -128,8 +128,8 @@ test('mission and execution delegation remain separate contracts', () => {
   requireMatch(delegation, /执行简报含.{0,80}(交付物|功能范围)/, 'execution brief carries a concrete task');
 });
 
-test('PLANNING and RESEARCH permissions remain unchanged', () => {
-  requireMatch(delegation, /RESEARCH 只读/, 'RESEARCH stays read-only');
+test('PLANNING, RESEARCH, and BUG.INV read-only permissions stay explicit', () => {
+  requireMatch(delegation, /RESEARCH 与 BUG\.INV 只读/, 'RESEARCH and BUG.INV stay read-only');
   requireMatch(delegation, /PLANNING 不派工/, 'PLANNING does not delegate');
   requireMatch(agents, /\| DELIVER \|/, 'DELIVER mode remains available');
 });
@@ -559,19 +559,18 @@ test('responsibility split: DSH runtime vs Workflows strategic policy is explici
   requireMatch(runtimeBoundary, /agent\.steer\(\)/, 'runtime boundary: turn-stopping is owned by the plugin');
 });
 
-test('mode delegation policy: PLANNING, RESEARCH, DELIVER, and DEBUG boundaries and non-escalation', () => {
+test('mode delegation policy: PLANNING, RESEARCH, DELIVER, and BUG.INV boundaries and non-escalation', () => {
   requireMatch(agents, /\|\s*PLANNING\s*\|[^|\n]*禁委派/, 'AGENTS.md: PLANNING forbids delegation');
   requireMatch(agents, /\|\s*RESEARCH\s*\|[^|\n]*可派只读研究子代理至 depth=2[^|\n]*不计划\/实现\/交付审/, 'AGENTS.md: RESEARCH delegates read-only up to depth=2 without delivery gates');
   requireMatch(agents, /\|\s*DELIVER\s*\|[^|\n]*可委派授权调查\/实现\/修复\/独审前线至 depth=2/, 'AGENTS.md: DELIVER delegates up to depth=2');
-  requireMatch(agents, /\|\s*DEBUG\s*\|[^|\n]*可委派授权调查\/修复\/独审前线至 depth=2/, 'AGENTS.md: DEBUG delegates up to depth=2');
+  requireMatch(agents, /\|\s*BUG\.INV\s*\| 只读诊断（仅主代理可建一个复现测试）：复现、隔离根因、给最小修复\/简化；可派只读调查至 depth=2；不改产品\/配置\/数据\/Git。/, 'AGENTS.md: BUG.INV is read-only diagnosis with the single test-file exception');
   requireMatch(agents, /委派不扩权/, 'AGENTS.md: delegation never widens permissions');
 
   requireMatch(delegation, /PLANNING.{0,12}不派工（禁委派）/, 'RULES-delegate.md: PLANNING forbids delegation');
-  requireMatch(delegation, /RESEARCH 只读，可派只读研究子代理至 `depth=2`，不计划\/实现\/交付审/, 'RULES-delegate.md: RESEARCH allows read-only delegation to depth=2 without delivery review gates');
-  requireMatch(delegation, /DELIVER 与 DEBUG 可委派授权调查、实现、修复与独立审查前线至 `depth=2`/, 'RULES-delegate.md: DELIVER and DEBUG delegate to depth=2');
-  requireMatch(delegation, /委派不扩权/, 'RULES-delegate.md: delegation never widens permissions');
+  requireMatch(delegation, /RESEARCH 与 BUG\.INV 只读，可派只读子代理至 `depth=2`，不计划\/实现\/修复\/交付审；DELIVER 可委派授权调查、实现、修复与独立审查前线至 `depth=2`；委派不扩权。/, 'RULES-delegate.md: mode delegation boundaries and non-escalation');
 
   requireMatch(research, /可按 `RULES-delegate\.md` 派只读研究子代理至 `depth=2`，委派不扩权/, 'RULES-research.md: RESEARCH read-only delegation to depth=2');
+  requireMatch(research, /## 缺陷诊断（BUG\.INV）/, 'RULES-research.md: BUG.INV diagnosis section exists');
 });
 
 test('hard protections stay promised while guidance stays advisory', () => {

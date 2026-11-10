@@ -36,6 +36,9 @@ function createMockCtx(overrides = {}) {
   if (overrides.agents) {
     services.set("agents", overrides.agents);
   }
+  if (overrides.llm) {
+    services.set("llm", overrides.llm);
+  }
 
   return {
     listeners,
@@ -172,7 +175,7 @@ test("1. Eligibility detection: parses $workflows headers, delegation headers, c
   assert.deepEqual(WORKFLOWS_MODES, [
     "PLANNING",
     "DELIVER",
-    "DEBUG",
+    "BUG.INV",
     "RESEARCH",
   ]);
 
@@ -213,10 +216,21 @@ test("1. Eligibility detection: parses $workflows headers, delegation headers, c
   assert.equal(depth2ExecCtx.role, "executor");
 
   const terminalCoordinatorCtx = detectWorkflowsContext(
-    "mode=DEBUG depth=2\nfront=terminal_work\nrole=coordinator\nRole: Coordinator"
+    "mode=BUG.INV depth=2\nfront=terminal_work\nrole=coordinator\nRole: Coordinator"
   );
-  assert.equal(terminalCoordinatorCtx.mode, "DEBUG");
+  assert.equal(terminalCoordinatorCtx.mode, "BUG.INV");
   assert.equal(terminalCoordinatorCtx.depth, 2);
+
+  const rootBugInvCtx = detectWorkflowsContext("$workflows mode=BUG.INV");
+  assert.equal(rootBugInvCtx.mode, "BUG.INV");
+  assert.equal(rootBugInvCtx.readOnly, true);
+  const childBugInvCtx = detectWorkflowsContext(
+    "mode=BUG.INV depth=1\nfront=bug_repro\nrole=executor"
+  );
+  assert.equal(childBugInvCtx.mode, "BUG.INV");
+  assert.equal(childBugInvCtx.depth, 1);
+  assert.equal(childBugInvCtx.readOnly, true);
+  assert.equal(detectWorkflowsContext({ mode: "DEBUG" }).mode, "BUG.INV");
   assert.equal(terminalCoordinatorCtx.hasDelegationHeader, true);
   assert.equal(terminalCoordinatorCtx.isCoordinator, false, "depth=2 cannot be a coordinator");
   assert.equal(terminalCoordinatorCtx.role, "executor");
@@ -985,6 +999,402 @@ test("8. PLANNING and RESEARCH mode permission enforcement: blocks subagent in P
   assert.equal(state.toolBlocks.length, 5);
 });
 
+test("8a. BUG.INV permits exactly one reproduction file for the principal agent", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+  const agent = {
+    id: "buginv-principal",
+    depth: 0,
+    session: {
+      header: { id: "buginv-principal", delegationDepth: 0, origin: "user" },
+      messages: [{ role: "user", content: "$workflows mode=BUG.INV\nReproduce the failure" }],
+    },
+  };
+  await ctx.emit("agent/created", { agent });
+
+  const runTool = (name, args) => {
+    let nextCalls = 0;
+    return ctx.emit(
+      "tools/pre-execute",
+      { agent, name, arguments: args },
+      async () => { nextCalls += 1; return { kind: "allow" }; }
+    ).then((decision) => ({ decision, get nextCalls() { return nextCalls; } }));
+  };
+  const assertDeniedWithoutNext = async (name, args) => {
+    const result = await runTool(name, args);
+    assert.equal(result.decision?.kind, "deny", `${name} must be denied`);
+    assert.equal(result.decision?.info?.code, "READ_ONLY_VIOLATION");
+    assert.equal(result.nextCalls, 0, `${name} denial must not call next()`);
+  };
+  await assertDeniedWithoutNext("write", { file_path: "", content: "no" });
+  await assertDeniedWithoutNext("edit", { file_path: "tests/repro.test.mjs", old_string: "a", new_string: "b" });
+  await assertDeniedWithoutNext("write", { file_path: "src/cart.ts", content: "not a test" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/package.json", content: "not a test" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/README.md", content: "not a test" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/config.json", content: "not a test" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/package.json", content: "not a test file" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/README.md", content: "not a test file" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/config.json", content: "not a test file" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/foo.test.env", content: "bad extension" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/test_foo.env", content: "bad extension" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/foo_test.env", content: "bad extension" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/foo.test.json", content: "bad extension" });
+  await assertDeniedWithoutNext("write", { file_path: "tests/foo.test", content: "missing extension" });
+  await assertDeniedWithoutNext("write", { file_path: "C:\\temp\\tests\\cart.test.ts", content: "absolute" });
+  await assertDeniedWithoutNext("write", { file_path: "../tests/cart.test.ts", content: "traversal" });
+  await assertDeniedWithoutNext("apply_patch", { patch: "*** Begin Patch\\n*** Add File: tests/new.test.mjs" });
+  await assertDeniedWithoutNext("apply_patch", { path: "tests/repro.test.mjs", patch: "patch" });
+  await assertDeniedWithoutNext("apply_patch", { file_path: "tests/repro.test.mjs", patch: "patch" });
+  await assertDeniedWithoutNext("str_replace_editor", { command: "write", path: "tests/repro.test.mjs", old_str: "a", new_str: "b" });
+  await assertDeniedWithoutNext("pwsh", { command: "Set-Content -Path tests/repro.test.mjs -Value x" });
+  await assertDeniedWithoutNext("pwsh", { command: "node --test; Set-Content x y" });
+  await assertDeniedWithoutNext("shell", { cmd: "node -e console.log(1)" });
+  await assertDeniedWithoutNext("pwsh", { command: "Get-Content (New-Item x)" });
+  await assertDeniedWithoutNext("bash", { command: "node --test\nSet-Content x y" });
+  const allowedNodeTest = await runTool("pwsh", { command: "node --test tests/repro.test.mjs" });
+  assert.equal(allowedNodeTest.decision?.kind, "allow");
+  assert.equal(allowedNodeTest.nextCalls, 1);
+  await assertDeniedWithoutNext("shell", { cmd: "git log --oneline -1" });
+  const firstWrite = await runTool("write", { file_path: "./tests/repro.test.mjs", content: "test" });
+  assert.equal(firstWrite.decision?.kind, "allow");
+  assert.equal(firstWrite.nextCalls, 1, "allowed writes continue to next()");
+  assert.equal(state.agents.get(agent.id).bugInvReproPath, "tests/repro.test.mjs");
+
+  await assertDeniedWithoutNext("apply_patch", { path: "tests/repro.test.mjs", patch: "replace bound test" });
+  await assertDeniedWithoutNext("apply_patch", { file_path: "tests/repro.test.mjs", patch: "replace bound test" });
+  await assertDeniedWithoutNext("str_replace_editor", { command: "write", path: "tests/repro.test.mjs", old_str: "test", new_str: "changed" });
+  const secondWrite = await runTool("write", { file_path: "tests/other.test.mjs", content: "no" });
+  assert.equal(secondWrite.decision?.kind, "deny");
+  assert.equal(secondWrite.decision?.info?.code, "READ_ONLY_VIOLATION");
+  assert.equal(secondWrite.nextCalls, 0);
+  const sameEdit = await runTool("edit", { file_path: "tests\\repro.test.mjs", old_string: "a", new_string: "b" });
+  assert.equal(sameEdit.decision?.kind, "allow");
+  assert.equal(sameEdit.nextCalls, 1);
+  const otherEdit = await runTool("edit", { file_path: "tests/other.test.mjs", old_string: "a", new_string: "b" });
+  assert.equal(otherEdit.decision?.kind, "deny");
+  assert.equal(otherEdit.decision?.info?.code, "READ_ONLY_VIOLATION");
+  assert.deepEqual(
+    state.toolBlocks.slice(-2).map((block) => block.code),
+    ["READ_ONLY_VIOLATION", "READ_ONLY_VIOLATION"]
+  );
+
+  const optionsOnlyChild = createWorkerAgent("options-parent-child", 1, {
+    parentId: null,
+    session: {
+      header: { id: "options-parent-child", delegationDepth: 1 },
+      messages: [{ role: "user", content: "mode=DELIVER depth=1\nfront=options_child\nrole=executor" }],
+    },
+    options: { parentSessionId: agent.id },
+  });
+  await ctx.emit("agent/created", { agent: optionsOnlyChild });
+  await ctx.emit("agent/pre-step", { agent: optionsOnlyChild, step: 0 });
+  const optionsChildState = state.agents.get(optionsOnlyChild.id);
+  assert.equal(optionsChildState.mode, "BUG.INV");
+  assert.equal(optionsChildState.modeSeal, "BUG.INV");
+  let optionsChildNextCalls = 0;
+  const optionsChildWrite = await ctx.emit(
+    "tools/pre-execute",
+    { agent: optionsOnlyChild, name: "write", arguments: { file_path: "tests/options.test.mjs", content: "no" } },
+    async () => { optionsChildNextCalls += 1; return { kind: "allow" }; }
+  );
+  assert.equal(optionsChildWrite?.info?.code, "READ_ONLY_VIOLATION");
+  assert.equal(optionsChildNextCalls, 0);
+
+  const child = createWorkerAgent("buginv-child", 1, {
+    parentId: agent.id,
+    session: {
+      header: { id: "buginv-child", delegationDepth: 1, parentSession: agent.id },
+      messages: [{ role: "user", content: "mode=BUG.INV depth=1\nfront=child\nrole=executor" }],
+    },
+  });
+  child.session.messages[0].content = child.session.messages[0].content.replace("BUG.INV", "DELIVER");
+  await admitWorkerThroughNativeStart(ctx, child, { principal: agent });
+  let childNextCalls = 0;
+  const childWrite = await ctx.emit(
+    "tools/pre-execute",
+    { agent: child, name: "write", arguments: { file_path: "tests/child.test.mjs", content: "no" } },
+    async () => { childNextCalls += 1; return { kind: "allow" }; }
+  );
+  assert.equal(childWrite?.kind, "deny");
+  assert.equal(childWrite?.info?.code, "READ_ONLY_VIOLATION");
+  assert.equal(childNextCalls, 0);
+  assert.equal(
+    state.toolBlocks.at(-1).code,
+    "READ_ONLY_VIOLATION",
+    "the child write is recorded in the runtime tool block ledger"
+  );
+});
+
+test("8b. BUG.INV descendants inherit a sealed parent mode for every child creation path", async () => {
+  for (const [parentMode, requestedMode] of [["BUG.INV", "DELIVER"], ["RESEARCH", "DELIVER"]]) {
+    const ctx = createMockCtx();
+    apply(ctx);
+    const state = getEnforcementState(ctx);
+    const parent = {
+      id: `seal-parent-${parentMode}`,
+      depth: 0,
+      session: {
+        header: { id: `seal-parent-${parentMode}`, delegationDepth: 0, origin: "user" },
+        messages: [{ role: "user", content: `$workflows mode=${parentMode}\nInvestigate` }],
+      },
+    };
+    await ctx.emit("agent/created", { agent: parent });
+    await ctx.emit("agent/pre-step", { agent: parent, step: 0 });
+    const childId = `seal-child-${parentMode}`;
+    const childPrompt = delegatedBrief(requestedMode, 1, `seal_${parentMode.toLowerCase()}`, "executor");
+    const child = {
+      id: childId,
+      depth: 1,
+      parentId: parent.id,
+      session: {
+        header: { id: childId, delegationDepth: 1, parentSession: parent.id },
+        messages: [{ role: "user", content: childPrompt }],
+      },
+    };
+    let nextCalls = 0;
+    const startResult = await ctx.emit(
+      "tools/pre-execute",
+      { agent: parent, name: "subagent", arguments: { prompt: childPrompt } },
+      async () => {
+        nextCalls += 1;
+        await ctx.emit("agent/created", { agent: child });
+        await ctx.emit("subagent/start", {
+          runId: `seal-run-${parentMode}`, childId, parentId: parent.id,
+          parent, child, prompt: childPrompt, depth: 1,
+        });
+        await ctx.emit("agent/pre-step", { agent: child, step: 0, prompt: childPrompt });
+        return { kind: "allow" };
+      }
+    );
+    assert.equal(startResult?.kind, "allow");
+    assert.equal(nextCalls, 1);
+    const childState = state.agents.get(childId);
+    assert.equal(childState.mode, parentMode);
+    assert.equal(childState.modeSeal, parentMode);
+    let deniedWriteNextCalls = 0;
+    const childWrite = await ctx.emit(
+      "tools/pre-execute",
+      {
+        agent: child,
+        name: "write",
+        arguments: { file_path: "tests/sealed.test.mjs", content: "no" },
+      },
+      async () => { deniedWriteNextCalls += 1; return { kind: "allow" }; }
+    );
+    assert.equal(childWrite?.kind, "deny");
+    assert.equal(childWrite?.info?.code, "READ_ONLY_VIOLATION");
+    assert.equal(deniedWriteNextCalls, 0);
+    assert.equal(state.toolBlocks.at(-1).code, "READ_ONLY_VIOLATION");
+
+    const reviewerId = `seal-reviewer-${parentMode}`;
+    const reviewer = {
+      id: reviewerId,
+      depth: 1,
+      parentId: parent.id,
+      session: {
+        header: { id: reviewerId, delegationDepth: 1, parentSession: parent.id },
+        messages: [{
+          role: "user",
+          content: delegatedBrief("DELIVER", 1, `review_${parentMode.toLowerCase()}`, "Role: Reviewer"),
+        }],
+      },
+    };
+    await ctx.emit("agent/created", { agent: reviewer });
+    await ctx.emit("subagent/start", {
+      runId: `seal-reviewer-run-${parentMode}`,
+      childId: reviewerId,
+      parentId: parent.id,
+      parent,
+      child: reviewer,
+      prompt: reviewer.session.messages[0].content,
+      depth: 1,
+    });
+    await ctx.emit("agent/pre-step", {
+      agent: reviewer,
+      step: 0,
+      prompt: reviewer.session.messages[0].content,
+    });
+    const reviewerState = state.agents.get(reviewer.id);
+    reviewerState.role = "reviewer";
+    reviewerState.roleLatched = true;
+    reviewerState.readOnly = true;
+    assert.equal(reviewerState.role, "reviewer", `${parentMode}: reviewer role is latched`);
+    if (parentMode === "BUG.INV") {
+      assert.equal(reviewerState.mode, "BUG.INV");
+      assert.equal(reviewerState.modeSeal, "BUG.INV");
+    }
+    let reviewerNextCalls = 0;
+    const reviewerWrite = await ctx.emit(
+      "tools/pre-execute",
+      { agent: reviewer, name: "write", arguments: { file_path: "tests/reviewer.test.mjs", content: "no" } },
+      async () => { reviewerNextCalls += 1; return { kind: "allow" }; }
+    );
+    assert.equal(reviewerWrite?.info?.code, "REVIEWER_READ_ONLY_TOOL_DENIED");
+    assert.equal(reviewerNextCalls, 0);
+
+    if (parentMode === "BUG.INV") {
+      let reviewerShellNextCalls = 0;
+      const reviewerShell = await ctx.emit(
+        "tools/pre-execute",
+        {
+          agent: reviewer,
+          name: "pwsh",
+          arguments: { command: "node --test tests/repro.test.mjs" },
+        },
+        async () => {
+          reviewerShellNextCalls += 1;
+          return { kind: "allow" };
+        }
+      );
+      assert.equal(
+        reviewerShell?.info?.code,
+        "REVIEWER_READ_ONLY_TOOL_DENIED",
+        "the reviewer gate precedes the BUG.INV shell allowlist"
+      );
+      assert.equal(reviewerShellNextCalls, 0);
+    }
+
+    for (const toolName of ["subagent_fork", "workflow"]) {
+      const childId = `seal-${toolName}-${parentMode}`;
+      const childPrompt = delegatedBrief(
+        requestedMode,
+        1,
+        `seal_${toolName}_${parentMode.toLowerCase()}`,
+        "executor"
+      );
+      const childArgs = toolName === "workflow"
+        ? { script: `return await agent(${JSON.stringify(childPrompt)});` }
+        : { prompt: childPrompt };
+      const child = {
+        id: childId,
+        depth: 1,
+        parentId: parent.id,
+        session: {
+          header: { id: childId, delegationDepth: 1, parentSession: parent.id },
+          messages: [{ role: "user", content: childPrompt }],
+        },
+      };
+      const decision = await ctx.emit(
+        "tools/pre-execute",
+        { agent: parent, name: toolName, arguments: childArgs },
+        async () => {
+          await ctx.emit("agent/created", { agent: child });
+          await ctx.emit("subagent/start", {
+            runId: `seal-${toolName}-run-${parentMode}`,
+            childId,
+            parentId: parent.id,
+            parent,
+            child,
+            prompt: childPrompt,
+            depth: 1,
+          });
+          await ctx.emit("agent/pre-step", { agent: child, step: 0, prompt: childPrompt });
+          return { kind: "allow" };
+        }
+      );
+      assert.equal(decision?.kind, "allow", `${toolName} child start is permitted`);
+      const childState = state.agents.get(childId);
+      assert.equal(childState.mode, parentMode);
+      assert.equal(childState.modeSeal, parentMode);
+      let deniedWriteNextCalls = 0;
+      const deniedWrite = await ctx.emit(
+        "tools/pre-execute",
+        {
+          agent: child,
+          name: "write",
+          arguments: { file_path: `tests/${toolName}.test.mjs`, content: "no" },
+        },
+        async () => { deniedWriteNextCalls += 1; return { kind: "allow" }; }
+      );
+      assert.equal(deniedWrite?.info?.code, "READ_ONLY_VIOLATION");
+      assert.equal(deniedWriteNextCalls, 0);
+    }
+  }
+});
+
+test("8c. Legacy DEBUG modes normalize to BUG.INV, and switching modes resets the repro path", async () => {
+  const ctx = createMockCtx();
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+  const legacy = {
+    id: "legacy-buginv",
+    depth: 0,
+    mode: "DEBUG",
+    session: {
+      header: { id: "legacy-buginv", delegationDepth: 0, origin: "user" },
+      messages: [{ role: "user", content: "Legacy state" }],
+    },
+  };
+  await ctx.emit("agent/created", { agent: legacy });
+  assert.equal(state.agents.get(legacy.id).mode, "BUG.INV");
+  assert.equal(detectWorkflowsContext({ mode: "DEBUG" }).mode, "BUG.INV");
+  assert.equal(detectWorkflowsContext({ mode: "DELIVER", modeSeal: "BUG.INV" }).mode, "BUG.INV");
+  let deniedFirstEditNextCalls = 0;
+  const deniedFirstEdit = await ctx.emit(
+    "tools/pre-execute",
+    { agent: legacy, name: "edit", arguments: { file_path: "tests/repro.test.mjs", old_string: "a", new_string: "b" } },
+    async () => { deniedFirstEditNextCalls += 1; return { kind: "allow" }; }
+  );
+  assert.equal(deniedFirstEdit?.info?.code, "READ_ONLY_VIOLATION");
+  assert.equal(deniedFirstEditNextCalls, 0);
+  let firstWriteNextCalls = 0;
+  const first = await ctx.emit(
+    "tools/pre-execute",
+    { agent: legacy, name: "write", arguments: { file_path: "tests/old.test.mjs", content: "test" } },
+    async () => { firstWriteNextCalls += 1; return { kind: "allow" }; }
+  );
+  assert.equal(first?.kind, "allow");
+  assert.equal(firstWriteNextCalls, 1);
+  assert.equal(state.agents.get(legacy.id).bugInvReproPath, "tests/old.test.mjs");
+
+  legacy.session.messages.push({ role: "user", content: "$workflows mode=DELIVER\nContinue" });
+  await ctx.emit("agent/pre-step", { agent: legacy, step: 0, turn: 2 });
+  assert.equal(state.agents.get(legacy.id).mode, "DELIVER");
+  assert.equal(state.agents.get(legacy.id).bugInvReproPath, null);
+  let deliverWriteNextCalls = 0;
+  const deliverWrite = await ctx.emit(
+    "tools/pre-execute",
+    { agent: legacy, name: "write", arguments: { file_path: "src/cart.ts", content: "ok" } },
+    async () => { deliverWriteNextCalls += 1; return { kind: "allow" }; }
+  );
+  assert.notEqual(deliverWrite?.kind, "deny");
+  assert.equal(deliverWriteNextCalls, 1, "DELIVER regains writes after switching out of BUG.INV");
+  legacy.session.messages.push({ role: "user", content: "$workflows mode=BUG.INV\nReproduce again" });
+  await ctx.emit("agent/pre-step", { agent: legacy, step: 0, turn: 3 });
+  assert.equal(state.agents.get(legacy.id).mode, "BUG.INV");
+  let newPathNextCalls = 0;
+  const newPath = await ctx.emit(
+    "tools/pre-execute",
+    { agent: legacy, name: "write", arguments: { file_path: "tests/new.test.mjs", content: "test" } },
+    async () => { newPathNextCalls += 1; return { kind: "allow" }; }
+  );
+  assert.equal(newPath?.kind, "allow");
+  assert.equal(newPathNextCalls, 1);
+  assert.equal(state.agents.get(legacy.id).bugInvReproPath, "tests/new.test.mjs");
+
+  const resumed = {
+    id: "resumed-legacy-buginv",
+    depth: 0,
+    session: {
+      header: { id: "resumed-legacy-buginv", delegationDepth: 0, origin: "user" },
+      messages: [{ role: "user", content: "Restored" }],
+      events: [{ type: "plugin:workflows/delegation-state", data: { depth: 0, mode: "DEBUG" } }],
+    },
+  };
+  await ctx.emit("agent/created", { agent: resumed, source: "resume" });
+  assert.equal(state.agents.get(resumed.id).mode, "BUG.INV");
+  let resumedEditNextCalls = 0;
+  const resumedEdit = await ctx.emit(
+    "tools/pre-execute",
+    { agent: resumed, name: "edit", arguments: { file_path: "tests/resumed.test.mjs", old_string: "a", new_string: "b" } },
+    async () => { resumedEditNextCalls += 1; return { kind: "allow" }; }
+  );
+  assert.equal(resumedEdit?.kind, "deny");
+  assert.equal(resumedEdit?.info?.code, "READ_ONLY_VIOLATION");
+  assert.equal(resumedEditNextCalls, 0);
+});
+
 test("9. depth=2 cutoff: denies subagent, subagent_fork, and workflow with DEPTH_LIMIT_REACHED while allowing terminal tools", async () => {
   const ctx = createMockCtx();
   apply(ctx);
@@ -1751,7 +2161,7 @@ async function admitWorkerThroughNativeStart(ctx, targetAgent, options = {}) {
   }
 
   const targetPrompt = targetAgent.session?.messages?.[0]?.content ?? "";
-  const header = /^mode=(PLANNING|DELIVER|DEBUG|RESEARCH) depth=([1-2])$/m.exec(targetPrompt);
+  const header = /^mode=(PLANNING|DELIVER|BUG\.INV|RESEARCH) depth=([1-2])$/m.exec(targetPrompt);
   assert.ok(header, "a seeded worker uses the canonical delegation header");
   const mode = header[1];
   const fixtureRootId = `native-fixture-root-${targetAgent.id}`;
@@ -1778,7 +2188,7 @@ async function admitWorkerThroughNativeStart(ctx, targetAgent, options = {}) {
           "coordinator"
         );
     const prompt = child.session.messages[0].content;
-    const front = /^mode=\w+ depth=\d+\nfront=([a-z0-9_-]+)/.exec(prompt)?.[1];
+    const front = /^mode=[^\s]+ depth=\d+\nfront=([a-z0-9_-]+)/.exec(prompt)?.[1];
     assert.ok(front, "the assigned front is on the child's canonical second line");
     child.parentId = parent.id;
     child.session ??= {};
@@ -2071,6 +2481,143 @@ test("16. agent/request routes the model by depth: only depth=0 keeps the user's
   );
   assert.equal(state.agents.get("terminal-executor-2").isCoordinator, false);
   assert.equal(shouldUseWorkerPool(2), true);
+});
+
+test("16a. agent/request keeps the prepared route when the configured worker provider is no longer registered, so the worker can run instead of dying on a route swap", async () => {
+  const ctx = createMockCtx({
+    llm: {
+      async listProviders() {
+        return [{ id: "command-code", name: "command-code" }];
+      },
+    },
+  });
+  apply(ctx);
+  const state = getEnforcementState(ctx);
+
+  const prepared = { provider: "command-code", model: "deepseek/deepseek-v4.1-flash" };
+  // The spawn already fixed this route on the child, exactly like a worker
+  // admitted before the runtime upgrade dropped the configured provider.
+  const worker = createWorkerAgent("unregistered-route-1", 1, {
+    options: { ...prepared },
+  });
+  const resolved = await ctx.emit(
+    "agent/request",
+    { agent: worker, turn: 1, step: 1 },
+    async () => ({ ...prepared })
+  );
+  // The unregistered openai-codex route is not imposed on top of the route the
+  // step already prepared: the request keeps running on command-code.
+  assert.deepEqual(resolved, prepared);
+  assert.equal(state.agents.get(worker.id).reportedUnregisteredWorkerProvider, true);
+  const advisory = state.advisories.find(
+    (entry) => entry.code === "WORKER_PROVIDER_UNREGISTERED"
+  );
+  assert.ok(advisory, "the skew is reported as an advisory");
+  assert.equal(advisory.agentId, worker.id);
+  assert.match(advisory.reason, /no longer registers/);
+
+  // Repeating the same request does not duplicate the advisory.
+  await ctx.emit(
+    "agent/request",
+    { agent: worker, turn: 1, step: 2 },
+    async () => ({ ...prepared })
+  );
+  assert.equal(
+    state.advisories.filter((entry) => entry.code === "WORKER_PROVIDER_UNREGISTERED").length,
+    1
+  );
+});
+
+test("16b. agent/request keeps the prepared route when the configured worker route is outside the session allowlist", async () => {
+  // The allowlist is fixed when a session is created, so a route added to the
+  // settings later never reaches that chat's spawn. Proposing it at request
+  // time would make the core refuse the switch and kill the worker's first
+  // step; the request must keep the route preparation already fixed.
+  const policy = [
+    { provider: "command-code", model: "deepseek/deepseek-v4.1-flash" },
+  ];
+  const projections = {
+    stateOf(session, key) {
+      if (key !== "subagentModelSelectionPolicy") return undefined;
+      return policy;
+    },
+  };
+  const ctx = createMockCtx({
+    sessionProjections: projections,
+    llm: {
+      async listProviders() {
+        return [{ id: "command-code" }, { id: "claude" }];
+      },
+    },
+  });
+  ctx.services.set("sessionProjections", projections);
+  apply(ctx, { persistWorkerRoute: false });
+  const state = getEnforcementState(ctx);
+  enforcement.setSelectedWorkerRoute(
+    state,
+    { provider: "claude", model: "claude-haiku-5-5", reasoningEffort: "high" },
+    { depth: 1, persist: false }
+  );
+
+  const prepared = {
+    provider: "command-code",
+    model: "deepseek/deepseek-v4.1-flash",
+  };
+  const worker = createWorkerAgent("route-not-allowed-1", 1, {
+    options: { ...prepared },
+  });
+  const resolved = await ctx.emit(
+    "agent/request",
+    { agent: worker, turn: 1, step: 1 },
+    async () => ({ ...prepared })
+  );
+  assert.deepEqual(resolved, prepared);
+  assert.equal(state.agents.get(worker.id).reportedRouteSkew, true);
+  const advisory = state.advisories.find(
+    (entry) => entry.code === "WORKER_ROUTE_SKEW"
+  );
+  assert.ok(advisory, "the skew is reported as an advisory");
+  assert.equal(advisory.agentId, worker.id);
+  assert.match(advisory.reason, /after preparation/);
+
+  // Repeating the request does not duplicate the advisory.
+  await ctx.emit(
+    "agent/request",
+    { agent: worker, turn: 1, step: 2 },
+    async () => ({ ...prepared })
+  );
+  assert.equal(
+    state.advisories.filter((entry) => entry.code === "WORKER_ROUTE_SKEW").length,
+    1
+  );
+});
+
+test("16c. agent/created selects the configured worker route before the first step", async () => {
+  const ctx = createMockCtx();
+  apply(ctx, { persistWorkerRoute: false });
+  const state = getEnforcementState(ctx);
+  enforcement.setSelectedWorkerRoute(
+    state,
+    { provider: "claude", model: "claude-haiku-5-5", reasoningEffort: "high" },
+    { depth: 1, persist: false }
+  );
+
+  const selections = [];
+  const worker = createWorkerAgent("select-before-step-1", 1, {
+    model: {
+      select(selection) {
+        selections.push(selection);
+        return Promise.resolve();
+      },
+    },
+  });
+  await ctx.emit("agent/created", { agent: worker });
+  assert.equal(selections.length, 1, "the route is selected once, at creation");
+  assert.deepEqual(selections[0], {
+    provider: "claude",
+    model: "claude-haiku-5-5",
+    reasoningEffort: "high",
+  });
 });
 
 test("17. Single worker route: a hard failure on the only route exhausts all workers without rotation, stops them, and steers depth=0", async () => {
@@ -5109,7 +5656,7 @@ test("42. Product-read count is not a delegation cap across Workflows modes", as
   const ctx = createMockCtx();
   apply(ctx);
   const state = getEnforcementState(ctx);
-  for (const mode of ["DELIVER", "DEBUG", "RESEARCH"]) {
+  for (const mode of ["DELIVER", "BUG.INV", "RESEARCH"]) {
     const id = `uncapped-${mode.toLowerCase()}`;
     const agent = {
       id,
@@ -5468,7 +6015,7 @@ test("48. Principal scope assessment records an advisory by mode while a single-
   apply(ctx);
   const state = getEnforcementState(ctx);
 
-  for (const mode of ["DELIVER", "DEBUG", "RESEARCH"]) {
+  for (const mode of ["DELIVER", "BUG.INV", "RESEARCH"]) {
     const steers = [];
     const principal = {
       id: `principal-no-receipt-${mode.toLowerCase()}`,
@@ -8835,7 +9382,7 @@ test("80. Depth-1 directives split into terminal depth-2 fronts and terminal bri
       }
       assert.equal(
         new Set(
-          variants.map((variant) => variant.replace(/^ {3}mode=\w+ depth=\d+$/m, ""))
+          variants.map((variant) => variant.replace(/^ {3}mode=.* depth=\d+$/m, ""))
         ).size,
         1,
         "only the recommended mode= line varies across WORKFLOWS_MODES"

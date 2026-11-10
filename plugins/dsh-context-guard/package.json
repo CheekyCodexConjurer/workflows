@@ -1,0 +1,9 @@
+{
+  "name": "dsh-context-guard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "description": "Adds an item-budget compaction trigger and segmented overflow recovery for providers that cap the number of request items independently of tokens"
+}
