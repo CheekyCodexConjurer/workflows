@@ -1,9 +1,0 @@
-{
-  "name": "dsh-workflow-parallel-guard",
-  "version": "1.0.0",
-  "private": true,
-  "type": "module",
-  "main": "./index.mjs",
-  "exports": "./index.mjs",
-  "description": "Advises, without blocking, when a workflow script awaits agents sequentially instead of dispatching independent fronts in parallel"
-}
