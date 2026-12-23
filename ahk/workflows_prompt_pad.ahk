@@ -43,12 +43,9 @@ ScrollLock:: {
 
 #HotIf GetKeyState("ScrollLock", "T")
 
-; --- Official modes (Numpad 1-5); Numpad6-Numpad9 keep their normal behavior ---
+; --- Official modes (Numpad 1-2); Numpad3-Numpad9 keep their normal behavior ---
 Numpad1::PastePrompt("$workflows mode=PLANNING")
 Numpad2::PastePrompt("$workflows mode=DELIVER")
-Numpad3::PastePrompt("$workflows mode=BUG.INV")
-Numpad4::PastePrompt("$workflows mode=RESEARCH")
-Numpad5::PastePrompt("$workflows mode=OPTIMIZE")
 
 #HotIf
 

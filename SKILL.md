@@ -1,6 +1,6 @@
 ---
 name: workflows
-description: Use for repository work and when the user invokes /workflows or $workflows to select PLANNING, DELIVER, BUG.INV, RESEARCH, or OPTIMIZE.
+description: Use for repository work and when the user invokes /workflows or $workflows to select PLANNING or DELIVER.
 ---
 
 # Workflows
